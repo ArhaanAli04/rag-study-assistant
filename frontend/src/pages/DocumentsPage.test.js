@@ -1,14 +1,8 @@
-import { TextDecoder, TextEncoder } from "util";
-
-// react-router 7 needs TextEncoder, which CRA's jsdom doesn't provide.
-global.TextEncoder = TextEncoder;
-global.TextDecoder = TextDecoder;
-
-const { fireEvent, render, screen } = require("@testing-library/react");
-const { MemoryRouter } = require("react-router-dom");
-const { AuthProvider } = require("../contexts/AuthContext");
-const DocumentsPage = require("./DocumentsPage").default;
-const { deleteNotice, uploadNotice } = require("../utils/uploadNotice");
+import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { AuthProvider } from "../contexts/AuthContext";
+import DocumentsPage from "./DocumentsPage";
+import { deleteNotice, uploadNotice } from "../utils/uploadNotice";
 
 const NOTES = { id: 7, filename: "notes.pdf", path: "uploads/1/a.pdf", created_at: null, file_size: 2048, version: 1, chunks: 12 };
 

@@ -1,9 +1,3 @@
-import { TextDecoder, TextEncoder } from "util";
-
-// react-router 7 needs TextEncoder, which CRA's jsdom doesn't provide.
-global.TextEncoder = TextEncoder;
-global.TextDecoder = TextDecoder;
-
 const { fireEvent, render, screen } = require("@testing-library/react");
 const { MemoryRouter, Route, Routes } = require("react-router-dom");
 const { AuthProvider } = require("../contexts/AuthContext");

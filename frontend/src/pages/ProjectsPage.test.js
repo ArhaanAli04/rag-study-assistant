@@ -1,14 +1,8 @@
-import { TextDecoder, TextEncoder } from "util";
-
-// react-router 7 needs TextEncoder, which CRA's jsdom doesn't provide.
-global.TextEncoder = TextEncoder;
-global.TextDecoder = TextDecoder;
-
-const { act, fireEvent, render, screen, within } = require("@testing-library/react");
-const { MemoryRouter } = require("react-router-dom");
-const { AuthProvider } = require("../contexts/AuthContext");
-const ProjectsPage = require("./ProjectsPage").default;
-const { lastActivityText } = require("../services/projectsApi");
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { AuthProvider } from "../contexts/AuthContext";
+import ProjectsPage from "./ProjectsPage";
+import { lastActivityText } from "../services/projectsApi";
 
 const DL = {
   id: 3, name: "DL Unit 5", description: "RNNs and attention", instructions: null, created_at: "2026-11-19T10:00:00",

@@ -362,3 +362,196 @@ No backend change today, so there is no backend-only row.
   `current` = `1e74b84340ae (head)`. The only pre-release step left for Day 20 is production
   (backup, then the migration through the image). The Day 19 close-out corrects CLAUDE.md and the
   Day 16 / 17 / 18 briefs where they say otherwise.
+- **Found during implementation (not fixed, outside the plan):** `frontend/src/pages/ChatPage.js`
+  `handleDeleteSession` still logs with `console.log` (pre-existing debugging), and
+  `SessionSidebar.js` still parses times with `new Date()`. The latter is correct only because
+  `/sessions` appends `Z`; if that route ever drops it, the sidebar gets the 5h30 offset.
+
+## Outcome
+
+Done 2026-11-21 (checkpoints 1–2) and 2026-12-02 (close-out) on `feature/day19-projects-ui`, draft
+PR #29 into `develop`: `92e4bb8` projects page, `fa18f74` project page + chat hand-off + server times,
+CI green on both. Decisions as approved: 1A, 2A, 3A. Owner's additions: uploads count as activity
+(backend), B15 not today, styling kept to the existing patterns.
+
+**Live check: NOT DONE — deferred to Day 20, before v0.4.0.** Both servers were started and checked
+(key OK, schema at head, bundle → 8010, CORS) on 2026-11-21, but the owner postponed the
+click-through to run it together with Day 20's live check. Nothing on this day was verified in a
+browser; every result below is from automated tests. The steps are under "Deferred live check".
+
+### Changes from the plan
+- **The Documents-page panel was removed in checkpoint 2, not 1**, so no commit was ever without an
+  instructions editor (it moved to the project page in checkpoint 2).
+- **Last activity counts uploads** (owner's answer): a backend change that the plan had called "not
+  needed".
+- **Server times (owner's request in checkpoint 2):** naive UTC times were read as local time on 4
+  screens: document and chat-export times were 5h30 early; concept-map and "member since" dates could
+  be a day off near midnight. The sidebar and the map list were already correct. One shared helper
+  (`utils/serverTime.js`) now reads them as UTC everywhere.
+- **Six test files** lost their own `TextEncoder` setup, not two: `setupTests.js` does it once for
+  all.
+
+### Files changed
+
+**Checkpoint 1: projects page** (`92e4bb8`)
+- `backend/app/db/repositories/projects.py`: `last_activity` = `GREATEST(newest message, newest
+  active upload)`, still one statement.
+- `backend/tests/test_projects_api.py`: +1 test (files-only project → upload time; untouched → null;
+  a later chat moves it forward).
+- New:
+  - `frontend/src/components/ProjectEditors.js`: rename, instructions (with "Unsaved changes"),
+    description and delete dialog; shared.
+  - `components/ProjectCard.js`.
+  - `pages/ProjectsPage.js`: create with name and description, cards, archived section, states.
+- Changed:
+  - `services/projectsApi.js`: `lastActivityText`.
+  - `App.js`: route.
+  - `TopNav.js`: Projects button.
+  - `SessionSidebar.js`: Projects link.
+  - `ProjectRow.js`: used the shared editors until it was deleted in checkpoint 2.
+- Tests: `ProjectsPage.test.js`, `ProjectEditors.test.js` (both new).
+
+**Checkpoint 2: project page, chat hand-off, server times** (`fa18f74`)
+- New:
+  - `pages/ProjectDetailPage.js`.
+  - `services/documentsApi.js`: upload and delete, shared with the Documents page.
+  - `utils/serverTime.js`.
+- Deleted: `components/ProjectPanel.js`, `ProjectRow.js`, `ProjectPanel.test.js`.
+- Project and chat pages:
+  - `pages/DocumentsPage.js`: panel → "Manage projects →" link; shared API.
+  - `pages/ChatPage.js`: `?session=` / `?project=` from the URL.
+  - `components/ChatWindow.js`: `initialProjectId` with fallback.
+  - `components/ChatProjectScope.js`: links to the project.
+  - `components/DocumentUpload.js`: `showProjectPicker`.
+  - `components/ProjectCard.js`: links.
+  - `pages/ProjectsPage.js`: notice handed back after a delete.
+  - `services/apiClient.js`: `error.status`.
+  - `setupTests.js`: `TextEncoder` for every test file.
+- Server times:
+  - `components/DocumentList.js`: document date and time.
+  - `utils/exportUtils.js`: message times in exports.
+  - `components/ConceptMapViewer.js`: map date.
+  - `components/MapListView.js`: its own fix replaced by the helper.
+  - `components/AccountSettingsModal.js`: "Member since".
+- Tests:
+  - new: `ProjectDetailPage.test.js`, `ChatPage.test.js`, `utils/serverTime.test.js`;
+  - extended: `ChatWindow.test.js`, `ProjectsPage.test.js`, `DocumentsPage.test.js`.
+
+**Close-out** (this commit)
+- `docs/briefs/day19.md`: this Outcome and the deferred live check.
+- Staging corrections, each dated:
+  - `CLAUDE.md`: Current Status "Next" (the staging sentence only) and the Data & State Supabase
+    row;
+  - `docs/briefs/day16.md`, `day17.md`, `day18.md`.
+- `frontend/src/pages/ProjectsPage.test.js`, `DocumentsPage.test.js`, `LoginPage.test.js`,
+  `components/AccountSettingsModal.test.js`, `CreateMapForm.test.js`, `AccountDeletionFlow.test.js`:
+  the duplicate `TextEncoder` setup removed.
+- `docs/posts/09-launch-recap.md`, `10-projects-connectors-memory.md`: material log.
+- Not in git:
+  - `docs/learning/ai-concepts.md`: section 4, Day 19 update;
+  - the demo PDFs and their generator, in `backend/data/demo/day19-live-check/`.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Backend suite (`rag_test`) | **438 → 439 passed** (checkpoint 1; backend untouched afterwards) |
+| ruff 0.15.18 | clean |
+| Frontend tests | **84 → 111** (checkpoint 1) **→ 122** (checkpoint 2; the 18 panel tests went with the panel), 16 suites |
+| `npm run build` with `CI=true` | compiles; checkpoint 2 bundle +1.69 kB gzip |
+| CI on PR #29 | `backend`, `frontend`, `docker` green on `92e4bb8` and `fa18f74` |
+| Live check | **NOT DONE — deferred to Day 20, before v0.4.0** |
+
+### UI integration
+
+| Backend capability | Frontend file | What the user sees |
+|---|---|---|
+| `GET /projects` (`last_activity` now counts uploads, `description`, counts, `archived`) | `ProjectsPage.js`, `ProjectCard.js` | Cards "N files · M chats · Active 2 hours ago" / "No activity yet"; description; Archived section; loading / error + retry / empty ("Create your first project") |
+| `POST /projects` (name, description) | `ProjectsPage.js` | Create form with both limits; 409 inline |
+| `PATCH /projects/{id}` | `ProjectCard.js`, `ProjectDetailPage.js`, `ProjectEditors.js` | Rename, Archive / Unarchive, instructions and description editors (counter, Unsaved / Saving… / Saved / error) |
+| `DELETE /projects/{id}?documents=` | `ProjectEditors.js` (`DeleteDialog`) on cards and the project page | Two-choice dialog; the project page returns to `/projects` with the notice |
+| `GET /projects/{id}` | `ProjectDetailPage.js` | Files and chats; loading / "Project not found" (404, non-numeric id) / error + retry / empty states |
+| `POST /upload` `project_id` | `ProjectDetailPage.js` via `documentsApi.js` | Upload locked to the project; hidden when archived; refusal in the upload box |
+| `PATCH /documents/{id}` `null`, `DELETE /documents/{id}` | `ProjectDetailPage.js` | "Move to No project", "Delete" (confirm) per file |
+| `GET /chat/stream` `project_id` | `ChatPage.js`, `ChatWindow.js` | "New chat in this project" → `/chat?project=<id>`, preselected; archived / unknown → No project + note |
+| `GET /sessions` `project_id`, `GET /sessions/{id}/messages` | `ChatProjectScope.js`, `ChatPage.js` | The header's project links to its page; `/chat?session=<id>` opens a chat; refresh keeps it |
+| Naive UTC times on `/documents`, messages, map detail, `/user/stats` | `utils/serverTime.js`; `DocumentList.js`, `exportUtils.js`, `ConceptMapViewer.js`, `AccountSettingsModal.js` (+ `MapListView.js`, already correct, now on the helper) | Times and dates in the browser's zone: document and export times were 5h30 early; map and "member since" dates could be a day off near midnight |
+
+### Deferred, dropped, open
+- **Deferred to Day 20, before v0.4.0:** the live check (below).
+- **Dropped:** nothing from the timeline. The chat header's project switcher already existed (Day
+  18); today it gained the link and the preselection.
+- **Still open:** see "Found during implementation" above, and B15 (with B11 / B12).
+
+### Numbers for the tracker
+- Tests: backend 438 → 439, frontend 84 → 122.
+- Live check: not run (deferred).
+- No eval run: no retrieval, prompt or cache change.
+
+### Lessons
+- **A naive datetime is a time-zone bug waiting for a reader.** The backend writes
+  `datetime.utcnow()` with no zone. `new Date()` reads that as local time, so an Indian user saw
+  document and export times 5h30 early. One route (`/sessions`) appended `Z` by hand, and one screen (map list) had
+  its own fix; the rest were wrong. The real fix is timezone-aware datetimes on the backend.
+  Until then, one client helper is the single place the assumption lives.
+- **Removing a component is a sequencing problem.** Deleting the Documents-page panel in checkpoint 1
+  would have left a commit with no instructions editor. Moving the deletion to the checkpoint that
+  adds its replacement kept every commit usable.
+
+## Deferred live check
+
+Run with Day 20's live check, before release v0.4.0. Setup as on 2026-11-21:
+- venv backend on 8010: the eval Gemini key (check it isn't `.env`'s production key, printing only
+  OK / STOP), `WEB_SEARCH_ENABLED=false`, `ALLOWED_ORIGINS=http://localhost:3010`, local `rag` at
+  head;
+- CRA dev server on 3010: `PORT=3010`, `REACT_APP_API_URL=http://localhost:8010`, `BROWSER=none`;
+- one throwaway account, deleted from Account Settings at the end, then an independent row / file /
+  Redis check.
+
+Demo PDFs (generated text, kept local and gitignored): `backend/data/demo/day19-live-check/`.
+- `photosynthesis_basics.pdf` and `cellular_respiration.pdf` go into the project.
+- `chlorophyll_control.pdf` is the No-project control: it matches the chat question, so it must never
+  be cited.
+- `make_demo_pdfs.py` regenerates all three.
+
+1. **Empty state:** `/projects` (top-bar Projects button) shows "Create your first project" with
+   the folder icon.
+2. **Create** `Biology`, description `Photosynthesis and respiration`. Expect the notice and a card
+   reading "0 files · 0 chats · No activity yet".
+3. **Open** the card (name or "Open"). The URL is `/projects/<id>`; note the id for step 11. The
+   empty Files and Chats states show.
+4. **Upload** `photosynthesis_basics.pdf`, then `cellular_respiration.pdf`. Expect an "Indexed N
+   passages" notice each time, both files listed with no "Not searchable yet", and the header reading
+   "2 files · 0 chats · Active just now".
+5. **(a) Upload time, project page:** each file reads "Version 1 · uploaded <today's date>", not
+   yesterday's.
+6. **(a) Upload time, Documents page:** upload `chlorophyll_control.pdf` with No project.
+   - Its card's time matches the local IST clock, not 5h30 earlier.
+   - The two Biology files show "Biology", with times matching step 4.
+   - The page has "Manage projects →" and no Projects panel.
+7. **Instructions:** on the Biology page, type `Answer in exactly 3 bullet points.`. "Unsaved
+   changes" shows while typing. "Save instructions" gives "Saved" and the marker disappears.
+8. **Chat in the project:** "New chat in this project".
+   - The URL is `/chat?project=<id>` and the picker shows Biology.
+   - Ask `What role does chlorophyll play in photosynthesis?`. The answer cites only Biology's
+     files, never `chlorophyll_control.pdf`, and comes as 3 bullets. Judge from the live answer,
+     not from reloaded chips (B15).
+   - Afterwards the URL is `/chat?session=<n>` and a refresh keeps the chat.
+   - The header's Biology links to the project page.
+9. **Chat list:** the project page lists the chat ("just now") and opens it. `/projects` shows
+   "2 files · 1 chat · Active just now".
+10. **Move out:** "Move to No project" on `cellular_respiration.pdf`. Expect a notice and 1 file
+    left; the Documents page shows it under No project.
+11. **Archive and (b) the fallback:**
+    - Archive Biology. Expect the amber banner, no upload box, and "New chat in this project"
+      disabled.
+    - Open `http://localhost:3010/chat?project=<id from step 3>`. The picker shows No project with
+      "That project isn't available for new chats, so this chat will use No project."
+    - Go back and Unarchive.
+12. **Delete** Biology with "Keep them: move them to No project". You land on `/projects` with the
+    deletion notice, and in the chat sidebar the step 8 chat has no project badge.
+13. **Not found:** `http://localhost:3010/projects/999999` shows "Project not found" and "Back to
+    your projects".
+
+Screenshots for post 10 (owner, optional): the `/projects` card at step 9 and the project page at
+step 7, saved under `docs/posts/assets/`.

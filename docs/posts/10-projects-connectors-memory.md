@@ -65,3 +65,27 @@ learn, without letting a malicious document write itself into it.
 - Lesson / quote: "The project filter was one line of SQL. Making sure no cache replayed project A's
   answer in project B was the actual work."
 - Concept source: docs/briefs/day18.md#the-concept
+
+### Day 19 — 2026-11-21 / 2026-12-02 — Projects UI
+- Takeaway: projects got their own pages (a card per course, and a page per course with its files,
+  instructions and chats), and "New chat in this project" is now one click instead of four.
+- Numbers:
+  - Tests: frontend 84 → 122, backend 438 → 439 (last activity now counts uploads).
+  - Time bug found on the way: naive UTC times read as local time on 4 screens. Document times and
+    chat-export times were 5h30 early for an IST user; concept-map and "member since" dates could be
+    a day off near midnight. Fixed with one shared helper.
+  - Live check: not run on Day 19; deferred to Day 20, before v0.4.0.
+- Capture now:
+  - [ ] nothing today: the live check (and its screens) moved to Day 20. Capture there: the
+        `/projects` cards with "Active just now", and a project page with files, instructions and a
+        chat
+- Make when writing the post:
+  - [ ] Before / after flow: starting a project chat in 4 steps (Day 18 picker) vs 1 click from the
+        project page
+  - [ ] Code card: `parseServerTime` (`frontend/src/utils/serverTime.js`), with the 10:00 UTC →
+        "10:00" vs "15:30" example
+  - [ ] Table card: URL → what opens (`/chat?project=7`, `/chat?session=42`, archived or unknown id
+        → No project with a note)
+- Lesson / quote: "A time with no time zone isn't a time, it's a guess. The browser guessed 'local'
+  and showed every upload five and a half hours early."
+- Concept source: docs/briefs/day19.md#the-concept

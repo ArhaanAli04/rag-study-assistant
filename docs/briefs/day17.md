@@ -30,6 +30,10 @@ Branch: feature/day17-r5-concept-maps
    holds the runbook. Corrections to the timeline bullet:
    - production gets **three** revisions, not two: `9e72706d7449`, `500c410270f5` **and** Day 16's
      `21f0595f83d5` (content_hash index), all proven on `rag_staging`.
+     **Correction (Day 19 close-out, 2026-12-02):** `21f0595f83d5` was *not* on `rag_staging` before this
+     release: staging stayed at `500c410270f5` until 2026-11-20 (owner applied `21f0595f83d5` and
+     `1e74b84340ae` then). Production's upgrade to `21f0595f83d5` was therefore its first run outside
+     local Postgres and CI; it succeeded.
    - "run the reindex on production" → **dry run only** (Day 16 decision): v0.2.2 rows have no stored
      files, so `--apply` has nothing to index; expect every row "skipped: file missing".
 9. **CO6 on Render** (Day 16's release checklist): n = 30 `/me`, n ≥ 15 chat turns, after re-creating
@@ -334,7 +338,9 @@ every secret goes into an env var through `Read-Host -AsSecureString` (not echoe
 line, not in shell history) and is removed afterwards.
 
 1. **Before the PR:** Day 17 merged into `develop`, CI green. `rag_staging` at `21f0595f83d5`
-   (`alembic current` in a staging shell).
+   (`alembic current` in a staging shell). **Correction (2026-12-02):** this precondition was not met —
+   staging was at `500c410270f5` until 2026-11-20. Future runbooks paste the `alembic current` output
+   instead of assuming it.
 2. **Back up production's `rag` schema** (owner's change 3) with the compose image's `pg_dump`
    (`pgvector/pgvector:0.8.2-pg17`, Postgres 17 = Supabase's 17.11, nothing to install). Production's
    URL isn't in `.env`: copy `rag_app`'s session-pooler URL from Render's `DATABASE_URL`. The dump goes

@@ -385,7 +385,9 @@ Not decisions (sensible defaults, stated so they can be overridden):
   `metadata.sources` and the answer text, not the reloaded chips (which B15 breaks).
 - **Production:**
   - this revision reaches Supabase `rag` only with the Day 20 release (v0.4.0);
-  - `rag_staging` should get it before then, so the release runbook has a tested upgrade;
+  - `rag_staging` should get it before then, so the release runbook has a tested upgrade
+    (**done 2026-11-20** by the owner, together with Day 16's `21f0595f83d5`, which staging had
+    never received; see the Day 19 brief);
   - the rows are all `project_id = NULL`, so there is no backfill.
 - **Migration naming:** autogenerate must not emit drops. Review by hand; the FKs need explicit
   names from the naming convention.
@@ -555,6 +557,10 @@ Screenshots (owner): `docs/posts/assets/post10-projects-panel.png`,
   - release v0.4.0.
 - **Before the next release:** apply `1e74b84340ae` to Supabase `rag_staging` (not done today),
   then production with v0.4.0. No backfill: every existing row is "no project".
+  **Update (Day 19 close-out, 2026-12-02):** the owner applied it on 2026-11-20. Staging turned out to
+  be at `500c410270f5`, not `21f0595f83d5` as earlier briefs said, so both `21f0595f83d5` and
+  `1e74b84340ae` were applied then; `alembic check` clean, `current` = `1e74b84340ae (head)`. Only
+  production is left (backup, then the migration through the image, with v0.4.0).
 - **Docker after a migration:** the compose backend needs `docker compose build backend` whenever
   a revision is added, because `alembic/versions` is in the image and only `backend/app` is
   bind-mounted.

@@ -1,14 +1,8 @@
-import { TextDecoder, TextEncoder } from "util";
-
-// react-router 7 needs TextEncoder, which CRA's jsdom doesn't provide.
-global.TextEncoder = TextEncoder;
-global.TextDecoder = TextDecoder;
-
-const { fireEvent, render, screen } = require("@testing-library/react");
-const { MemoryRouter } = require("react-router-dom");
-const { AuthProvider } = require("../contexts/AuthContext");
-const DocumentsPage = require("./DocumentsPage").default;
-const { deleteNotice, uploadNotice } = require("../utils/uploadNotice");
+import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { AuthProvider } from "../contexts/AuthContext";
+import DocumentsPage from "./DocumentsPage";
+import { deleteNotice, uploadNotice } from "../utils/uploadNotice";
 
 const NOTES = { id: 7, filename: "notes.pdf", path: "uploads/1/a.pdf", created_at: null, file_size: 2048, version: 1, chunks: 12 };
 
@@ -233,6 +227,15 @@ test("if projects fail to load, documents still list and uploads still work with
   expect(await screen.findByText("notes.pdf")).toBeInTheDocument();
   expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load your projects");
   expect(Array.from(screen.getByLabelText("Project").options).map((o) => o.textContent)).toEqual(["No project"]);
+});
+
+test("projects are managed on their own page, linked from here", async () => {
+  mockProjectsApi();
+  renderPage();
+  await screen.findByText("rnn.pdf");
+
+  expect(screen.getByRole("link", { name: /manage projects/i })).toHaveAttribute("href", "/projects");
+  expect(screen.queryByLabelText("New project name")).toBeNull();
 });
 
 test("the delete notice names every version that went", () => {

@@ -520,7 +520,7 @@ Trade-off: a long transaction holds a pooled connection, and holding one open ac
 - **E4:** Hit@5 50/55, MRR@5 0.808 (deterministic; was 0.806 through unstable tie order).
 
 ### Day 17 release checklist (Day 16's part)
-`rag_staging` is already at `21f0595f83d5` (the owner ran it); production gets the migration through the image's CMD (`alembic upgrade head`); measure CO6 on Render with n = 30 `/me` and n ≥ 15 chat turns after re-creating the latency script (the Day 14 one was a scratchpad file); run `python -m scripts.reindex_all` against production as a **dry run only**, and expect v0.2.2's rows to be reported "skipped: file missing".
+`rag_staging` is already at `21f0595f83d5` (the owner ran it) — **correction (Day 19 close-out, 2026-12-02): not true.** `rag_staging` stayed at `500c410270f5` until 2026-11-20, when the owner applied `21f0595f83d5` and `1e74b84340ae` (`alembic check` clean, `current` = `1e74b84340ae (head)`); production gets the migration through the image's CMD (`alembic upgrade head`); measure CO6 on Render with n = 30 `/me` and n ≥ 15 chat turns after re-creating the latency script (the Day 14 one was a scratchpad file); run `python -m scripts.reindex_all` against production as a **dry run only**, and expect v0.2.2's rows to be reported "skipped: file missing".
 
 ### Owner's decision: B13 (2026-11-15)
 - **Skip PPTX table extraction until tables are indexed.** `backend/app/ingestion/parsers/pptx_pipeline.py`:

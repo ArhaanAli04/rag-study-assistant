@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import TopNav from "../components/TopNav";
 import QuizGenerator from "../components/QuizGenerator";
@@ -10,12 +10,16 @@ import { API_BASE_URL } from '../config/api';
 export default function QuizPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  
+  // Day 20: /quiz?project=<id> preselects that project's files.
+  const [searchParams] = useSearchParams();
+  const projectParam = searchParams.get("project");
+  const initialProjectId = projectParam && /^\d+$/.test(projectParam) ? Number(projectParam) : null;
+
   const [quiz, setQuiz] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const handleGenerateQuiz = async (topic, numQuestions, difficulty) => {
+  const handleGenerateQuiz = async (topic, numQuestions, difficulty, projectId) => {
     try {
       setLoading(true);
       setError(null);
@@ -32,12 +36,14 @@ export default function QuizPage() {
           num_questions: numQuestions,
           difficulty: difficulty,
           include_answers: true,
+          project_id: projectId,
         }),
       });
 
       if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.detail || "Failed to generate quiz");
+        // 422 explains itself (nothing on the topic in the project); a non-JSON error page doesn't.
+        const body = await response.json().catch(() => ({}));
+        throw new Error(typeof body.detail === "string" ? body.detail : "Failed to generate quiz");
       }
 
       const data = await response.json();
@@ -83,7 +89,7 @@ export default function QuizPage() {
               </h1>
             </div>
             <p className="text-muted-foreground">
-              Test your knowledge with AI-generated quizzes from your study materials
+              Test your knowledge with AI-generated quizzes, from general knowledge or from a project's files
             </p>
           </div>
 
@@ -93,6 +99,7 @@ export default function QuizPage() {
               onGenerate={handleGenerateQuiz}
               loading={loading}
               error={error}
+              initialProjectId={initialProjectId}
             />
           ) : (
             <QuizDisplay

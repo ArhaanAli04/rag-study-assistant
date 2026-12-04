@@ -4,7 +4,8 @@ Branch: feature/day20-projects-everywhere (the timeline says `feature/day20-proj
 name the owner created is kept)
 
 **Approved 2026-12-04:** 1A, 2A, 3A, 4A, 6A. Owner's changes:
-1. the backup command without inner double quotes (tested);
+1. the backup command without inner double quotes: the owner's form that worked for v0.2.2 / v0.3.0,
+   recorded in step 1 (the Day 17 runbook now points to it);
 2. the tag on `origin/master` without a checkout;
 3. release notes outside the repo;
 4. `ON DELETE SET NULL` on `concept_maps.project_id` + a test for both delete modes;
@@ -443,28 +444,27 @@ counts. One command per line.
   through `Read-Host` keeps it off the command line.)
 
 **1. Back up production's `rag`** (v0.3.1, at `21f0595f83d5`), with the compose image's `pg_dump`:
-The Day 17 runbook's `sh -c 'pg_dump "$DUMP_URL" …'` is the form that breaks: Windows PowerShell 5.1 mangles
-the inner double quotes. The form that worked on v0.3.0 was not recorded. This one has no inner double quotes:
-the URL and the file path both reach the container as env vars, and `set -f` turns globbing off (the URL
-holds `?`). **Tested 2026-12-04 in PowerShell 5.1 against the local compose `rag`: exit 0, `pg_restore
---list` 10 tables × 2 lines.**
+**The form that worked for v0.2.2 and v0.3.0** (owner, recorded 2026-12-04). It is written down here
+because the Day 17 runbook holds the broken form: `sh -c 'pg_dump "$DUMP_URL" …'`, whose inner double
+quotes Windows PowerShell 5.1 mangles. Here the command is built in PowerShell variables, with no inner
+double quotes and short lines. `$cmd` is single-quoted, so `$DUMP_URL` is expanded by `sh` inside the
+container, from the env var passed by `-e DUMP_URL`; it never appears on a command line.
 ```powershell
 $secure = Read-Host "Production DATABASE_URL (rag_app, session pooler)" -AsSecureString
 $plain = [System.Net.NetworkCredential]::new('', $secure).Password
 $env:DUMP_URL = $plain -replace '^postgresql\+psycopg://', 'postgresql://'
 Remove-Variable secure, plain
 New-Item -ItemType Directory -Force backend\data\backups | Out-Null
-$img = "pgvector/pgvector:0.8.2-pg17"
-$mount = "${PWD}\backend\data\backups:/backup"
-$name = "rag-prod-v0.3.1-2026-12-XX.dump"
-git check-ignore "backend/data/backups/$name"
-$env:DUMP_FILE = "/backup/$name"
-docker run --rm -e DUMP_URL -e DUMP_FILE -v $mount $img sh -c 'set -f; pg_dump --dbname=$DUMP_URL --schema=rag --format=custom --no-owner --file=$DUMP_FILE'
+git check-ignore backend/data/backups/rag-prod-v0.3.1-<date>.dump
+$img = 'pgvector/pgvector:0.8.2-pg17'
+$vol = "${PWD}\backend\data\backups:/backup"
+$cmd = 'pg_dump $DUMP_URL --schema=rag -Fc --no-owner -f /backup/rag-prod-v0.3.1-<date>.dump'
+docker run --rm -e DUMP_URL -v $vol $img sh -c $cmd
 "exit: $LASTEXITCODE"
-Remove-Item Env:DUMP_URL, Env:DUMP_FILE
-docker run --rm -v $mount $img pg_restore --list "/backup/$name" | Select-String ' TABLE (DATA )?rag '
+Remove-Item Env:DUMP_URL
+docker run --rm -v $vol $img pg_restore --list /backup/rag-prod-v0.3.1-<date>.dump | Select-String ' TABLE (DATA )?rag '
 ```
-(`XX` = the day you run it.)
+(`<date>` = the day you run it, e.g. `2026-12-05`, the same in all three places.)
 - `check-ignore` prints the path, which means it is ignored.
 - Expect 9 tables, each as `TABLE` and `TABLE DATA`: `users`, `sessions`, `messages`, `documents`,
   `document_chunks`, `failed_queries`, `concept_maps`, `concept_map_nodes`, `alembic_version`. No
@@ -549,6 +549,19 @@ git push origin v0.4.0
 - **Owner's note 3 said "migration `1e74b84340ae` through the image".** With Decision 1A it is two
   revisions. If you'd rather release without a new revision, choose 1B (then the project page can't list
   maps).
+- **Found in checkpoint 2, fixed (test-only, outside the plan): a cross-test semantic-cache replay.**
+  - Symptom: with `test_quiz.py` added, the full suite failed `test_round_trips.py::test_chat_turn_round_trips`.
+    Its first chat turn made 9 round trips instead of 11, and the two retrieval statements were missing.
+    It failed 3 times out of 3 in the full suite, and passed alone or next to `test_quiz.py` only.
+  - Cause: `test_migrations.py` downgrades to base and upgrades again mid-session, which restarts every
+    id sequence. The suite's one fake Redis (`conftest.redis_server`) kept `semantic_cache:{user_id}`
+    entries. `test_quiz.py`'s new users shifted the sequence, so the round-trip test's user got an
+    earlier user's id and replayed that user's cached answer.
+  - This is G9 in miniature, and it is not a production bug: Postgres sequences never restart in
+    production.
+  - Fix: `test_migrations.py`'s `at_head_afterwards` fixture flushes the fake Redis after re-upgrading,
+    the same rule as G9 ("when user ids restart, flush the caches"). Result: 456 passed.
+
 - **Pre-existing, outside the plan:**
   - `ChatPage.js handleDeleteSession` `console.log`s;
   - the concept-map routes' get / delete / statistics bare `except Exception` (only the routes touched

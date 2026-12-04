@@ -341,7 +341,12 @@ line, not in shell history) and is removed afterwards.
    (`alembic current` in a staging shell). **Correction (2026-12-02):** this precondition was not met —
    staging was at `500c410270f5` until 2026-11-20. Future runbooks paste the `alembic current` output
    instead of assuming it.
-2. **Back up production's `rag` schema** (owner's change 3) with the compose image's `pg_dump`
+2. **Correction (2026-12-04): the `docker run … sh -c 'pg_dump "$DUMP_URL" …'` line below is the broken
+   form.** Windows PowerShell 5.1 mangles its inner double quotes. The form that actually worked for
+   v0.2.2 and v0.3.0 is recorded in `docs/briefs/day20.md`, "Release runbook v0.4.0", step 1: the
+   variables `$img`, `$vol` and `$cmd`, with no inner double quotes.
+
+   **Back up production's `rag` schema** (owner's change 3) with the compose image's `pg_dump`
    (`pgvector/pgvector:0.8.2-pg17`, Postgres 17 = Supabase's 17.11, nothing to install). Production's
    URL isn't in `.env`: copy `rag_app`'s session-pooler URL from Render's `DATABASE_URL`. The dump goes
    to `backend/data/backups/` (gitignored by `data/`, checked with `git check-ignore`):

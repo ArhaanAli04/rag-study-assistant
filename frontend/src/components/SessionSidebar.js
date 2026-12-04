@@ -1,9 +1,37 @@
-import { Plus, MessageSquare, Trash2, Edit2, Folder, FolderInput, FolderKanban } from 'lucide-react';
+import { Plus, MessageSquare, Trash2, Edit2, Folder, FolderInput, FolderKanban, Search } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import SessionRenameModal from './SessionRenameModal';
 import SessionProjectModal from './SessionProjectModal';
 import { API_BASE_URL } from '../config/api';
+
+// Day 20 (Decision 4A): the sidebar filters the list GET /sessions already returned, on the client.
+// "all" | "none" (chats in no project) | "p:<project id>".
+function projectFilterOptions(sessions) {
+  const projects = new Map();
+  sessions.forEach((s) => {
+    if (s.project_id != null) projects.set(s.project_id, s.project_name || `Project ${s.project_id}`);
+  });
+  const named = [...projects.entries()]
+    .sort((a, b) => a[1].localeCompare(b[1]))
+    .map(([id, name]) => ({ value: `p:${id}`, label: name }));
+  const hasUnassigned = sessions.some((s) => s.project_id == null);
+  return [
+    { value: 'all', label: 'All chats' },
+    ...(hasUnassigned ? [{ value: 'none', label: 'No project' }] : []),
+    ...named,
+  ];
+}
+
+export function filterSessions(sessions, filter, query) {
+  const needle = query.trim().toLowerCase();
+  return sessions.filter((s) => {
+    if (filter === 'none' && s.project_id != null) return false;
+    if (filter.startsWith('p:') && String(s.project_id) !== filter.slice(2)) return false;
+    if (!needle) return true;
+    return (s.title || `Session ${s.id}`).toLowerCase().includes(needle);
+  });
+}
 
 export default function SessionSidebar({
   sessions,
@@ -16,6 +44,17 @@ export default function SessionSidebar({
   const [renameModalOpen, setRenameModalOpen] = useState(false);
   const [sessionToRename, setSessionToRename] = useState(null);
   const [sessionToMove, setSessionToMove] = useState(null);
+  const [projectFilter, setProjectFilter] = useState('all');
+  const [query, setQuery] = useState('');
+
+  const filterOptions = projectFilterOptions(sessions);
+  // A chosen project whose last chat moved away or was deleted no longer narrows the list.
+  const activeFilter = filterOptions.some((o) => o.value === projectFilter) ? projectFilter : 'all';
+  const visibleSessions = filterSessions(sessions, activeFilter, query);
+  const clearFilters = () => {
+    setProjectFilter('all');
+    setQuery('');
+  };
   // Helper to check if two dates are the same day
   const isSameDay = (d1, d2) => {
     return d1.getFullYear() === d2.getFullYear() &&
@@ -60,8 +99,8 @@ export default function SessionSidebar({
     return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
   };
 
-  // Group sessions by time period
-  const groupSessions = () => {
+  // Group the visible sessions by time period
+  const groupSessions = (sessions) => {
     const now = new Date();
     const groups = {
       today: [],
@@ -111,7 +150,7 @@ export default function SessionSidebar({
     }
   };
 
-  const grouped = groupSessions();
+  const grouped = groupSessions(visibleSessions);
 
   const getTopicColor = (topic) => {
   const colors = {
@@ -268,6 +307,34 @@ export default function SessionSidebar({
         </Link>
       </div>
 
+      {/* Day 20: narrow the list by project and by title. */}
+      {sessions.length > 0 && (
+        <div className="px-3 pt-3 pb-1 space-y-2 border-b border-border/50">
+          <label htmlFor="session-project-filter" className="sr-only">Show chats from</label>
+          <select
+            id="session-project-filter"
+            value={activeFilter}
+            onChange={(e) => setProjectFilter(e.target.value)}
+            className="w-full px-2 py-1.5 rounded-md bg-[#1F2937] border border-border/50 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/60"
+          >
+            {filterOptions.map((o) => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
+          </select>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search chat titles"
+              aria-label="Search chat titles"
+              className="w-full pl-7 pr-2 py-1.5 rounded-md bg-white/5 border border-border/50 text-sm text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/60"
+            />
+          </div>
+        </div>
+      )}
+
       {/* Session List with Grouping */}
       <div className="flex-1 overflow-y-auto px-3 py-2">
         {sessions.length === 0 ? (
@@ -275,6 +342,17 @@ export default function SessionSidebar({
             <MessageSquare className="w-12 h-12 text-muted-foreground/40 mb-3" />
             <p className="text-sm text-muted-foreground">No conversations yet</p>
             <p className="text-xs text-muted-foreground/60 mt-1">Start a new chat to begin</p>
+          </div>
+        ) : visibleSessions.length === 0 ? (
+          <div className="flex flex-col items-center text-center px-4 py-8">
+            <p className="text-sm text-muted-foreground">No chats match</p>
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="mt-2 text-xs text-primary underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+            >
+              Clear filters
+            </button>
           </div>
         ) : (
           <>

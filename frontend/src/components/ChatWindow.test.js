@@ -1,6 +1,7 @@
 import { act, fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import ChatWindow from "./ChatWindow";
+import { exportChatAsMarkdown, exportChatAsPDF } from "../utils/exportUtils";
 
 // The header links a chat's project to its page (Day 19), so the window renders inside a router.
 function render(ui) {
@@ -246,4 +247,25 @@ test("if projects fail to load, a new chat says it will use No project", async (
   expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load your projects, so this chat will use No project.");
   sendQuestion("What is an LSTM?");
   expect(new URL(FakeEventSource.instances[0].url).searchParams.has("project_id")).toBe(false);
+});
+
+test("exports carry the chat's project name (Day 20)", async () => {
+  const message = { id: 1, role: "user", content: "What is an LSTM?", sources: [], created_at: "2026-12-04T09:00:00" };
+  global.fetch = jest.fn((url) => {
+    const { pathname } = new URL(url);
+    if (pathname === "/projects") return projectsOk();
+    if (pathname === "/sessions/42/messages") return Promise.resolve({ ok: true, json: () => Promise.resolve([message]) });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve([{ id: 42, title: "LSTM gates" }]) });
+  });
+  const session = { id: 42, title: "LSTM gates", project_id: 3, project_name: "DL Unit 5" };
+  render(<ChatWindow sessionId={42} session={session} onSessionCreated={jest.fn()} />);
+  await screen.findByText("What is an LSTM?");
+
+  fireEvent.click(screen.getByTitle("Export chat"));
+  fireEvent.click(screen.getByText("Markdown (.md)"));
+  fireEvent.click(screen.getByTitle("Export chat"));
+  fireEvent.click(screen.getByText("PDF Document"));
+
+  expect(exportChatAsMarkdown).toHaveBeenCalledWith([expect.objectContaining({ id: 1 })], "LSTM gates", "DL Unit 5");
+  expect(exportChatAsPDF).toHaveBeenCalledWith([expect.objectContaining({ id: 1 })], "LSTM gates", "DL Unit 5");
 });

@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useEffect, useCallback } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import TopNav from "../components/TopNav";
 import MapListView from "../components/MapListView";
@@ -8,11 +8,21 @@ import ConceptMapViewer from "../components/ConceptMapViewer";
 import { Network } from "lucide-react";
 import { API_BASE_URL } from '../config/api';
 
+// Day 20: links from a project's page. /concept-maps?map=<id> opens that map; ?project=<id> opens the
+// create form preselected to the project. Non-numeric values are ignored.
+function idParam(searchParams, name) {
+  const value = searchParams.get(name);
+  return value && /^\d+$/.test(value) ? Number(value) : null;
+}
+
 export default function ConceptMapPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  
-  const [view, setView] = useState('list'); // 'list', 'create', 'viewer'
+  const [searchParams, setSearchParams] = useSearchParams();
+  const mapParam = idParam(searchParams, 'map');
+  const projectParam = idParam(searchParams, 'project');
+
+  const [view, setView] = useState(projectParam !== null ? 'create' : 'list'); // 'list', 'create', 'viewer'
   const [maps, setMaps] = useState([]);
   const [selectedMap, setSelectedMap] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -52,8 +62,8 @@ export default function ConceptMapPage() {
     }
   };
 
-  // View a specific map
-  const handleViewMap = async (mapId) => {
+  // Load one map into the viewer (from the list, or from a ?map= link).
+  const loadMap = useCallback(async (mapId) => {
     setLoading(true);
     setError(null);
 
@@ -66,7 +76,7 @@ export default function ConceptMapPage() {
       });
 
       if (!response.ok) {
-        throw new Error('Failed to fetch map details');
+        throw new Error(response.status === 404 ? 'That concept map was not found.' : 'Failed to fetch map details');
       }
 
       const data = await response.json();
@@ -74,11 +84,18 @@ export default function ConceptMapPage() {
       setView('viewer');
     } catch (err) {
       setError(err.message);
-      console.error('Error fetching map:', err);
+      setView('list');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (mapParam !== null) loadMap(mapParam);
+  }, [mapParam, loadMap]);
+
+  // The URL says which map is open, so refresh and links from a project page work.
+  const handleViewMap = (mapId) => setSearchParams({ map: String(mapId) });
 
   // Delete a map
   const handleDeleteMap = async (mapId) => {
@@ -109,6 +126,7 @@ export default function ConceptMapPage() {
 
   // Go back to list view
   const handleBackToList = () => {
+    setSearchParams({});
     setView('list');
     setSelectedMap(null);
     setError(null);
@@ -116,6 +134,7 @@ export default function ConceptMapPage() {
 
   // Handle successful map creation
   const handleMapCreated = (newMap) => {
+    setSearchParams({});
     setView('list');
     fetchMaps(); // Refresh the list
   };
@@ -210,7 +229,8 @@ export default function ConceptMapPage() {
             {view === 'create' && (
               <CreateMapForm
                 onMapCreated={handleMapCreated}
-                onCancel={() => setView('list')}
+                onCancel={() => { setSearchParams({}); setView('list'); }}
+                initialProjectId={projectParam}
               />
             )}
 

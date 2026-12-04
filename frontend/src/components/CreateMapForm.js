@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Sparkles, AlertCircle, Globe, FileText } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
+import { activeProjects, listProjects } from '../services/projectsApi';
 
 // The server explains 422 (nothing found in the chosen sources) and 502 (no concepts came out)
 // in `detail`; anything else gets a generic message.
@@ -17,13 +18,21 @@ async function errorMessage(response) {
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-const CreateMapForm = ({ onMapCreated, onCancel }) => {
+// initialProjectId (Day 20): a project a link asked for (/concept-maps?project=<id>); preselected
+// once the projects load if it takes new maps, otherwise "All my documents" with a note.
+const CreateMapForm = ({ onMapCreated, onCancel, initialProjectId = null }) => {
   const [topic, setTopic] = useState('');
   const [useWeb, setUseWeb] = useState(true);
-  const [useDocuments, setUseDocuments] = useState(false);
-  // 'loading' | 'ready' | 'none' | 'error' — whether the user has documents a map can search.
-  const [documentsState, setDocumentsState] = useState('loading');
-  const [indexedCount, setIndexedCount] = useState(0);
+  // The user's own toggle of "Your documents": null = not touched since the scope last changed.
+  const [documentsChoice, setDocumentsChoice] = useState(null);
+  // 'loading' | 'loaded' | 'error': the user's documents (each with project_id and chunks).
+  const [documentsLoad, setDocumentsLoad] = useState('loading');
+  const [documents, setDocuments] = useState([]);
+  // Day 20 (Decision 2A): "" = all my documents, or an active project's id.
+  const [projects, setProjects] = useState([]);
+  const [projectsLoad, setProjectsLoad] = useState('loading');
+  const [scope, setScope] = useState('');
+  const [scopeNote, setScopeNote] = useState(null);
   const [maxConcepts, setMaxConcepts] = useState(15);
   const [maxEdges, setMaxEdges] = useState(20);
   const [loading, setLoading] = useState(false);
@@ -38,26 +47,62 @@ const CreateMapForm = ({ onMapCreated, onCancel }) => {
           headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
         });
         if (!response.ok) throw new Error(`GET /documents returned ${response.status}`);
-        const documents = await response.json();
-        // Rows without chunks ("Not searchable yet") can't contribute to a map.
-        const indexed = documents.filter((d) => d.chunks > 0).length;
+        const rows = await response.json();
         if (cancelled) return;
-        setIndexedCount(indexed);
-        setDocumentsState(indexed > 0 ? 'ready' : 'none');
-        setUseDocuments(indexed > 0);
+        setDocuments(Array.isArray(rows) ? rows : []);
+        setDocumentsLoad('loaded');
       } catch (loadError) {
-        if (!cancelled) setDocumentsState('error');
+        if (!cancelled) setDocumentsLoad('error');
       }
     };
     loadDocuments();
     return () => { cancelled = true; };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    listProjects()
+      .then((data) => {
+        if (cancelled) return;
+        const active = activeProjects(data);
+        setProjects(active);
+        setProjectsLoad('ready');
+        if (initialProjectId !== null) {
+          const available = active.some((p) => p.id === initialProjectId);
+          setScope(available ? String(initialProjectId) : '');
+          setScopeNote(available ? null : "That project isn't available for new maps, so this map will search all your documents.");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setProjectsLoad('error');
+      });
+    return () => { cancelled = true; };
+  }, [initialProjectId]);
+
+  const pickedProject = projects.find((p) => String(p.id) === scope) || null;
+  // Rows without chunks ("Not searchable yet") can't contribute to a map; a project map counts
+  // only that project's files.
+  const indexedCount = documents.filter(
+    (d) => d.chunks > 0 && (pickedProject === null || d.project_id === pickedProject.id)
+  ).length;
+  // 'loading' | 'ready' | 'none' | 'error' — whether the chosen scope has documents a map can search.
+  const documentsState = documentsLoad === 'loaded' ? (indexedCount > 0 ? 'ready' : 'none') : documentsLoad;
+
   const documentsAvailable = documentsState === 'ready';
+  // On whenever the chosen scope has indexed files (picking a project means "use its files"),
+  // unless the user switched it off; derived, so it can't lag a render behind the count.
+  const useDocuments = documentsAvailable && (documentsChoice ?? true);
+  const chooseScope = (value) => {
+    setScope(value);
+    setScopeNote(null);
+    setDocumentsChoice(null);
+  };
   const documentsHint = {
     loading: 'Checking your documents…',
-    ready: `Search your ${plural(indexedCount, 'indexed document')}`,
-    none: 'No indexed documents yet',
+    ready: pickedProject
+      ? `Search ${plural(indexedCount, 'indexed document')} in ${pickedProject.name}`
+      : `Search your ${plural(indexedCount, 'indexed document')}`,
+    none: pickedProject ? `No indexed documents in ${pickedProject.name} yet` : 'No indexed documents yet',
     error: "Couldn't load your documents",
   }[documentsState];
 
@@ -92,7 +137,9 @@ const CreateMapForm = ({ onMapCreated, onCancel }) => {
           use_web: useWeb,
           use_documents: useDocuments,
           max_concepts: maxConcepts,
-          max_edges: maxEdges
+          max_edges: maxEdges,
+          // The map is kept in this project and searches only its files.
+          project_id: pickedProject ? pickedProject.id : null,
         })
       });
 
@@ -183,7 +230,7 @@ const CreateMapForm = ({ onMapCreated, onCancel }) => {
 
             <button
               type="button"
-              onClick={() => setUseDocuments(!useDocuments)}
+              onClick={() => setDocumentsChoice(!useDocuments)}
               disabled={loading || !documentsAvailable}
               aria-pressed={useDocuments}
               className={`
@@ -215,7 +262,7 @@ const CreateMapForm = ({ onMapCreated, onCancel }) => {
             </button>
           </div>
           {/* Outside the card: a link inside a disabled button can't be clicked. */}
-          {documentsState === 'none' && (
+          {documentsState === 'none' && !pickedProject && (
             <p className="text-xs text-muted-foreground mt-2">
               <Link to="/documents" className="underline hover:text-foreground">
                 Upload a document first
@@ -223,6 +270,42 @@ const CreateMapForm = ({ onMapCreated, onCancel }) => {
               to build maps from your own material.
             </p>
           )}
+          {documentsState === 'none' && pickedProject && (
+            <p className="text-xs text-muted-foreground mt-2">
+              <Link to={`/projects/${pickedProject.id}`} className="underline hover:text-foreground">
+                Add files to {pickedProject.name}
+              </Link>{' '}
+              to build maps from them.
+            </p>
+          )}
+
+          {/* Day 20: which documents "Your documents" means, and where the map is kept. */}
+          <div className="mt-4">
+            <label htmlFor="map-scope" className="block text-sm font-medium text-foreground mb-2">
+              Search in
+            </label>
+            <select
+              id="map-scope"
+              value={scope}
+              onChange={(e) => chooseScope(e.target.value)}
+              disabled={loading || projectsLoad !== 'ready'}
+              className="w-full px-4 py-3 rounded-lg bg-[#1F2937] border border-border/50 text-foreground focus:outline-none focus:ring-2 focus:ring-primary transition-all disabled:opacity-60"
+            >
+              <option value="">All my documents</option>
+              {projects.map((p) => (
+                <option key={p.id} value={String(p.id)}>{p.name}</option>
+              ))}
+            </select>
+            <p className="text-xs text-muted-foreground mt-2">
+              {projectsLoad === 'loading' && 'Loading your projects…'}
+              {projectsLoad === 'error' && "Couldn't load your projects, so this map will search all your documents."}
+              {projectsLoad === 'ready' && (scopeNote
+                ? scopeNote
+                : pickedProject
+                  ? `The map is kept in ${pickedProject.name} and searches only its files.`
+                  : 'Every document you uploaded, in any project.')}
+            </p>
+          </div>
         </div>
 
         {/* Advanced Settings */}

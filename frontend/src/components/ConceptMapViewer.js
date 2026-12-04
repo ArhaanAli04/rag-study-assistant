@@ -254,6 +254,7 @@ const ConceptMapViewerInner = ({ mapData, onBack, onDelete }) => {
           <h2 className="text-2xl font-bold text-white">{mapData.topic}</h2>
           <p className="text-sm text-gray-400">
             {mapData.nodes.length} concepts • {mapData.edges.length} connections
+            {mapData.project_name && <> • Project: {mapData.project_name}</>}
           </p>
         </div>
 

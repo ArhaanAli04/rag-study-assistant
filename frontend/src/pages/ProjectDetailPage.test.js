@@ -20,11 +20,13 @@ function respond(status, body) {
   return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(body) });
 }
 
-// routes: { "METHOD /path": () => response }; anything else is a test failure.
+// routes: { "METHOD /path": () => response }; anything else is a test failure, except the maps
+// section's list (Day 20), which answers "no maps" unless a test routes it.
 function mockFetch(routes) {
   global.fetch = jest.fn((url, options = {}) => {
     const path = new URL(url).pathname + new URL(url).search;
     const key = `${options.method || "GET"} ${path}`;
+    if (!routes[key] && key.startsWith("GET /api/concepts/maps?project_id=")) return respond(200, { maps: [], total: 0 });
     if (!routes[key]) throw new Error(`unexpected request ${key}`);
     return routes[key](options);
   });
@@ -259,4 +261,65 @@ test("deleting the project returns to the projects list with the notice", async 
 
   expect(screen.getByTestId("projects-page")).toHaveTextContent(
     "Deleted project DL Unit 5. 2 files moved to No project. Its 1 chat moved to No project.");
+});
+
+
+// --- Day 20: the project's concept maps -------------------------------------------------------------
+
+const MAPS = {
+  maps: [
+    { id: 21, topic: "Photosynthesis", created_at: "2026-12-04T09:00:00", node_count: 9, edge_count: 8,
+      sources: { documents: 2, web: 0 }, confidence: 61, project_id: 3, project_name: "DL Unit 5" },
+  ],
+  total: 1,
+};
+
+function mapsSection() {
+  return screen.getByRole("region", { name: /Concept maps/ });
+}
+
+test("a project without maps says so and offers a new map in this project", async () => {
+  mockFetch({ "GET /projects/3": () => respond(200, DL) });
+  await renderAt("/projects/3");
+
+  const section = mapsSection();
+  expect(within(section).getByRole("heading", { name: "Concept maps (0)" })).toBeInTheDocument();
+  expect(within(section).getByText(/No maps yet/)).toBeInTheDocument();
+  expect(within(section).getByRole("link", { name: "New map in this project" }))
+    .toHaveAttribute("href", "/concept-maps?project=3");
+  expect(requestsTo("GET", "/api/concepts/maps?project_id=3")).toHaveLength(1);
+});
+
+test("the project's maps are listed and each opens in the map viewer", async () => {
+  mockFetch({ "GET /projects/3": () => respond(200, DL), "GET /api/concepts/maps?project_id=3": () => respond(200, MAPS) });
+  await renderAt("/projects/3");
+
+  const section = mapsSection();
+  expect(within(section).getByRole("heading", { name: "Concept maps (1)" })).toBeInTheDocument();
+  expect(within(section).getByRole("link", { name: /Photosynthesis/ })).toHaveAttribute("href", "/concept-maps?map=21");
+  expect(within(section).getByText(/9 concepts/)).toBeInTheDocument();
+});
+
+test("a failed maps load shows the error and retries", async () => {
+  let reply = () => respond(500, { detail: "boom" });
+  mockFetch({ "GET /projects/3": () => respond(200, DL), "GET /api/concepts/maps?project_id=3": () => reply() });
+  await renderAt("/projects/3");
+
+  const section = mapsSection();
+  expect(within(section).getByRole("alert")).toHaveTextContent("Couldn't load this project's maps: boom");
+  reply = () => respond(200, MAPS);
+  await act(async () => fireEvent.click(within(section).getByRole("button", { name: "Try again" })));
+  expect(within(section).getByRole("link", { name: /Photosynthesis/ })).toBeInTheDocument();
+});
+
+test("an archived project lists its maps but can't start a new one", async () => {
+  mockFetch({
+    "GET /projects/3": () => respond(200, { ...DL, archived: true }),
+    "GET /api/concepts/maps?project_id=3": () => respond(200, MAPS),
+  });
+  await renderAt("/projects/3");
+
+  const section = mapsSection();
+  expect(within(section).getByRole("link", { name: /Photosynthesis/ })).toBeInTheDocument();
+  expect(within(section).getByRole("button", { name: "New map in this project" })).toBeDisabled();
 });

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   AlertCircle, AlertTriangle, Archive, ArchiveRestore, ArrowLeft, CheckCircle2, FileText, Folder,
-  FolderOutput, FolderX, Loader2, MessageSquare, MessageSquarePlus, Pencil, Trash2,
+  FolderOutput, FolderX, Loader2, MessageSquare, MessageSquarePlus, Network, Pencil, Trash2,
 } from "lucide-react";
 import { useAuth } from "../contexts/AuthContext";
 import TopNav from "../components/TopNav";
@@ -15,6 +15,7 @@ import {
   deleteProject, getProject, lastActivityText, moveDocument, projectCounts, projectDeletedNotice, updateProject,
 } from "../services/projectsApi";
 import { deleteDocument, uploadDocument } from "../services/documentsApi";
+import { listMaps } from "../services/conceptMapsApi";
 import { deleteNotice, uploadNotice } from "../utils/uploadNotice";
 import { formatRelativeTime, formatShortDate, parseServerTime } from "../utils/serverTime";
 
@@ -234,7 +235,93 @@ function ProjectView({ project, notice, error, onError, onChanged, onDeleted }) 
         </section>
         <ChatsSection project={project} />
       </div>
+
+      <MapsSection project={project} />
     </>
+  );
+}
+
+// Day 20: the project's concept maps, from GET /api/concepts/maps?project_id=.
+function MapsSection({ project }) {
+  const [state, setState] = useState({ status: "loading", maps: [], error: null });
+
+  const load = useCallback(async () => {
+    setState({ status: "loading", maps: [], error: null });
+    try {
+      const data = await listMaps({ projectId: project.id });
+      setState({ status: "ready", maps: data.maps || [], error: null });
+    } catch (err) {
+      setState({ status: "error", maps: [], error: err.message });
+    }
+  }, [project.id]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const newMap = project.archived ? (
+    <button type="button" disabled className={`${primaryButton} opacity-50 cursor-not-allowed`}
+      title="Unarchive the project to build maps in it">
+      <Network className="w-4 h-4" aria-hidden="true" /> New map in this project
+    </button>
+  ) : (
+    <Link to={`/concept-maps?project=${project.id}`} className={primaryButton}>
+      <Network className="w-4 h-4" aria-hidden="true" /> New map in this project
+    </Link>
+  );
+
+  return (
+    <section aria-labelledby="maps-heading" className={`${cardClass} mt-6`}>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <h2 id="maps-heading" className="text-lg font-semibold text-foreground">
+          Concept maps{state.status === "ready" ? ` (${state.maps.length})` : ""}
+        </h2>
+        {state.status === "ready" && state.maps.length > 0 && newMap}
+      </div>
+
+      {state.status === "loading" && (
+        <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> Loading maps…
+        </p>
+      )}
+      {state.status === "error" && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
+          <AlertCircle className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
+          <span>Couldn't load this project's maps: {state.error}</span>
+          <button type="button" onClick={load} className={`underline rounded ${focusRing}`}>Try again</button>
+        </div>
+      )}
+      {state.status === "ready" && state.maps.length === 0 && (
+        <div className="text-center py-8">
+          <Network className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" aria-hidden="true" />
+          <p className="text-sm text-muted-foreground mb-4">
+            No maps yet. A map built here uses only {project.name}'s files (and the web, if you turn it on).
+          </p>
+          {newMap}
+        </div>
+      )}
+      {state.status === "ready" && state.maps.length > 0 && (
+        <ul className="grid grid-cols-1 md:grid-cols-2 gap-2">
+          {state.maps.map((map) => {
+            const created = parseServerTime(map.created_at);
+            return (
+              <li key={map.id}>
+                <Link to={`/concept-maps?map=${map.id}`}
+                  className={`flex items-start gap-3 p-3 rounded-lg border border-transparent hover:bg-white/5 hover:border-border/50 transition-all ${focusRing}`}>
+                  <Network className="w-4 h-4 mt-0.5 text-muted-foreground flex-shrink-0" aria-hidden="true" />
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm font-medium text-foreground truncate">{map.topic}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {map.node_count} concepts{created ? ` · ${formatShortDate(created)}` : ""}
+                    </span>
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }
 

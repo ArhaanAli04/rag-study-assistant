@@ -22,7 +22,8 @@ class DocumentScope:
 
     @classmethod
     def all(cls) -> "DocumentScope":
-        """Every document of the user: the retrieval eval, POST /search, concept maps (until Day 20)."""
+        """Every document of the user: the retrieval eval, POST /search, and a concept map built in no
+        project (Day 20, Decision 2A: a map's picker says "All my documents")."""
         return cls("all")
 
     @classmethod

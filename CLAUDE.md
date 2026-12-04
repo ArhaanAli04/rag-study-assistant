@@ -31,16 +31,12 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  fa18f74 (Day 19 checkpoint 2) on feature/day19-projects-ui; 2 checkpoint commits (92e4bb8
-              projects page, fa18f74 project page + URL chat hand-off + server times), pushed, draft PR #29
-              into develop, CI green on each
+Last commit:  6dcd0b3 (merge of PR #29, Day 19) on develop; Day 20 runs on feature/day20-projects-everywhere
 Pushed:       master = v0.3.1 (tag v0.3.1 on 24e4e4a, hotfix PR #25; v0.3.0 = tag on 3325a89, release PR
-              #24). develop = 8928da9 (Day 18, PR #28 merged). Production = v0.3.1: pgvector chunks in
-              Supabase rag + files in the rag-prod bucket, persistent across restarts and deploys
-Uncommitted:  Day 19 close-out: brief Outcome (live check NOT DONE, deferred to Day 20) + "Deferred live
-              check" steps, rag_staging corrections (this file, Day 16/17/18 briefs), posts 9 and 10, this
-              block, duplicate TextEncoder setup removed from 6 frontend test files. docs/learning/ updated
-              (gitignored)
+              #24). develop = 6dcd0b3 (Day 19 merged, PR #29, CI green on develop). Production = v0.3.1:
+              pgvector chunks in Supabase rag + files in the rag-prod bucket, persistent across restarts and
+              deploys
+Uncommitted:  none at the start of Day 20 (brief docs/briefs/day20.md approved 2026-12-04: 1A 2A 3A 4A 6A)
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
               Settings since Day 15), the v0.2.2 production dump in backend/data/backups/, the Day 19 demo
               PDFs + generator in backend/data/demo/day19-live-check/;
@@ -83,13 +79,13 @@ Day 19:       Projects UI (no tracker ID). /projects: course cards (name, descri
               screens (documents, chat export: 5h30 early; map viewer, member since: date) → one helper,
               utils/serverTime.js. Suite 438 → 439, frontend 84 → 122. Live check NOT DONE: deferred to Day
               20 (13 steps in the brief). Notes in docs/briefs/day19.md
-Next:         /pre-commit + /ship commit this close-out, then /ship merge (PR #29 → develop). Then Day 20
-              (/run-day 20): project scope everywhere (concept maps, quizzes, session filter, export) + the
-              deferred Day 19 live check (docs/briefs/day19.md, "Deferred live check") + release v0.4.0:
-              production backup of rag first, then migration 1e74b84340ae through the image. rag_staging is
-              already at head (1e74b84340ae; the owner applied 21f0595f83d5 + 1e74b84340ae on 2026-11-20 —
-              it had been at 500c410270f5 since Day 15). Open: CO6 chat re-measure on v0.3.1 (n = 15), B15
-              with B11 / B12 on one day
+Next:         Day 20 in progress: project scope everywhere (concept maps with concept_maps.project_id — a
+              new revision, quizzes from a project, sidebar filter + search, export), then the combined Day 19
+              + Day 20 live check (checkpoint 5). Release v0.4.0 (checkpoint 6) in a fresh session: staging
+              upgrade to the new head first, production backup of rag, then two revisions through the image
+              (1e74b84340ae + Day 20's). rag_staging is at 1e74b84340ae (the owner applied 21f0595f83d5 +
+              1e74b84340ae on 2026-11-20 — it had been at 500c410270f5 since Day 15). Open: CO6 chat
+              re-measure (on v0.4.0, Decision 6A), B15 with B11 / B12 on one day
 Blockers:     none. Every `docker compose` command needs POSTGRES_PASSWORD and RAG_APP_PASSWORD in .env. Every
               pytest run needs TEST_DATABASE_URL / TEST_DATABASE_SCHEMA (rag_test); evals need EVAL_DATABASE_URL
               (rag_eval) and $env:GEMINI_API_KEY = the eval key. Never print .env values, connection strings

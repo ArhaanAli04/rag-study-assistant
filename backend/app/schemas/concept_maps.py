@@ -13,6 +13,9 @@ class GenerateConceptMapRequest(BaseModel):
     use_web: bool = Field(default=True, description="Whether to use web search")
     max_concepts: int = Field(default=15, ge=5, le=30, description="Maximum number of concepts")
     max_edges: int = Field(default=20, ge=5, le=50, description="Maximum number of edges")
+    # Day 20: search only this project's documents and keep the map in it; None searches every
+    # document of the user (Decision 2A).
+    project_id: Optional[int] = Field(default=None, description="Build the map in this project")
 
 
 class ConceptNode(BaseModel):
@@ -52,6 +55,8 @@ class GenerateConceptMapResponse(BaseModel):
     sources: SourceInfo
     metadata: Dict[str, Any]
     created_at: str
+    project_id: Optional[int] = None
+    project_name: Optional[str] = None
 
 
 class ConceptMapSummary(BaseModel):
@@ -63,6 +68,8 @@ class ConceptMapSummary(BaseModel):
     edge_count: int
     sources: Dict[str, int]
     confidence: float
+    project_id: Optional[int] = None
+    project_name: Optional[str] = None
 
 
 class ListConceptMapsResponse(BaseModel):
@@ -80,6 +87,8 @@ class ConceptMapDetail(BaseModel):
     metadata: Dict[str, Any]
     sources: Dict[str, int]
     created_at: str
+    project_id: Optional[int] = None
+    project_name: Optional[str] = None
 
 
 class DeleteConceptMapResponse(BaseModel):

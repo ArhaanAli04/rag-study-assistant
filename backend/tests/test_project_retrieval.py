@@ -83,7 +83,7 @@ def test_two_projects_of_one_user_retrieve_disjointly(three_documents: Tuple[int
     assert _found(user_id, DocumentScope.project(project_b)) == ({"b.pdf"}, {"b.pdf"})
     # A chat outside any project sees only unassigned documents (Decision 1A).
     assert _found(user_id, DocumentScope.unassigned()) == ({"loose.pdf"}, {"loose.pdf"})
-    # "all" (eval, POST /search, concept maps until Day 20) is what search did before Day 18.
+    # "all" (eval, POST /search, a concept map in no project) is what search did before Day 18.
     everything = {"a.pdf", "b.pdf", "loose.pdf"}
     assert _found(user_id, DocumentScope.all()) == (everything, everything)
 

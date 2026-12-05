@@ -567,3 +567,190 @@ git push origin v0.4.0
   - the concept-map routes' get / delete / statistics bare `except Exception` (only the routes touched
     today are cleaned);
   - `retrieval_service.py`'s web step catching bare `Exception` (Day 17 note).
+
+## Outcome
+
+Done 2026-12-04 / 2026-12-05 on `feature/day20-projects-everywhere`, draft PR #30 into `develop`, CI green
+(`backend`, `frontend`, `docker`) on all four commits:
+- `b537266`: concept maps per project, backend and migration;
+- `d1170e3`: quizzes from a project, plus the test-isolation fix;
+- `3cb1b1d`: concept-map UI;
+- `537408d`: sidebar filter and search, export, CLAUDE.md.
+
+Decisions as approved: 1A, 2A, 3A, 4A, 6A. All six owner's changes applied.
+
+**Live check: DONE 2026-12-05**, the deferred Day 19 check and today's together. It ran on a venv backend
+on 8010 (eval key checked OK, web search off, local `rag` at `c9988b86e73e`) and a CRA dev server on 3010,
+with one throwaway account (user id 36). Results:
+- **Day 19's 13 steps: all ok.**
+- **Day 20: 7 of 8 steps ok.** 20.3, the optional "All my documents" contrast map, was skipped. See
+  "Combined live check" below.
+- Account deletion verified independently.
+
+**Release v0.4.0 is not done.** By the owner's change 6 it moves to a fresh session; see "Release
+runbook v0.4.0" above. `rag_staging` must first be upgraded to `c9988b86e73e` (runbook step 0).
+
+### Changes from the plan
+- **Test-isolation fix (checkpoint 2, outside the plan):** the cross-test semantic-cache replay under
+  Risks. `test_migrations.py` now flushes the fake Redis after it restarts the id sequences.
+- **`pages/QuizPage.test.js` instead of `QuizGenerator.test.js`:** it tests the page, picker and display
+  together through fetch.
+- **`pages/ConceptMapPage.test.js` added (not planned):** the project page's links depend on `?map=` and
+  `?project=`.
+- **`CreateMapForm`:** "Your documents" is derived (scope has files, and the user's own toggle), not set
+  in an effect. My first version lagged one render behind the count, and an existing test caught it.
+- **`QuizDisplay`'s header counts the questions actually parsed:** a strict project quiz may hold fewer
+  than asked.
+- **`ConceptMapPage`:** a `?map=` that 404s shows "That concept map was not found." on the list. The old
+  `console.error` there is gone.
+- **Removed bare `except Exception`** in the concept-map generate / list / get routes and in the service
+  functions touched (save / list / get). Delete and statistics are left as they were (Risks).
+
+### Files changed
+
+**Checkpoint 1: concept maps per project** (`b537266`)
+- `CLAUDE.md`: Current Status at the start (owner's note 1).
+- `alembic/versions/c9988b86e73e_concept_maps_project.py` (new): `concept_maps.project_id`, FK to
+  `projects` with `ON DELETE SET NULL`, index. Expand-only.
+- `backend/app/db/models/concept_map.py`: the `project_id` column.
+- `backend/app/schemas/concept_maps.py`: `project_id` on the request; `project_id` / `project_name` on the
+  generate, summary and detail responses.
+- `backend/app/retrieval/concept_map_retriever.py`: `scope` is required and keyword-only.
+- `backend/app/services/concept_map_service.py`: the project's scope or `all`, `project_id` saved, the list
+  filter and the project name joined.
+- `backend/app/api/routes/concepts.py`: generate checks the project with `require_project_target`; the list
+  takes `?project_id=` (`require_owned`).
+- `backend/app/db/scope.py`, `retrieval/retrieval_service.py`, `tests/test_project_retrieval.py`: the
+  "until Day 20" comments.
+- `backend/tests/test_concept_maps.py`: +5 tests.
+- `docs/briefs/day20.md`: this brief.
+
+**Checkpoint 2: quizzes from a project** (`d1170e3`)
+- `backend/app/services/quiz_service.py`: `generate_project_quiz`, `build_project_quiz_prompt` (fenced
+  passages), `quiz_sources`, `NOT_COVERED` → `NoQuizContext`.
+- `backend/app/schemas/quiz.py`: request limits and `project_id`; `QuizResponse` with `project_name` and
+  `sources`.
+- `backend/app/api/routes/quiz.py`: `db` dependency, `require_owned` (404), the connection released before
+  retrieval and the LLM call, 422 / 503.
+- `backend/tests/test_quiz.py` (new, 12).
+- `backend/tests/test_migrations.py`: flush the fake Redis after the re-upgrade.
+- `frontend/src/components/QuizGenerator.js`: the "Questions from" picker with its states and preselection.
+- `frontend/src/pages/QuizPage.js`: `project_id`, `?project=`, the server's 422 detail, the subtitle.
+- `frontend/src/components/QuizDisplay.js`: the "Based on …" box and the parsed count.
+- `frontend/src/pages/QuizPage.test.js` (new, 8).
+- `docs/briefs/day17.md`: correction note on its backup line.
+- `docs/briefs/day20.md`: the backup form that worked.
+
+**Checkpoint 3: concept-map UI** (`3cb1b1d`)
+- `frontend/src/services/conceptMapsApi.js` (new): `listMaps({ projectId })`.
+- `frontend/src/components/CreateMapForm.js`: "Search in" picker, per-scope counts, `project_id`,
+  `initialProjectId`.
+- `frontend/src/pages/ConceptMapPage.js`: `?map=` and `?project=` drive the view.
+- `frontend/src/components/MapListView.js`: "📁 Project" badge.
+- `frontend/src/components/ConceptMapViewer.js`: "Project: X" in the header.
+- `frontend/src/pages/ProjectDetailPage.js`: the "Concept maps" section (loading, error and retry, empty,
+  list, "New map in this project").
+- Tests:
+  - `CreateMapForm.test.js` (+6), `MapListView.test.js` (+1), `ProjectDetailPage.test.js` (+4, with a default
+    maps reply in its strict mock);
+  - `pages/ConceptMapPage.test.js` (new, 4).
+
+**Checkpoint 4: sidebar, export, docs** (`537408d`)
+- `frontend/src/components/SessionSidebar.js`: project filter, title search, "No chats match" and Clear
+  filters, `filterSessions`.
+- `frontend/src/utils/exportUtils.js`: the `chatMarkdown` / `projectLine` "Project: X" line in Markdown and
+  PDF; the unused `exportSessionsListAsMarkdown` deleted.
+- `frontend/src/components/ChatWindow.js`: passes `chatProjectName` to both exports.
+- Tests: `components/SessionSidebar.test.js` (new, 6), `utils/exportUtils.test.js` (new, 2),
+  `components/ChatWindow.test.js` (+1).
+- `CLAUDE.md`: data model, Projects row, request flow (map, quiz), Feature Status, scope convention, Data &
+  State (`rag_staging` one revision behind), API endpoints, frontend test list.
+
+**Close-out** (this commit)
+- `docs/briefs/day20.md`: this Outcome.
+- `docs/briefs/day19.md`: its deferred live check marked done.
+- `docs/posts/09-launch-recap.md`, `10-projects-connectors-memory.md`: material logs.
+- `docs/posts/02-measuring-retrieval.md`: the final post-2 text (owner's note 4).
+- `CLAUDE.md`: Current Status (owner's request).
+- Not in git:
+  - `docs/learning/ai-concepts.md`: §4, §14 and §18 Day 20 updates, and §10 written for the first time;
+  - the screenshots in `docs/posts/assets/`.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Backend suite (`rag_test`) | **439 → 456 passed** (+5 concept maps, +12 quiz) |
+| ruff 0.15.18 | clean |
+| Alembic (local `rag`, CI) | `upgrade head` → `c9988b86e73e`; `alembic check`: no new operations. CI ran it from an empty database |
+| B14 (owner's change 5) | Generate, list and get concept-map routes and `POST /quiz` are plain `def`; `test_event_loop.py` passes |
+| Frontend tests | **122 → 154**, 16 → 20 suites |
+| `CI=true npm run build` | compiles |
+| CI on PR #30 | green on every commit |
+| Live check | Day 19: 13 / 13. Day 20: 7 / 8, the optional 20.3 skipped |
+| Account deletion (user 36) | 0 rows in every table, 0 orphaned map nodes, no upload folder, no `semantic_cache:36` in Redis DB 0 or 1 |
+
+One frontend run failed 2 tests (`AccountSettingsModal`, `LoginPage`) while it shared the machine with the
+backend suite, under load. Neither file changed. Both passed alone, and the full suite passed when re-run
+on its own. From then on, the backend and frontend suites ran one after the other.
+
+### Combined live check (2026-12-05, the owner in the browser)
+
+| Step (brief number) | Result |
+|---|---|
+| Day 19 steps 1–9 (create, upload, upload times, instructions, project chat with 3 bullets, chat list, cards) | ok |
+| 20.1–20.2: a map from the project page, preselected "Search in: Biology"; sources only Biology files; badge, project page list, `?map=` refresh | ok |
+| 20.3: the "All my documents" contrast | skipped (optional) |
+| 20.4–20.5: a Biology quiz with "Based on" only Biology files; `French Revolution` refused; general quiz without sources | ok |
+| 20.6: same question, No project vs Biology | ok. No-project chat (session 27): no replay, full generation (3.9 s), cited only `chlorophyll_control.pdf`. Second Biology chat (session 28): `CACHE HIT … score=1.000` (1.6 s), Biology's answer |
+| 20.7–20.8: sidebar filter and search; Markdown and PDF exports with "Project: Biology" / "Project: none" | ok |
+| Day 19 steps 10–13 (move out; archive, with both "new" buttons disabled and the `?project=` fallbacks for chat and maps; delete with "keep files"; not found) | ok. After the delete, the map still opened, with no badge |
+
+Found during the check: a miss caused by **scope** writes no log line. `lookup` filters entries by scope
+before embedding the question and returns without logging (`semantic_cache.py:87–94`). Isolation is
+correct, but the miss is invisible in the logs, the same gap Day 1 noted for an empty list. Left for
+tracing (Day 23).
+
+### UI integration
+
+| Backend change | Frontend file | What the user sees |
+|---|---|---|
+| `POST /api/concepts/generate` `project_id` | `CreateMapForm.js`, `ConceptMapPage.js` | "Search in: All my documents / <project>", that choice's indexed count, "Add files to X" when empty, `?project=` preselection with a fallback note; 404 / 409 / 422 in the error box |
+| `GET /api/concepts/maps` `?project_id=`, `project_id`, `project_name` | `ProjectDetailPage.js` (`conceptMapsApi.js`), `MapListView.js` | "Concept maps (N)" on the project page (loading, error and retry, empty, links, "New map in this project"); "📁 Project" badge on cards |
+| `GET /api/concepts/maps/{id}` `project_id`, `project_name` | `ConceptMapViewer.js`, `ConceptMapPage.js` | "• Project: X" in the viewer header; `?map=<id>` opens a map, and a 404 shows "That concept map was not found." |
+| `POST /quiz` `project_id`, `sources`, `project_name` | `QuizGenerator.js`, `QuizPage.js`, `QuizDisplay.js` | "Questions from: General knowledge / <project>" (loading, error, "Create a project", `?project=`); "Based on X: file (pp. …)"; the server's 422 text |
+| `GET /sessions` (unchanged) | `SessionSidebar.js` | Filter by project, title search, "No chats match" and Clear filters |
+| — (client-side) | `exportUtils.js`, `ChatWindow.js` | "Project: X" / "Project: none" in Markdown and PDF exports |
+| Revision `c9988b86e73e` | — | Backend-only: schema; visible through the map rows above |
+
+### Deferred, dropped, open
+- **Deferred to a fresh session (owner's change 6):** release v0.4.0 (runbook above, steps 0–7), including
+  the CO6 re-measure (Decision 6A) and the release notes, written outside the repo.
+- **Dropped:** nothing from the timeline. "Caches include the project" had already been done on Day 18. The
+  posts mapping already covered Days 18–20, so it was left unchanged.
+- **Open:**
+  - `doc_version` per user (CO5 follow-up);
+  - maps as snapshots ("stale map" marker idea);
+  - the silent scope miss (Day 23 tracing);
+  - the quiz prompt has no eval (Day 46 / S1);
+  - B15 / B11 / B12;
+  - the pre-existing items under Risks.
+
+### Numbers for the tracker
+- Tests: backend 439 → 456, frontend 122 → 154 (16 → 20 suites).
+- Live: Day 19 13 / 13; Day 20 7 / 8 (one optional step skipped).
+- Semantic cache, live: cross-project replay 0 (No-project chat regenerated); same-scope repeat a hit,
+  1.6 s vs 3.9 s for a full generation.
+- No eval run: the chat's retrieval and prompts are unchanged; the quiz prompt has no eval.
+
+### Lessons
+- **A shared fake can carry a production bug into the tests.** One fake Redis for the whole run, plus a
+  migration test that restarts user ids, recreated G9's "new user replays an old user's cached answer"
+  inside the suite. New tests only made it show up. The fix is production's own rule: when ids restart,
+  flush the caches.
+- **"No log line" is not "nothing happened".** The cross-project check passed because a miss filtered by
+  scope never reaches the line that logs misses. Correct behaviour can still be unobservable. The
+  evidence came from the request's timing and its citations, not from a log line.
+- **Derive UI state instead of syncing it.** Turning "Your documents" on in an effect after the count
+  changed left one render where the card said "ready" but was off. Computing it from the scope's count
+  and the user's own toggle removed the race.

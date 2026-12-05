@@ -89,3 +89,37 @@ learn, without letting a malicious document write itself into it.
 - Lesson / quote: "A time with no time zone isn't a time, it's a guess. The browser guessed 'local'
   and showed every upload five and a half hours early."
 - Concept source: docs/briefs/day19.md#the-concept
+
+### Day 20 — 2026-12-04 / 2026-12-05 — Project scope everywhere
+- Takeaway: a course's concept maps and quizzes now come only from that course's files, so a map or
+  quiz for one course can't use another course's notes. The sidebar can show one course's chats, and
+  an exported chat says which course it came from.
+- Numbers:
+  - Tests: backend 439 → 456, frontend 122 → 154.
+  - Live check (2026-12-05, demo PDFs, one throwaway account): Day 19's deferred 13 steps all ok;
+    Day 20 7 of 8 ok (one optional step skipped).
+  - Same question, same account, three chats:
+    - Biology: generated;
+    - No project: no replay of Biology's answer; it cited only the No-project file (3.9 s);
+    - a second Biology chat: a cache hit, Biology's answer in 1.6 s.
+  - A Biology map and a Biology quiz cited only Biology's 2 files, never the No-project PDF that matched
+    the topic. A topic the course doesn't cover ("French Revolution") was refused rather than invented.
+- Capture now:
+  - [x] `docs/posts/assets/post10-project-cards.png`: `/projects`, "2 files · 1 chat · Active just now"
+        (owner, 2026-12-05)
+  - [x] `docs/posts/assets/post10-project-page.png`: a project page with files, instructions, chats and
+        concept maps (owner)
+  - [x] `docs/posts/assets/post10-project-map.png`: a project map whose node sources are only the
+        project's files (owner)
+  - [x] `docs/posts/assets/post10-project-quiz.png`: a project quiz with "Based on Biology: …" (owner)
+  - [x] `docs/posts/assets/post10-sidebar-filter.png`: the chat sidebar filtered to one project (owner)
+- Make when writing the post:
+  - [ ] Diagram: one project → files, chats, maps, quizzes, with the one scope value (`DocumentScope`)
+        every reader of the index now receives
+  - [ ] Table card: the three-chat cache check (chat → scope → hit or miss → cited file → time)
+  - [ ] Code card: `generate_project_quiz`, retrieve within the project, then refuse with a 422 when
+        nothing is found or the model answers `NOT_COVERED`
+- Lesson / quote: "The scope bug I found wasn't in the app; it was in the tests. One shared fake Redis
+  plus a test that restarts user ids, and a new user replayed an old user's cached answer: the exact
+  production bug we fixed on Day 14."
+- Concept source: docs/briefs/day20.md#the-concept

@@ -31,12 +31,15 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  6dcd0b3 (merge of PR #29, Day 19) on develop; Day 20 runs on feature/day20-projects-everywhere
+Last commit:  537408d (Day 20 checkpoint 4) on feature/day20-projects-everywhere; 4 checkpoint commits
+              (b537266 maps backend + revision c9988b86e73e, d1170e3 quizzes, 3cb1b1d map UI, 537408d
+              sidebar / export / docs), pushed, draft PR #30 into develop, CI green on each
 Pushed:       master = v0.3.1 (tag v0.3.1 on 24e4e4a, hotfix PR #25; v0.3.0 = tag on 3325a89, release PR
-              #24). develop = 6dcd0b3 (Day 19 merged, PR #29, CI green on develop). Production = v0.3.1:
-              pgvector chunks in Supabase rag + files in the rag-prod bucket, persistent across restarts and
-              deploys
-Uncommitted:  none at the start of Day 20 (brief docs/briefs/day20.md approved 2026-12-04: 1A 2A 3A 4A 6A)
+              #24). develop = 6dcd0b3 (Day 19, PR #29). Production = v0.3.1: pgvector chunks in Supabase rag +
+              files in the rag-prod bucket, persistent across restarts and deploys
+Uncommitted:  Day 20 close-out: brief Outcome (live check DONE: Day 19 13/13, Day 20 7/8), Day 19 brief
+              (deferred check marked done), posts 9 and 10, this block; post 2's final text (owner pastes
+              it). docs/learning/ updated (gitignored)
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
               Settings since Day 15), the v0.2.2 production dump in backend/data/backups/, the Day 19 demo
               PDFs + generator in backend/data/demo/day19-live-check/;
@@ -44,19 +47,9 @@ Untracked:    none. Local only (gitignored): the old SQLite files + backups in b
               eval/results/*.json, eval/datasets/{drafts, sheets, hard_candidates.jsonl}, docs/learning/.
               .env holds DATABASE_URL / DATABASE_SCHEMA (venv → compose Postgres), POSTGRES_PASSWORD,
               RAG_APP_PASSWORD, RAG_STAGING_DATABASE_URL, STORAGE_BUCKET=rag-staging + the four SUPABASE_S3_*
-              values (never STORAGE_BACKEND). Compose Postgres has rag (dev, at 1e74b84340ae), rag_test,
-              rag_eval. The compose backend image was rebuilt for 1e74b84340ae (it bakes alembic/versions)
-Day 17:       Concept maps use your documents (R5 → Done) + releases v0.3.0 and v0.3.1. doc_version reaches
-              the L1 key (a constant 0 replayed deleted documents), include_web per call (documents-only maps:
-              0 Tavily calls), node sources = numbered evidence resolved in code (file — p. N), no context or
-              off-topic → 422; UI "Your documents" card + "📄 file · page N". WEB_SEARCH_ENABLED setting,
-              scripts/measure_latency.py. v0.3.0 (2026-11-17): rag dumped first (8 tables), 3 migrations on
-              Render, live: v0.2.2 row re-uploaded → reindexed (8 passages), restart keeps citing, delete leaves
-              only the F1 file in rag-prod; reindex dry run 1 active document, 0 file missing. CO6 on Render
-              (p50 vs Day 14): /me 256 → 188 ms, chat → metadata ~9.2 → 8.4 s (n = 12; smaller than the 1.4 s
-              estimate, Tavily dominates). 3 of 15 turns cut → B14 (blocking async routes) → hotfix v0.3.1.
-              Found: B15 (chips → "Source" after the first answer). Suite 363 → 381 (Day 17) → 396 (v0.3.1),
-              frontend 20 → 42. Notes in docs/briefs/day17.md
+              values (never STORAGE_BACKEND). Compose Postgres has rag (dev, at c9988b86e73e), rag_test,
+              rag_eval. The compose backend image was rebuilt for c9988b86e73e (it bakes alembic/versions).
+              Post 10 screenshots (Day 20) in docs/posts/assets/ (gitignored)
 Day 18:       Projects core (no tracker ID; notes on I1, CO5, G5). projects table + nullable project_id on
               documents / sessions (revision 1e74b84340ae, NULL = no project, no backfill). API: /projects CRUD
               (+ files, chats, counts), PATCH /documents/{id} and /sessions/{id}/project (moves), project_id on
@@ -77,15 +70,28 @@ Day 19:       Projects UI (no tracker ID). /projects: course cards (name, descri
               No project + note), /chat?session=<id> (refresh keeps the chat). last_activity = newest message
               or newest active upload (backend, one statement). Naive UTC server times read as local on 4
               screens (documents, chat export: 5h30 early; map viewer, member since: date) → one helper,
-              utils/serverTime.js. Suite 438 → 439, frontend 84 → 122. Live check NOT DONE: deferred to Day
-              20 (13 steps in the brief). Notes in docs/briefs/day19.md
-Next:         Day 20 in progress: project scope everywhere (concept maps with concept_maps.project_id — a
-              new revision, quizzes from a project, sidebar filter + search, export), then the combined Day 19
-              + Day 20 live check (checkpoint 5). Release v0.4.0 (checkpoint 6) in a fresh session: staging
-              upgrade to the new head first, production backup of rag, then two revisions through the image
-              (1e74b84340ae + Day 20's). rag_staging is at 1e74b84340ae (the owner applied 21f0595f83d5 +
-              1e74b84340ae on 2026-11-20 — it had been at 500c410270f5 since Day 15). Open: CO6 chat
-              re-measure (on v0.4.0, Decision 6A), B15 with B11 / B12 on one day
+              utils/serverTime.js. Suite 438 → 439, frontend 84 → 122. Live check deferred; done on Day 20
+              (13/13). Notes in docs/briefs/day19.md
+Day 20:       Project scope everywhere (no tracker ID). Concept maps per project: concept_maps.project_id
+              (revision c9988b86e73e, ON DELETE SET NULL: a deleted project's maps survive in no project),
+              generate takes project_id (404 / 409 archived) → scope project(id), else all (Decision 2A);
+              GET /api/concepts/maps ?project_id= + project_name. Quizzes from a project (strict, 3A): ≤ 8
+              passages fenced in the user turn, nothing found or NOT_COVERED → 422, response sources (file +
+              pages). UI: map "Search in" picker, 📁 badge, maps section on the project page, /concept-maps
+              ?map= / ?project=; quiz "Questions from" + "Based on"; sidebar project filter + title search
+              (client-side, 4A); "Project: X" in exports. Test-only fix: fake Redis flushed after the
+              migration test restarts user ids (a cross-test semantic-cache replay, G9 in miniature). Live
+              (2026-12-05): Day 19 13/13, Day 20 7/8 (optional step skipped); No-project chat never replayed
+              Biology's answer (3.9 s regenerated), same-scope repeat a 1.6 s hit; account delete left 0 rows /
+              files / keys. Suite 439 → 456, frontend 122 → 154. Notes in docs/briefs/day20.md
+Next:         /pre-commit + /ship commit this close-out (after post 2's text is in). Then, in a fresh session,
+              release v0.4.0 (docs/briefs/day20.md, "Release runbook v0.4.0"): step 0 rag_staging alembic
+              upgrade head to c9988b86e73e (paste `alembic current`), step 1 production backup of rag (the
+              $img / $vol / $cmd form), mark PR #30 ready + /ship merge, release PR develop → master, two
+              revisions through the image (21f0595f83d5 → 1e74b84340ae → c9988b86e73e), production checks,
+              CO6 re-measure (6A), annotated tag on origin/master; release notes in
+              C:\Users\arhaa\release-notes-v0.4.0.md (outside the repo). Then Day 21. Open: B15 with B11 /
+              B12 on one day; doc_version per user (CO5); the silent scope miss in the semantic-cache log
 Blockers:     none. Every `docker compose` command needs POSTGRES_PASSWORD and RAG_APP_PASSWORD in .env. Every
               pytest run needs TEST_DATABASE_URL / TEST_DATABASE_SCHEMA (rag_test); evals need EVAL_DATABASE_URL
               (rag_eval) and $env:GEMINI_API_KEY = the eval key. Never print .env values, connection strings
@@ -259,7 +265,7 @@ reply → 422. The response adds `project_name` and `sources` (file + pages). Pl
 - Sessions: list, rename, delete, automatic topic tags; chat export to Markdown / PDF (frontend), with a "Project: X" / "Project: none" line under the title (Day 20). Sidebar filter (All chats / No project / each project with chats) and a title search, client-side over `GET /sessions` (Day 20, Decision 4A), with "No chats match" + Clear filters
 - Thumbs up/down feedback → `messages.feedback` and `failed_queries`; `GET /analytics/failed-queries`
 - Concept maps from your documents and/or the web (R5, Day 17): generate, list, view, delete, statistics; PNG / JPEG export. Node sources show file and page (`📄 file · page N`); topics the documents don't cover are refused with a message. Day 20: "Search in" picker (All my documents / an active project, with that choice's indexed-file count); a project map searches only that project's files and is kept in it ("📁 Project" badge on the card, "Project: X" in the viewer); `/concept-maps?map=<id>` opens a map, `?project=<id>` opens the form preselected
-- Projects (Days 18–20, on develop; not in production until v0.4.0): one per course, with its own files, instructions and chats. A project chat searches only that project's documents, a chat outside projects only the unassigned ones; both caches are scoped; instructions are fenced in the final user turn. Another user's project id → 404 everywhere. UI (Day 19): `/projects` — course cards (description, file and chat counts, last activity = newest message or upload), create, rename, archive (separate Archived section), delete with "keep files" / "delete files"; `/projects/:id` — files (upload into the project, "Move to No project", "Delete"), instructions and description editors, the project's chats, "New chat in this project" (`/chat?project=<id>`), "Project not found" for 404 / bad ids. Documents page: upload into a project, filter, "Move to…", "Manage projects →". Chat: the open chat lives in the URL (`/chat?session=<id>`), project picker for new chats (preselected from a project page; archived / unknown → No project with a note), header "Project: X" linking to the project, sidebar "Move to project" and a Projects link. Day 20: the project page lists the project's concept maps ("New map in this project"); maps and quizzes can be built from a project's files. Not yet verified in a browser: the Day 19 live check runs with Day 20's (checkpoint 5)
+- Projects (Days 18–20, on develop; not in production until v0.4.0): one per course, with its own files, instructions and chats. A project chat searches only that project's documents, a chat outside projects only the unassigned ones; both caches are scoped; instructions are fenced in the final user turn. Another user's project id → 404 everywhere. UI (Day 19): `/projects` — course cards (description, file and chat counts, last activity = newest message or upload), create, rename, archive (separate Archived section), delete with "keep files" / "delete files"; `/projects/:id` — files (upload into the project, "Move to No project", "Delete"), instructions and description editors, the project's chats, "New chat in this project" (`/chat?project=<id>`), "Project not found" for 404 / bad ids. Documents page: upload into a project, filter, "Move to…", "Manage projects →". Chat: the open chat lives in the URL (`/chat?session=<id>`), project picker for new chats (preselected from a project page; archived / unknown → No project with a note), header "Project: X" linking to the project, sidebar "Move to project" and a Projects link. Day 20: the project page lists the project's concept maps ("New map in this project"); maps and quizzes can be built from a project's files. Verified in a browser on 2026-12-05 (Day 19's 13 steps and Day 20's, local stack; Day 20 brief, Outcome)
 - Health checks answer during long chats and uploads (B14, hotfix v0.3.1): routes are plain `def` (threadpool), SSE generators sync, no DB connection held while embedding
 - Quiz generation by topic and difficulty, from general knowledge or (Day 20) only from a project's files, with "Based on: file (pp. …)" under the quiz; a topic the project's files don't cover is refused (422)
 - LLM retry with backoff (non-streaming) and a circuit breaker; user-friendly error messages

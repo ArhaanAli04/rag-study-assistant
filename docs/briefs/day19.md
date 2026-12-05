@@ -500,6 +500,11 @@ browser; every result below is from automated tests. The steps are under "Deferr
 
 ## Deferred live check
 
+**DONE 2026-12-05, together with Day 20's: all 13 steps ok** (the owner in the browser, one throwaway
+account deleted afterwards and checked independently). Results and setup are in `docs/briefs/day20.md`,
+Outcome, "Combined live check". Post 10's screenshots were taken then: `post10-project-cards.png` (step
+9) and `post10-project-page.png`, which also shows the Day 20 maps section.
+
 Run with Day 20's live check, before release v0.4.0. Setup as on 2026-11-21:
 - venv backend on 8010: the eval Gemini key (check it isn't `.env`'s production key, printing only
   OK / STOP), `WEB_SEARCH_ENABLED=false`, `ALLOWED_ORIGINS=http://localhost:3010`, local `rag` at

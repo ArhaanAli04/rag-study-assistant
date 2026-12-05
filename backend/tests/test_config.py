@@ -28,7 +28,7 @@ REQUIRED: Dict[str, str] = {
 OPTIONAL = (
     "TAVILY_API_KEY", "JWT_ALGORITHM", "JWT_EXPIRATION_MINUTES", "REDIS_URL",
     "SEMANTIC_CACHE_REDIS_URL", "BASE_URL", "FRONTEND_URL", "ALLOWED_ORIGINS", "TESSERACT_PATH",
-    "GEMINI_GENERATION_MODEL",
+    "GEMINI_GENERATION_MODEL", "ALLOWED_ORIGIN_REGEX",
 )
 
 
@@ -109,6 +109,45 @@ def test_allowed_origins_are_split_trimmed_and_empties_dropped(monkeypatch: pyte
 
 def test_empty_allowed_origins_allows_no_origin(monkeypatch: pytest.MonkeyPatch) -> None:
     assert load(monkeypatch, ALLOWED_ORIGINS="").allowed_origins == []
+
+
+# Day 21: staging accepts this project's Vercel preview hosts by pattern; production sets none.
+
+STAGING_PREVIEW_PATTERN = r"^https://rag-study-assistant-[a-z0-9-]+-arhaanali04s-projects\.vercel\.app$"
+
+
+def test_origin_regex_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert load(monkeypatch).allowed_origin_regex is None
+
+
+def test_staging_preview_pattern_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = load(monkeypatch, ALLOWED_ORIGIN_REGEX=STAGING_PREVIEW_PATTERN)
+
+    assert s.allowed_origin_regex == STAGING_PREVIEW_PATTERN
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"https://rag-study-assistant-[a-z0-9-]+-arhaanali04s-projects\.vercel\.app",
+        r"^https://rag-study-assistant-[a-z0-9-]+-arhaanali04s-projects\.vercel\.app",
+        r"https://rag-study-assistant-[a-z0-9-]+-arhaanali04s-projects\.vercel\.app$",
+    ],
+)
+def test_origin_regex_must_be_anchored(monkeypatch: pytest.MonkeyPatch, pattern: str) -> None:
+    with pytest.raises(ValidationError, match="must start with \\^ and end with \\$"):
+        load(monkeypatch, ALLOWED_ORIGIN_REGEX=pattern)
+
+
+def test_invalid_origin_regex_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValidationError, match="not a valid regular expression"):
+        load(monkeypatch, ALLOWED_ORIGIN_REGEX="^https://(unclosed$")
+
+
+@pytest.mark.parametrize("pattern", ["^.*$", r"^https://.*$", r"^https://[a-z.]+$"])
+def test_origin_regex_matching_any_site_is_refused(monkeypatch: pytest.MonkeyPatch, pattern: str) -> None:
+    with pytest.raises(ValidationError, match="too broad"):
+        load(monkeypatch, ALLOWED_ORIGIN_REGEX=pattern)
 
 
 def test_empty_tavily_key_turns_web_search_off(monkeypatch: pytest.MonkeyPatch) -> None:

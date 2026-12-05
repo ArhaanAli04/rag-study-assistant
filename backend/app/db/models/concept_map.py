@@ -17,6 +17,9 @@ class ConceptMap(Base):
     
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    # Day 20: the project the map was built in (NULL = no project). A map is a snapshot, so a deleted
+    # project's maps stay and move to no project, like its documents and chats.
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     topic = Column(String, nullable=False)  # User-defined topic (e.g., "Machine Learning")
     
     # JSON storage for map structure

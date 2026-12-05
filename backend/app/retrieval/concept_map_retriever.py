@@ -3,6 +3,7 @@
 import logging
 from typing import Any, Dict, List
 
+from app.db.scope import DocumentScope
 from app.retrieval.embeddings import EmbeddingError
 from app.retrieval.retrieval_service import RetrievalService
 from app.retrieval.web.search_client import WEB_SEARCH_ERRORS
@@ -24,6 +25,8 @@ class ConceptMapRetriever:
         topic: str,
         user_id: str,
         doc_version: int,
+        *,
+        scope: DocumentScope,
         use_documents: bool = False,
         use_web: bool = True,
         max_results: int = 15,
@@ -32,6 +35,7 @@ class ConceptMapRetriever:
 
         doc_version has no default: it is part of the L1 cache key, and a constant one replayed a
         ranking from before the user's last upload or delete (a deleted file kept appearing in maps).
+        scope has none either (Day 20): a project map must never silently widen to every document.
 
         Returns combined_results, document_results, web_results, sources (counts and names), topic
         and confidence.
@@ -48,6 +52,7 @@ class ConceptMapRetriever:
                 query=topic,
                 user_id=user_id,
                 doc_version=doc_version,
+                scope=scope,
                 top_k=max_results,
                 rerank_top_k=max_results,
                 include_web=use_web,

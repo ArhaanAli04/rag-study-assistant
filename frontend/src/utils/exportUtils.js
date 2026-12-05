@@ -1,20 +1,25 @@
 import { saveAs } from 'file-saver';
 import jsPDF from 'jspdf';
 import 'jspdf-autotable';
+import { formatServerDateTime } from './serverTime';
+// Day 20: which course's files the chat answered from, so its citations can be traced back.
+export const projectLine = (projectName) => `Project: ${projectName || 'none'}`;
+
 /**
- * Export chat messages as Markdown file
+ * Markdown text of a chat (exported as a .md file by exportChatAsMarkdown)
  */
-export const exportChatAsMarkdown = (messages, sessionTitle = 'Chat Export') => {
-  // Generate markdown content
+export const chatMarkdown = (messages, sessionTitle = 'Chat Export', projectName = null) => {
   let markdown = `# ${sessionTitle}\n\n`;
+  markdown += `**${projectLine(projectName)}**\n\n`;
   markdown += `*Exported on ${new Date().toLocaleString()}*\n\n`;
   markdown += `---\n\n`;
 
   messages.forEach((message, index) => {
     const role = message.role === 'user' ? '**You**' : '**Assistant**';
-    const timestamp = new Date(message.created_at).toLocaleString();
-    
-    markdown += `### ${role} - *${timestamp}*\n\n`;
+    // Messages sent in this visit have no server time until the chat is reloaded.
+    const timestamp = formatServerDateTime(message.created_at);
+
+    markdown += timestamp ? `### ${role} - *${timestamp}*\n\n` : `### ${role}\n\n`;
     markdown += `${message.content}\n\n`;
 
     // Add sources if available
@@ -29,8 +34,14 @@ export const exportChatAsMarkdown = (messages, sessionTitle = 'Chat Export') => 
     markdown += `---\n\n`;
   });
 
-  // Create blob and download
-  const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+  return markdown;
+};
+
+/**
+ * Export chat messages as Markdown file
+ */
+export const exportChatAsMarkdown = (messages, sessionTitle = 'Chat Export', projectName = null) => {
+  const blob = new Blob([chatMarkdown(messages, sessionTitle, projectName)], { type: 'text/markdown;charset=utf-8' });
   const filename = `${sanitizeFilename(sessionTitle)}_${Date.now()}.md`;
   saveAs(blob, filename);
 };
@@ -48,7 +59,7 @@ const sanitizeFilename = (name) => {
 /**
  * Export chat messages as PDF file
  */
-export const exportChatAsPDF = (messages, sessionTitle = 'Chat Export') => {
+export const exportChatAsPDF = (messages, sessionTitle = 'Chat Export', projectName = null) => {
   const doc = new jsPDF();
   
   // PDF styling
@@ -63,7 +74,14 @@ export const exportChatAsPDF = (messages, sessionTitle = 'Chat Export') => {
   doc.text(sessionTitle, margin, yPosition);
   
   yPosition += 10;
-  
+
+  // Project (Day 20)
+  doc.setFontSize(11);
+  doc.setFont(undefined, 'normal');
+  doc.setTextColor(60);
+  doc.text(projectLine(projectName), margin, yPosition);
+  yPosition += 7;
+
   // Export date
   doc.setFontSize(10);
   doc.setFont(undefined, 'italic');
@@ -97,8 +115,10 @@ export const exportChatAsPDF = (messages, sessionTitle = 'Chat Export') => {
     doc.setFontSize(9);
     doc.setFont(undefined, 'normal');
     doc.setTextColor(150);
-    const timestamp = new Date(message.created_at).toLocaleString();
-    doc.text(timestamp, margin + 25, yPosition);
+    const timestamp = formatServerDateTime(message.created_at);
+    if (timestamp) {
+      doc.text(timestamp, margin + 25, yPosition);
+    }
     
     yPosition += 7;
 
@@ -153,27 +173,4 @@ export const exportChatAsPDF = (messages, sessionTitle = 'Chat Export') => {
   // Save PDF
   const filename = `${sanitizeFilename(sessionTitle)}_${Date.now()}.pdf`;
   doc.save(filename);
-};
-
-/**
- * Export all sessions list as Markdown
- */
-export const exportSessionsListAsMarkdown = (sessions) => {
-  let markdown = `# Chat Sessions List\n\n`;
-  markdown += `*Exported on ${new Date().toLocaleString()}*\n\n`;
-  markdown += `Total Sessions: ${sessions.length}\n\n`;
-  markdown += `---\n\n`;
-
-  sessions.forEach((session, index) => {
-    markdown += `## ${index + 1}. ${session.title || `Session ${session.id}`}\n\n`;
-    markdown += `- **Topic:** ${session.topic || 'General'}\n`;
-    markdown += `- **Created:** ${new Date(session.created_at).toLocaleString()}\n`;
-    if (session.last_message_time) {
-      markdown += `- **Last Activity:** ${new Date(session.last_message_time).toLocaleString()}\n`;
-    }
-    markdown += `\n---\n\n`;
-  });
-
-  const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
-  saveAs(blob, `chat_sessions_${Date.now()}.md`);
 };

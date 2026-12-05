@@ -13,6 +13,7 @@ import { toPng, toJpeg } from 'html-to-image';
 import 'reactflow/dist/style.css';
 import ConceptNodeDetails from './ConceptNodeDetails';
 import { formatConfidence } from '../utils/formatConfidence';
+import { parseServerTime } from '../utils/serverTime';
 import ConceptMapControls from './ConceptMapControls';
 
 const ConceptMapViewerInner = ({ mapData, onBack, onDelete }) => {
@@ -253,6 +254,7 @@ const ConceptMapViewerInner = ({ mapData, onBack, onDelete }) => {
           <h2 className="text-2xl font-bold text-white">{mapData.topic}</h2>
           <p className="text-sm text-gray-400">
             {mapData.nodes.length} concepts • {mapData.edges.length} connections
+            {mapData.project_name && <> • Project: {mapData.project_name}</>}
           </p>
         </div>
 
@@ -335,7 +337,7 @@ const ConceptMapViewerInner = ({ mapData, onBack, onDelete }) => {
         <div className="metadata-item">
           <span className="metadata-label">Created:</span>
           <span className="metadata-value">
-            {new Date(mapData.created_at).toLocaleDateString()}
+            {parseServerTime(mapData.created_at)?.toLocaleDateString()}
           </span>
         </div>
         <div className="metadata-item">

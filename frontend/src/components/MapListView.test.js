@@ -19,6 +19,18 @@ test("a map card shows its confidence as a whole percent", () => {
   expect(screen.queryByText(/46\.28/)).toBeNull();
 });
 
+test("a map built in a project shows the project's badge; one in no project shows none", () => {
+  render(
+    <MapListView
+      maps={[{ ...MAP, id: 2, topic: "Respiration", project_id: 3, project_name: "Biology" }, MAP]}
+      loading={false} onViewMap={() => {}} onDeleteMap={() => {}}
+    />
+  );
+
+  expect(screen.getAllByText(/📁/)).toHaveLength(1);
+  expect(screen.getByText("📁 Biology")).toBeInTheDocument();
+});
+
 test.each([
   [46.282801862394514, "46%"],
   [46.5, "47%"],

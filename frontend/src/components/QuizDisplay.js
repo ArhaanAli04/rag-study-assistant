@@ -115,7 +115,8 @@ export default function QuizDisplay({ quiz, onNewQuiz }) {
             <div>
               <h3 className="text-lg font-semibold text-foreground">{quiz.topic}</h3>
               <p className="text-sm text-muted-foreground">
-                {quiz.num_questions} questions • {quiz.difficulty} difficulty
+                {/* The parsed count: a project quiz may hold fewer than asked when its files are thin. */}
+                {questions.length} questions • {quiz.difficulty} difficulty
               </p>
             </div>
           </div>
@@ -127,6 +128,25 @@ export default function QuizDisplay({ quiz, onNewQuiz }) {
             <span className="text-sm">New Quiz</span>
           </button>
         </div>
+        {/* Day 20: what a project quiz was written from. */}
+        {quiz.project_name && (
+          <div className="mt-4 pt-4 border-t border-border/30 text-sm text-muted-foreground" aria-label="Quiz sources">
+            <p>
+              Based on <span className="text-foreground font-medium">{quiz.project_name}</span>
+              {quiz.sources && quiz.sources.length > 0 ? ":" : ""}
+            </p>
+            {quiz.sources && quiz.sources.length > 0 && (
+              <ul className="mt-1 space-y-0.5">
+                {quiz.sources.map((s) => (
+                  <li key={s.file_name}>
+                    📄 {s.file_name}
+                    {s.pages.length > 0 && ` (${s.pages.length === 1 ? "p." : "pp."} ${s.pages.join(", ")})`}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Score Display (After Results) */}

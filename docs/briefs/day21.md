@@ -1,0 +1,324 @@
+# Day 21 — CI-gated deploys and preview environments
+Date: 2026-12-05 · Phase 7 — Continuous delivery · Items: none (no tracker ID)
+Branch: feature/day21-cd
+
+## Scope
+
+Owner's notes for today:
+- **N1.** Release v0.4.0 is done. Record it in day20.md's Outcome and CLAUDE.md's Current Status in the first checkpoint.
+- **N2.** Skip the staging Langfuse project, because Langfuse isn't set up yet.
+- **N3.** Check Render's free-plan hours before planning a second service.
+
+Deliverables:
+1. **Record release v0.4.0 (N1).** On 2026-12-05:
+   - `rag_staging` upgraded to `c9988b86e73e`;
+   - production backed up (`rag-prod-v0.3.1.dump`, 9 tables);
+   - release PR #31 merged; both migrations ran on Render;
+   - production check 6/6; tag `v0.4.0` on `b3fe40e`;
+   - CO6 latency re-measure skipped.
+2. **Production deploys from `master` only after CI passes.** In the dashboard this is Settings → Auto-Deploy → "After CI Checks Pass". In a blueprint it is `autoDeployTrigger: checksPass`. Render documents this setting without a plan restriction, but the owner confirms it on the free service.
+3. **Migrations on deploy.** Render's pre-deploy command is **paid-only** (web services on paid plans, private services, workers), so the free service can't use it.
+   - The image's `CMD` (`alembic upgrade head && exec uvicorn …`, Day 13) stays. This is the timeline's own fallback ("if not available on the instance type, run it from a start script").
+   - Decision 1 records it.
+4. **CI maintenance** (noted Day 13):
+   - `actions/checkout@v4` → v5, `setup-python@v5` → v6, `setup-node@v4` → v5. These are the lowest majors that run on Node 24.
+   - Pin the runner image (Decision 2).
+   - The Docker actions are checked for Node 20 warnings in the CI log and bumped only if they warn.
+5. **`render.yaml` blueprint** for production and staging. No secret values in the file: every secret is `sync: false`, so it is entered in the dashboard.
+6. **Staging service** deploying `develop`, on the `rag_staging` schema and the `rag-staging` bucket.
+   - Conditions: the hours check (below), the Redis limit (Decision 3) and its own keys (Decision 4).
+   - **The staging Langfuse project is dropped (N2).**
+7. **Vercel:**
+   - Production = `master` (already the case).
+   - Preview deployments for `develop` and every PR (on by default for Git-connected projects; confirm).
+   - `REACT_APP_API_URL` set per environment: Production → the Render production API, Preview → the staging API.
+   - Preview origins need a CORS change on the backend (Decision 5).
+8. **GitHub environments: deferred to Day 22.** Render and Vercel deploy through their own Git integrations, so no workflow needs a deploy-time secret today. The first such secret is Day 22's post-deploy smoke (test user, staging URL), so the environments are created there with something in them, not empty.
+9. **Verify:**
+   - a merge into `develop` updates staging;
+   - a red CI run never deploys.
+
+### Render free-plan hours (N3), checked before planning
+
+Render's rules (docs.render.com/free, 2026):
+- **One pool of 750 free instance hours per workspace per calendar month**, shared by every free web service. Unused hours don't carry over.
+- **A service uses hours only while it runs.** A free service spins down after 15 minutes without inbound traffic and wakes on the next request (about 1 minute).
+- **If the pool runs out, Render suspends *all* free web services until the 1st, production included.** Running out of bandwidth (without a payment method) also suspends all free services.
+- **Build pipeline minutes** are a monthly allowance too, and staging adds a Docker build on every merge into `develop`.
+
+The arithmetic:
+- One service awake all month uses 720–744 h, the whole pool.
+- Two services awake all month need about 1,490 h: production would be suspended around day 15.
+- **Two services fit only because both sleep most of the time.**
+
+Rules that follow:
+- No uptime pinger on either service (the Supabase keep-alive pings the database, not Render).
+- Staging sleeps between checks.
+- The owner reads the workspace's current usage before creating staging (Checkpoint 4, step 0): Dashboard → Billing (or Workspace → Usage) → free instance hours used this month, and build minutes.
+- **Go / no-go:** go if production's hours used so far, projected to the month's end, plus a generous 100 h for staging, stays under ~600 h. Otherwise the staging service waits, and the rest of today still ships: CI gating, the blueprint, CI maintenance, Vercel env split, CORS.
+
+I can't see the dashboard, so this number has to come from the owner.
+
+## Current behavior
+
+- **Render (production).** One free Docker web service in Singapore.
+  - It auto-deploys `master` on every push, CI or not: CLAUDE.md "Not present" says "Render and Vercel still auto-deploy `master` on push".
+  - No `render.yaml`. Settings and env vars exist only in the dashboard.
+- **Migrations.** `Dockerfile:79` CMD: `alembic -c /app/alembic.ini upgrade head && exec uvicorn …`. A failed migration means the new version never starts. The app refuses a database not at head (`app/db/migrations.py`, `assert_schema_at_head`).
+- **CI.** `.github/workflows/ci.yml`:
+  - `actions/checkout@v4` (lines 47, 126, 142), `setup-python@v5` (49), `setup-node@v4` (128), `docker/setup-buildx-action@v3`, `docker/build-push-action@v6`;
+  - all three jobs run on `runs-on: ubuntu-latest` (26, 121, 140);
+  - `supabase-keepalive.yml` uses `ubuntu-latest` too.
+- **Required checks.** Branch protection on `master` and `develop` requires `backend`, `frontend`, `docker`. Job names stay as they are today.
+- **Staging.**
+  - The `rag_staging` schema (role `rag_staging_app`, at `c9988b86e73e`) and the `rag-staging` bucket exist.
+  - No service runs against them. Staging migrations are owner-run by hand (Day 20 runbook step 0).
+- **Redis.** Production uses Render's free Key Value. Render allows **one free Key Value instance per workspace** (25 MB, 50 connections, no persistence).
+- **CORS.**
+  - `main.py:71–77`: `CORSMiddleware(allow_origins=settings.allowed_origins, allow_credentials=True, …)`.
+  - `config.py:24,61,133`: an exact comma-separated list, with no pattern support.
+  - Vercel preview URLs are per-deployment / per-branch (`<project>-git-<branch>-<scope>.vercel.app`), so none of them can be listed in advance.
+- **Frontend API URL.**
+  - `frontend/src/config/api.js:2` reads `REACT_APP_API_URL`, inlined at build time.
+  - `frontend/.env.production` (tracked) sets the Render production URL, and CRA loads it for every `npm run build`, so Vercel *previews* call production today. In CRA, real environment variables win over `.env*` files, so a Vercel env var per environment overrides it.
+- **OAuth.** The callback redirects to the single `settings.FRONTEND_URL` (`api/routes/auth.py:165`). Google requires exact redirect URIs (`GOOGLE_REDIRECT_URI` on the backend).
+
+## Why it matters
+
+- **CI-gated deploy.** Example: a hotfix merged into `master` while the `backend` job is still running → Render builds and ships it anyway → if the tests then fail, production already runs the broken code. Branch protection stops a red *PR* from merging, but checks re-run on the merge commit, and Render doesn't wait for them.
+- **Migrations.**
+  - A pre-deploy step can't be used on free, and a per-container `CMD` migration is safe only with one instance. That holds today, since free services have one.
+  - If the service ever scales to 2+ instances, two containers would race `alembic upgrade`. That is the trigger to move to a pre-deploy command (paid).
+- **CI maintenance.**
+  - Node 20 actions are already forced onto Node 24, and the runner will drop the override.
+  - `ubuntu-latest` is moving to 26, where apt package names or versions (tesseract, poppler, postgresql-client) can change under us with no code change. The first sign would be a red required check on an unrelated PR.
+- **Staging.** Today the first real Render + Supabase run of a revision is production's release; on Day 20 `rag_staging` was migrated by hand.
+  - A staging service runs every `develop` merge's migration automatically, on the same image, provider and network path (Singapore → Mumbai).
+  - Example: a migration that only fails on Supabase (an extension or role grant) is caught a release early.
+- **Previews.**
+  - A PR preview today talks to the **production** API: a reviewer's clicks create production rows and spend production's Gemini quota.
+  - Pointed at staging, previews are safe.
+  - Without a CORS change, every preview's requests fail the browser's CORS check.
+
+## The concept
+
+### Continuous delivery vs continuous deployment
+- **Continuous integration** answers "does this commit build and pass the tests".
+- **Continuous delivery** makes every green commit *deployable*.
+- **Continuous deployment** actually deploys it, automatically.
+- The key property is **gating**: a deploy is a function of a *verified* commit, not of a push. The platform (Render) must learn the CI result, either:
+  - from the Git host's check runs ("after checks pass"), or
+  - from the CI job triggering the deploy (a deploy hook / API key in a GitHub environment).
+- The first keeps secrets out of CI. The second gives finer control (deploy only after extra jobs, Day 22's smoke).
+- **Pitfall: "zero checks detected" counts as *not* passing on Render.** A commit with no CI runs never deploys, so CI must run on push to `master` / `develop` (it does: `on.push`).
+
+### Environments and parity
+- Dev → staging → production. Staging is useful to the degree it matches production: same image, same platform, same database engine, same migration path, *separate* data and credentials.
+- The classic leak is a **shared stateful dependency.** Here it is Redis: one free Key Value per workspace. Staging user ids from `rag_staging` overlap production's (both sequences start at 1). On a shared Redis database, a staging user 7 would read production user 7's `semantic_cache:7`. That is G9 again, across environments.
+- Isolation must hold at the data level (separate Redis logical DBs or key prefixes), not just by convention.
+
+### Migrations on deploy: where, and how many times
+- **Options:**
+  - in the app at startup (rejected Day 13);
+  - in the container entrypoint before the server (this repo);
+  - in a dedicated pre-deploy / release phase (Heroku release phase, Render pre-deploy, a Kubernetes Job).
+- The entrypoint form is correct for one instance. With N instances it runs N times concurrently. Alembic has no lock of its own (Postgres advisory locks are a common add-on).
+- A release phase runs once, and its failure stops the rollout before any traffic shifts.
+- Either way, **expand-only migrations** (Day 20) make the old version compatible with the new schema during the overlap. Day 22's runbook writes this down.
+
+### Infrastructure as code with a blueprint
+- `render.yaml` describes services, plans, branches, health checks and env-var *names*, so a lost dashboard setting can be recreated from git, and changes are reviewed in a PR.
+- **Secrets stay out** (`sync: false` → the dashboard prompts for them once).
+- **Pitfall: applying a blueprint to an existing service.** Render matches by name and shows a plan before applying. Review that diff: a wrong `plan`, `region` or `branch` would change production.
+
+### Preview environments and CORS
+- Per-PR frontends are cheap (static builds). Per-PR backends aren't (on free, one more service = more hours).
+- The common compromise: **every preview frontend → one shared staging backend.**
+- That backend must accept a *family* of origins, which an exact allowlist can't express.
+- `allow_origin_regex` can, but the regex is a security boundary, because `*.vercel.app` subdomains are claimable by **anyone**. A loose `https://.*\.vercel\.app` with `allow_credentials=True` lets any Vercel user's page call staging with a victim's cookies.
+- The pattern must be anchored (`^…$`) and include the owner's project and scope slug.
+
+### Shared quota pools
+- Free tiers are often **workspace-level pools** (Render hours, build minutes; Gemini RPD per Google project; Tavily credits per key). Adding an environment silently halves the headroom of production.
+- The fix is either separate pools (a separate Gemini project for staging) or an explicit budget rule and a monthly check.
+
+## Decisions
+
+### 1. Migrations on deploy
+- **A — Keep the image `CMD` (`alembic upgrade head && exec uvicorn`):**
+  - Works on the free plan, already proven by three releases.
+  - A failed migration stops the new container from starting.
+  - Trade-off: it runs once per container start, safe only while there is one instance.
+- **B — Render pre-deploy command:**
+  - Runs migrations once, before traffic shifts, and lets the `CMD` start only uvicorn.
+  - Not available on the free plan, so it would mean paying for the instance.
+- **Recommendation: A.** Add a comment in the `Dockerfile` and `render.yaml` naming the trigger to switch (a paid plan or more than one instance).
+
+### 2. CI runner image
+- **A — Pin `ubuntu-24.04`** on all jobs (CI and the keep-alive):
+  - Today's green image, so no surprise apt changes.
+  - Trade-off: a deliberate bump later (written down in the file).
+- **B — Stay on `ubuntu-latest` (moving to 26):**
+  - Always current.
+  - Trade-off: an image change can turn a required check red on an unrelated PR, and tesseract / poppler / postgresql-client versions move with it.
+- **Recommendation: A.** Required checks gate every merge and, after today, every deploy, so they should change only when we change them.
+
+### 3. Staging Redis (one free Key Value per workspace)
+- **A — Share production's Key Value, separate logical DBs:**
+  - Staging uses `REDIS_URL=…/2` and `SEMANTIC_CACHE_REDIS_URL=…/3` (production uses DB 0 for both). Overlapping user ids can't collide across DBs.
+  - Trade-off: a shared 25 MB / 50-connection budget, so a staging burst could evict production cache entries (only caches, nothing durable).
+- **B — A separate free Redis outside Render** (e.g. Upstash, no new Python dependency, `redis-py` speaks to it):
+  - Full isolation.
+  - Trade-off: one more account and provider, and cross-region latency from Singapore.
+- **Recommendation: A.** It needs zero new providers, and the isolation that matters for privacy (G9) is the DB index.
+  - Before it's chosen, the owner confirms that the Key Value's eviction policy and DB count allow `SELECT 2`.
+  - If Render's Key Value rejects DB indexes > 0, fall back to B.
+  - Production currently uses DB 0 for both caches (Render sets only `REDIS_URL`).
+
+### 4. Staging's Gemini and Tavily keys
+- **A — A new Google AI Studio project for staging** (its own key and free-tier pool); web search on, sharing production's Tavily key:
+  - Staging can't eat production's or the eval's daily Gemini quota.
+  - Trade-off: Tavily credits are shared, though staging's use is a handful of searches.
+- **B — Reuse the eval project's key:**
+  - No new project.
+  - Trade-off: a staging check and an eval run compete for 500 RPD / 1K embedding RPD, and the eval's `key_guard` model (eval ≠ production) gets muddier.
+- **Recommendation: A.** One more free project is cheap, and every environment gets its own quota pool (concept: shared quota pools).
+
+### 5. CORS for preview deployments
+- **A — `ALLOWED_ORIGIN_REGEX` setting → `allow_origin_regex`:**
+  - Empty by default (production unchanged). Staging sets an anchored pattern limited to this project's preview hosts, e.g. `^https://rag-study-assistant-[a-z0-9-]+-<scope>\.vercel\.app$`.
+  - Every PR preview works.
+  - Trade-off: a regex is a security boundary and needs tests (including a hostile `evil-rag-study-assistant…` / `…vercel.app.evil.com` case).
+- **B — Exact origins only:**
+  - Staging lists the stable `develop` branch alias (`rag-study-assistant-git-develop-<scope>.vercel.app`).
+  - No code change.
+  - Trade-off: PR previews other than `develop`'s can't reach any API, so only `develop`'s preview is usable.
+- **Recommendation: A.** The timeline asks for previews for every PR, and the change is one setting, one middleware argument and a few tests.
+
+Neither option fixes Google login on previews: it always returns to staging's one `FRONTEND_URL`, the `develop` alias. Email/password login works on every preview. This is noted, not fixed.
+
+## Approval (2026-12-05)
+
+Decisions approved as recommended: 1A, 2A, 3A, 4A, 5A.
+- Render production service: `rag-study-assistant-api`.
+- Vercel scope: `arhaanali04s-projects`.
+
+The owner's additions, and how each is applied:
+- **O1. Staging Redis: only `FLUSHDB` on DB 2 or 3, ever.** `FLUSHALL` is forbidden on that Key Value, because it would also wipe production's DB 0 (both caches). The runbook says so wherever Redis is touched.
+- **O2. Preview CORS is for the staging backend only.**
+  - Production's `ALLOWED_ORIGINS` stays exactly `https://rag-study-assistant-chi.vercel.app`, and its `ALLOWED_ORIGIN_REGEX` stays unset.
+  - Vercel Preview's `REACT_APP_API_URL` = the staging backend, never production.
+- **O3. `render.yaml` must never change production. It can't be guaranteed, so production is out of the blueprint.** What Render's docs say:
+  - On an existing service, `sync: false` keys are ignored, and stored values the file omits are kept.
+  - Inline values in the file *do* overwrite stored ones.
+  - The docs don't clearly describe how a first blueprint sync adopts an existing service by name. Fields such as `plan`, `region`, `dockerfilePath` and inline env values would be applied to it, and a mismatch could change production or create a duplicate.
+
+  So `render.yaml` declares **only** `rag-study-assistant-api-staging`. Production stays dashboard-managed: its one change today, Auto-Deploy → "After CI Checks Pass", is made by hand on its Settings page. The runbook records production's settings as text, not as a synced blueprint.
+- **O4. Staging gets its own `JWT_SECRET_KEY`** (generated fresh, never production's), so a production token is invalid on staging and vice versa.
+  - **Google login: staging uses email/password login only.**
+  - Google sign-in on staging would need staging's callback URI added to the production OAuth client in Google Cloud. That is a change to a production credential, which we don't make for a solo staging check.
+  - Staging still needs `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` to *start* (they are required `Settings` fields). It gets production's client id and secret, with `GOOGLE_REDIRECT_URI` set to staging's callback.
+  - Clicking "Sign in with Google" on staging then fails at Google with `redirect_uri_mismatch`. That is expected and documented.
+  - To enable it later: add the staging callback URI to the OAuth client.
+- **O5. No Render MCP.** Every checkpoint-4 check that needs Render's deploy status or logs names the dashboard page, what to look at, and the exact lines to paste back, with no URLs or secret values.
+
+## Plan
+
+No new dependencies.
+
+### Checkpoint 1: record release v0.4.0 (N1) (2 files)
+- `docs/briefs/day20.md`:
+  - replace "Release v0.4.0 is not done" with a **Release v0.4.0 (2026-12-05)** subsection: steps 0–7 with the results given, CO6 skipped;
+  - update the "Deferred" bullet to match.
+- `CLAUDE.md`:
+  - Current Status (Last commit / Pushed / Day 20 / Next);
+  - the lines the release made stale, with no other edits:
+    - Feature Status "Projects (…; not in production until v0.4.0)";
+    - Data & State "Supabase … `rag` at `21f0595f83d5`" and "`rag_staging` one behind".
+
+### Checkpoint 2: CI maintenance + CORS pattern (≈ 7 file operations)
+- `.github/workflows/ci.yml`: checkout v5, setup-python v6, setup-node v5, `runs-on: ubuntu-24.04` ×3 (with a comment on when to bump).
+- `.github/workflows/supabase-keepalive.yml`: `runs-on: ubuntu-24.04`.
+- `backend/app/core/config.py`: `ALLOWED_ORIGIN_REGEX: str = ""`, plus an `allowed_origin_regex` property (`None` when empty). It is validated at startup: compiled, and it must start with `^` and end with `$`, or `Settings` refuses it.
+- `backend/app/main.py`: `allow_origin_regex=settings.allowed_origin_regex`.
+- `backend/tests/test_config.py` (+ a CORS preflight test through the app factory):
+  - empty → only the exact list;
+  - a matching preview origin is allowed;
+  - `https://evil.vercel.app`, `https://rag-study-assistant-x-<scope>.vercel.app.evil.com` and an unanchored pattern are refused.
+- `.env.example`: the new variable, commented, with the staging example.
+
+### Checkpoint 3: blueprint + docs (≈ 4)
+- `render.yaml` (new), **staging only** (O3): `rag-study-assistant-api-staging`.
+  - Settings: `runtime: docker`, `plan: free`, `region: singapore`, `branch: develop`, `autoDeployTrigger: checksPass`, `healthCheckPath: /health`.
+  - Env vars: every secret `sync: false`. Non-secret values inline (`DATABASE_SCHEMA=rag_staging`, `STORAGE_BACKEND=supabase`, `STORAGE_BUCKET=rag-staging`, `WEB_SEARCH_ENABLED`).
+  - A header comment says production (`rag-study-assistant-api`) is deliberately not in this file, and why.
+- `Dockerfile`: comment on the `CMD` (Decision 1's switch trigger). No behaviour change.
+- `CLAUDE.md`:
+  - Tech Stack "Deploy" and "CI" rows;
+  - Environment Variables (`ALLOWED_ORIGIN_REGEX`, staging values);
+  - Redis key schema (staging DBs 2/3);
+  - "Not present": remove "CD — deploys gated on CI, staging", keep post-deploy checks for Day 22.
+- `docs/briefs/day21.md`: the setup runbook (below), filled in with the real names.
+
+### Checkpoint 4: owner-run setup (dashboards), me checking from here
+Runbook steps (written into this brief in checkpoint 3):
+- **0.** Render usage → go / no-go for staging (hours rule above).
+- **1.** Production, by hand: Settings → Auto-Deploy → "After CI Checks Pass". No other production setting changes.
+- **2.** Blueprint: New → Blueprint → this repo. The plan must list **one** new service, `rag-study-assistant-api-staging`, and nothing else. Any other service listed means stop.
+- **3.** Staging env vars in the dashboard: `rag_staging_app`'s session-pooler URL, `DATABASE_SCHEMA=rag_staging`, the `rag-staging` bucket + S3 values, a new `JWT_SECRET_KEY`, the staging Gemini key (Decision 4), Tavily, Redis DB 2/3, `ALLOWED_ORIGINS` / `ALLOWED_ORIGIN_REGEX`, `FRONTEND_URL` = the `develop` preview alias, `BASE_URL`, `GOOGLE_REDIRECT_URI`.
+- **4.** Google Cloud console: add staging's callback URI to the OAuth client.
+- **5.** Vercel: confirm Production branch `master` and preview deployments on. Env var `REACT_APP_API_URL`: Production → production API, Preview → staging API. Redeploy the `develop` preview.
+- **6.** Merge this branch into `develop` → watch staging:
+  - deploy starts only after `backend`, `frontend`, `docker` are green;
+  - the log shows `alembic upgrade head` (no-op, already at head);
+  - `/health` OK.
+- **7.** Red-CI check:
+  - a scratch branch `cd-red-check` with a ruff-failing commit, a draft PR into `develop`, staging's branch temporarily set to `cd-red-check` → no deploy;
+  - then reset staging's branch to `develop`, close the PR and delete the branch.
+- **8.** Previews: on the `develop` preview, register + log in by email, upload a demo PDF into a project, one chat. Network tab: calls go to the staging API, and no CORS errors.
+
+### Checkpoint 5: close-out
+- Outcome in this brief, the post 9 line, learning-notes check.
+
+## UI integration
+
+- **`ALLOWED_ORIGIN_REGEX` / CORS:** backend-only, no new control. Its effect is that preview frontends can reach the staging API, checked in step 8.
+- **`render.yaml`, CI changes, Render / Vercel settings:** deployment infrastructure, no user-visible change.
+- **Vercel `REACT_APP_API_URL` per environment:** a build-time value in `frontend/src/config/api.js`. No component changes. Production users see no difference; previews talk to staging.
+- No new endpoints, response fields, statuses or flags today.
+
+## Verification
+
+- **Checkpoint 2:**
+  - `python -m pytest backend/tests/test_config.py` and the full suite on `rag_test` (456 + new tests), with ruff clean;
+  - CI on this branch's draft PR: all three jobs green on `ubuntu-24.04` with the new action majors, and no "Node 20" deprecation annotations in the run summary.
+- **Checkpoint 3:**
+  - `render.yaml` parses as YAML (`python -c "import yaml…"` if PyYAML is in the venv, else a careful read);
+  - Render validates it when the blueprint is created (step 2 shows the plan).
+- **Checkpoint 4 (timeline Verify):**
+  - **"Merging into develop updates staging":** step 6, Render's deploy event timestamp after the last required check's completion time (`gh run view`), deployed commit = the merge commit.
+  - **"A red CI run never deploys":** step 7, no deploy event for the red SHA.
+  - **Production gating:** confirmed by setting plus the next release (Day 22). No `master` push today.
+  - **Isolation:**
+    - a staging account's id has no `semantic_cache:<id>` in Redis DB 0/1 after a staging chat;
+    - its keys appear in DB 3 (owner runs `redis-cli` against the Key Value, counts only);
+    - the `rag` schema gains no rows from staging (count `users` before / after, MCP catalog-level count only on `rag_staging`).
+
+## Risks & open questions
+
+- **Hours pool.**
+  - If production is busier than expected, staging can push the workspace over 750 h and suspend production.
+  - Mitigation: the step-0 check, no pingers, and a monthly usage line in each release close-out.
+  - If it ever trips, the fix is deleting / suspending staging, not production.
+- **Build minutes.** Each `develop` merge now builds a Docker image on Render too. I have no measured build duration, so it is measured at step 6 and compared with the allowance shown in the dashboard.
+- **Blueprint on the existing service:** avoided (O3), since production is not in `render.yaml`. The remaining guard is step 2's plan screen, which must show exactly one new service.
+- **Production stays dashboard-managed.** Its settings are not in git. If the Render service were lost, it would be recreated from the settings recorded in the runbook (checkpoint 3), not from a blueprint.
+- **Shared Redis (3A).**
+  - If Render's Key Value refuses `SELECT 2`, staging fails on its first chat. Fallback: 3B.
+  - A `FLUSHDB` on staging must name DB 2/3, never 0/1.
+- **Staging is ahead of production by design.** `develop`'s revisions run on `rag_staging` at merge time, so the release runbook's manual step 0 goes away, and staging can no longer be "one behind" for a rehearsal. A release rehearsal against `rag_staging` at production's revision would need a manual downgrade. Not planned.
+- **Preview OAuth.** Google login on a PR preview returns to the `develop` alias (one `FRONTEND_URL`). Email/password works everywhere. Revisit only if previews need Google login.
+- **Vercel Deployment Protection** (on by default for previews): visitors need a Vercel login. Fine for a solo repo; keep it.
+- **`.env.production` still names the production API.** Vercel's Preview env var must override it, which step 8 checks. If a build ever lacks the env var, the preview silently calls production. Day 22 could make the preview build fail without it.
+- **Dropped:** staging Langfuse project (N2; Langfuse arrives Day 23 and adds a staging project then). GitHub environments → Day 22 (no secret needs one today).
+- **Question:** the exact production service name on Render and the Vercel scope slug (for the CORS pattern). I need both in checkpoint 3.

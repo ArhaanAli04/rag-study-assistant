@@ -31,17 +31,15 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  537408d (Day 20 checkpoint 4) on feature/day20-projects-everywhere; 4 checkpoint commits
-              (b537266 maps backend + revision c9988b86e73e, d1170e3 quizzes, 3cb1b1d map UI, 537408d
-              sidebar / export / docs), pushed, draft PR #30 into develop, CI green on each
-Pushed:       master = v0.3.1 (tag v0.3.1 on 24e4e4a, hotfix PR #25; v0.3.0 = tag on 3325a89, release PR
-              #24). develop = 6dcd0b3 (Day 19, PR #29). Production = v0.3.1: pgvector chunks in Supabase rag +
-              files in the rag-prod bucket, persistent across restarts and deploys
-Uncommitted:  Day 20 close-out: brief Outcome (live check DONE: Day 19 13/13, Day 20 7/8), Day 19 brief
-              (deferred check marked done), posts 9 and 10, this block; post 2's final text (owner pastes
-              it). docs/learning/ updated (gitignored)
+Last commit:  8cab7ef (merge of PR #30, Day 20) on develop; feature/day21-cd branched from it, nothing
+              committed yet
+Pushed:       master = v0.4.0 (annotated tag v0.4.0 on b3fe40e, release PR #31, 2026-12-05; v0.3.1 = tag on
+              24e4e4a). develop = 8cab7ef (Day 20, PR #30). Production = v0.4.0: projects, project-scoped
+              chat / maps / quizzes; Supabase rag and rag_staging both at c9988b86e73e
+Uncommitted:  Day 21 checkpoint 1: docs/briefs/day21.md (brief, approved 1A–5A + owner's O1–O5), day20.md
+              Outcome (release v0.4.0 recorded), this block
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
-              Settings since Day 15), the v0.2.2 production dump in backend/data/backups/, the Day 19 demo
+              Settings since Day 15), the v0.2.2 and v0.3.1 production dumps in backend/data/backups/, the Day 19 demo
               PDFs + generator in backend/data/demo/day19-live-check/;
               backend/eval/corpus/* except manifest.json, eval/.cache/,
               eval/results/*.json, eval/datasets/{drafts, sheets, hard_candidates.jsonl}, docs/learning/.
@@ -84,14 +82,18 @@ Day 20:       Project scope everywhere (no tracker ID). Concept maps per project
               (2026-12-05): Day 19 13/13, Day 20 7/8 (optional step skipped); No-project chat never replayed
               Biology's answer (3.9 s regenerated), same-scope repeat a 1.6 s hit; account delete left 0 rows /
               files / keys. Suite 439 → 456, frontend 122 → 154. Notes in docs/briefs/day20.md
-Next:         /pre-commit + /ship commit this close-out (after post 2's text is in). Then, in a fresh session,
-              release v0.4.0 (docs/briefs/day20.md, "Release runbook v0.4.0"): step 0 rag_staging alembic
-              upgrade head to c9988b86e73e (paste `alembic current`), step 1 production backup of rag (the
-              $img / $vol / $cmd form), mark PR #30 ready + /ship merge, release PR develop → master, two
-              revisions through the image (21f0595f83d5 → 1e74b84340ae → c9988b86e73e), production checks,
-              CO6 re-measure (6A), annotated tag on origin/master; release notes in
-              C:\Users\arhaa\release-notes-v0.4.0.md (outside the repo). Then Day 21. Open: B15 with B11 /
-              B12 on one day; doc_version per user (CO5); the silent scope miss in the semantic-cache log
+Release:      v0.4.0 done 2026-12-05 (owner-run, docs/briefs/day20.md "Release v0.4.0"): rag_staging →
+              c9988b86e73e, production backup rag-prod-v0.3.1.dump (9 tables), PR #31 merged, both migrations
+              ran on Render, production check 6/6 (projects page, upload to rag-prod, project chat cites only
+              its file, old chat works, delete with files, object gone from the bucket), tag on b3fe40e. CO6
+              latency re-measure skipped (Day 17's v0.3.0 numbers are still the latest)
+Day 21:       In progress — CI-gated deploys + staging (docs/briefs/day21.md). Approved: CMD migrations stay
+              (pre-deploy is paid-only), ubuntu-24.04 pinned, staging Redis = production's Key Value DB 2/3
+              (FLUSHDB 2/3 only, never FLUSHALL), own Gemini project for staging, ALLOWED_ORIGIN_REGEX for
+              previews on staging only; render.yaml holds staging only (production stays dashboard-managed);
+              staging = email login only; no staging Langfuse; GitHub environments → Day 22
+Next:         Day 21 checkpoint 2 (CI maintenance + CORS pattern). Open: B15 with B11 / B12 on one day;
+              doc_version per user (CO5); the silent scope miss in the semantic-cache log
 Blockers:     none. Every `docker compose` command needs POSTGRES_PASSWORD and RAG_APP_PASSWORD in .env. Every
               pytest run needs TEST_DATABASE_URL / TEST_DATABASE_SCHEMA (rag_test); evals need EVAL_DATABASE_URL
               (rag_eval) and $env:GEMINI_API_KEY = the eval key. Never print .env values, connection strings
@@ -265,7 +267,7 @@ reply → 422. The response adds `project_name` and `sources` (file + pages). Pl
 - Sessions: list, rename, delete, automatic topic tags; chat export to Markdown / PDF (frontend), with a "Project: X" / "Project: none" line under the title (Day 20). Sidebar filter (All chats / No project / each project with chats) and a title search, client-side over `GET /sessions` (Day 20, Decision 4A), with "No chats match" + Clear filters
 - Thumbs up/down feedback → `messages.feedback` and `failed_queries`; `GET /analytics/failed-queries`
 - Concept maps from your documents and/or the web (R5, Day 17): generate, list, view, delete, statistics; PNG / JPEG export. Node sources show file and page (`📄 file · page N`); topics the documents don't cover are refused with a message. Day 20: "Search in" picker (All my documents / an active project, with that choice's indexed-file count); a project map searches only that project's files and is kept in it ("📁 Project" badge on the card, "Project: X" in the viewer); `/concept-maps?map=<id>` opens a map, `?project=<id>` opens the form preselected
-- Projects (Days 18–20, on develop; not in production until v0.4.0): one per course, with its own files, instructions and chats. A project chat searches only that project's documents, a chat outside projects only the unassigned ones; both caches are scoped; instructions are fenced in the final user turn. Another user's project id → 404 everywhere. UI (Day 19): `/projects` — course cards (description, file and chat counts, last activity = newest message or upload), create, rename, archive (separate Archived section), delete with "keep files" / "delete files"; `/projects/:id` — files (upload into the project, "Move to No project", "Delete"), instructions and description editors, the project's chats, "New chat in this project" (`/chat?project=<id>`), "Project not found" for 404 / bad ids. Documents page: upload into a project, filter, "Move to…", "Manage projects →". Chat: the open chat lives in the URL (`/chat?session=<id>`), project picker for new chats (preselected from a project page; archived / unknown → No project with a note), header "Project: X" linking to the project, sidebar "Move to project" and a Projects link. Day 20: the project page lists the project's concept maps ("New map in this project"); maps and quizzes can be built from a project's files. Verified in a browser on 2026-12-05 (Day 19's 13 steps and Day 20's, local stack; Day 20 brief, Outcome)
+- Projects (Days 18–20, in production since v0.4.0, 2026-12-05): one per course, with its own files, instructions and chats. A project chat searches only that project's documents, a chat outside projects only the unassigned ones; both caches are scoped; instructions are fenced in the final user turn. Another user's project id → 404 everywhere. UI (Day 19): `/projects` — course cards (description, file and chat counts, last activity = newest message or upload), create, rename, archive (separate Archived section), delete with "keep files" / "delete files"; `/projects/:id` — files (upload into the project, "Move to No project", "Delete"), instructions and description editors, the project's chats, "New chat in this project" (`/chat?project=<id>`), "Project not found" for 404 / bad ids. Documents page: upload into a project, filter, "Move to…", "Manage projects →". Chat: the open chat lives in the URL (`/chat?session=<id>`), project picker for new chats (preselected from a project page; archived / unknown → No project with a note), header "Project: X" linking to the project, sidebar "Move to project" and a Projects link. Day 20: the project page lists the project's concept maps ("New map in this project"); maps and quizzes can be built from a project's files. Verified in a browser on 2026-12-05 (Day 19's 13 steps and Day 20's, local stack; Day 20 brief, Outcome) and on production after the v0.4.0 release (6/6)
 - Health checks answer during long chats and uploads (B14, hotfix v0.3.1): routes are plain `def` (threadpool), SSE generators sync, no DB connection held while embedding
 - Quiz generation by topic and difficulty, from general knowledge or (Day 20) only from a project's files, with "Based on: file (pp. …)" under the quiz; a topic the project's files don't cover is refused (422)
 - LLM retry with backoff (non-streaming) and a circuit breaker; user-friendly error messages
@@ -571,7 +573,7 @@ uses `node:24-alpine`. Changing one means changing all three. (The local machine
 |---|---|---|
 | Users, projects (Day 18), sessions, messages, documents, failed queries, concept maps | Postgres since Day 14: Supabase `rag` in production (from v0.2.2), the compose Postgres's `rag` locally (Docker backend and venv). Both started empty — nothing was copied. The old SQLite files are unused: `backend/data/app.db` (stamped Day 13), the Docker `data` volume, and the backups `backend/data/app.backup-2026-11-11.db`, `app.docker-backup-2026-11-11.db` | yes |
 | Local Postgres | compose `postgres` service, named volume `pgdata`, host port 5433: database `rag` (the app's dev data, disposable), `rag_test` (the suite's, wiped every run) and `rag_eval` (the eval's, Day 15); schema `rag`, role `rag_app` in both; `scripts/postgres/init-rag-schema.sh` (re-runnable since Day 14) creates them | yes (volume) |
-| Supabase | existing project (`ap-south-1`): schemas `rag` (production since v0.2.2; at `21f0595f83d5`, v0.3.0) and `rag_staging` (at `1e74b84340ae`, one behind head `c9988b86e73e` (Day 20) until the v0.4.0 runbook's step 0; the owner applied `21f0595f83d5` and `1e74b84340ae` on 2026-11-20, `alembic check` clean. Until then it was at `500c410270f5` — Day 16's staging migration had never run, although the Day 16 / 17 briefs said it had); `vector` in `extensions` | yes |
+| Supabase | existing project (`ap-south-1`): schemas `rag` (production since v0.2.2; at `c9988b86e73e` since v0.4.0, 2026-12-05) and `rag_staging` (at `c9988b86e73e`, upgraded by the owner in the v0.4.0 runbook's step 0; earlier the owner applied `21f0595f83d5` and `1e74b84340ae` on 2026-11-20, `alembic check` clean. Until then it was at `500c410270f5` — Day 16's staging migration had never run, although the Day 16 / 17 briefs said it had); `vector` in `extensions` | yes |
 | Uploaded files | `FileStorage` (Day 15) under the key `uploads/{user_id}/{uuid}{ext}` (older rows: flat `uploads/<name>`), held in `Document.file_path`; display name in `Document.file_name`. Local backend: relative to the CWD (`backend/`); Docker: named volume `uploads` at `/app/backend/uploads`. Supabase: private bucket `rag-prod` (Render, since v0.3.0) / `rag-staging` | yes (on Render since v0.3.0; before it, files on Render's disk were lost on every restart while the row survived — an identical re-upload re-links it) |
 | Chunks: text, embedding (halfvec 3072), full-text `tsv`, metadata | Postgres `document_chunks` (Day 15; replaced in-memory FAISS + BM25) | yes |
 | L1 retrieval cache (≤ 256 entries) | instance dict on the one shared `RetrievalService` (Day 9), key `(user_id, query, doc_version, include_web, scope.cache_key)` (Day 17; the scope since Day 18) | no |

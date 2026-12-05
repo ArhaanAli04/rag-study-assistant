@@ -7,7 +7,7 @@
 # since Day 21, every Render deploy ("After CI Checks Pass"), so they change only when we change them.
 # Bump it deliberately, in its own PR: the apt packages below (tesseract, poppler, postgresql-client)
 # come from the image's release. Action majors are the Node 24 ones (checkout v5, setup-python v6,
-# setup-node v5).
+# setup-node v5, setup-buildx v4, build-push v7).
 name: CI
 
 on:
@@ -154,11 +154,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       # The image Render builds; fails here before it fails there.
       - name: Build backend image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: false
@@ -166,7 +166,7 @@ jobs:
           cache-to: type=gha,scope=backend,mode=max
 
       - name: Build frontend image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ./frontend
           push: false

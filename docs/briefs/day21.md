@@ -183,6 +183,7 @@ I can't see the dashboard, so this number has to come from the owner.
   - No new project.
   - Trade-off: a staging check and an eval run compete for 500 RPD / 1K embedding RPD, and the eval's `key_guard` model (eval ≠ production) gets muddier.
 - **Recommendation: A.** One more free project is cheap, and every environment gets its own quota pool (concept: shared quota pools).
+- *Changed before the checkpoint 3 commit (owner):* staging runs with **web search off** (`WEB_SEARCH_ENABLED=false` inline, no `TAVILY_API_KEY`), so it never spends production's Tavily quota. Staging answers therefore come from documents (and model knowledge) only. A web-path regression shows up in production, not staging, until staging gets its own Tavily key.
 
 ### 5. CORS for preview deployments
 - **A — `ALLOWED_ORIGIN_REGEX` setting → `allow_origin_regex`:**
@@ -217,8 +218,9 @@ The owner's additions, and how each is applied:
 - **O4. Staging gets its own `JWT_SECRET_KEY`** (generated fresh, never production's), so a production token is invalid on staging and vice versa.
   - **Google login: staging uses email/password login only.**
   - Google sign-in on staging would need staging's callback URI added to the production OAuth client in Google Cloud. That is a change to a production credential, which we don't make for a solo staging check.
-  - Staging still needs `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` to *start* (they are required `Settings` fields). It gets production's client id and secret, with `GOOGLE_REDIRECT_URI` set to staging's callback.
-  - Clicking "Sign in with Google" on staging then fails at Google with `redirect_uri_mismatch`. That is expected and documented.
+  - Staging still needs `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` to *start* (they are required `Settings` fields).
+  - *Changed before the checkpoint 3 commit (owner):* all three are the placeholder `staging-not-used`, inline in `render.yaml`, not production's real values.
+  - Clicking "Sign in with Google" on staging then fails at Google, because no OAuth client by that id exists. That is expected and documented.
   - To enable it later: add the staging callback URI to the OAuth client.
 - **O5. No Render MCP.** Every checkpoint-4 check that needs Render's deploy status or logs names the dashboard page, what to look at, and the exact lines to paste back, with no URLs or secret values.
 
@@ -250,7 +252,7 @@ No new dependencies.
 ### Checkpoint 3: blueprint + docs (≈ 4)
 - `render.yaml` (new), **staging only** (O3): `rag-study-assistant-api-staging`.
   - Settings: `runtime: docker`, `plan: free`, `region: singapore`, `branch: develop`, `autoDeployTrigger: checksPass`, `healthCheckPath: /health`.
-  - Env vars: every secret `sync: false`. Non-secret values inline (`DATABASE_SCHEMA=rag_staging`, `STORAGE_BACKEND=supabase`, `STORAGE_BUCKET=rag-staging`, `WEB_SEARCH_ENABLED`).
+  - Env vars: every secret `sync: false`. Non-secret values inline (`DATABASE_SCHEMA=rag_staging`, `STORAGE_BACKEND=supabase`, `STORAGE_BUCKET=rag-staging`, `WEB_SEARCH_ENABLED=false`, the three Google placeholders).
   - A header comment says production (`rag-study-assistant-api`) is deliberately not in this file, and why.
 - `Dockerfile`: comment on the `CMD` (Decision 1's switch trigger). No behaviour change.
 - `CLAUDE.md`:
@@ -261,21 +263,12 @@ No new dependencies.
 - `docs/briefs/day21.md`: the setup runbook (below), filled in with the real names.
 
 ### Checkpoint 4: owner-run setup (dashboards), me checking from here
-Runbook steps (written into this brief in checkpoint 3):
-- **0.** Render usage → go / no-go for staging (hours rule above).
-- **1.** Production, by hand: Settings → Auto-Deploy → "After CI Checks Pass". No other production setting changes.
-- **2.** Blueprint: New → Blueprint → this repo. The plan must list **one** new service, `rag-study-assistant-api-staging`, and nothing else. Any other service listed means stop.
-- **3.** Staging env vars in the dashboard: `rag_staging_app`'s session-pooler URL, `DATABASE_SCHEMA=rag_staging`, the `rag-staging` bucket + S3 values, a new `JWT_SECRET_KEY`, the staging Gemini key (Decision 4), Tavily, Redis DB 2/3, `ALLOWED_ORIGINS` / `ALLOWED_ORIGIN_REGEX`, `FRONTEND_URL` = the `develop` preview alias, `BASE_URL`, `GOOGLE_REDIRECT_URI`.
-- **4.** Google Cloud console: add staging's callback URI to the OAuth client.
-- **5.** Vercel: confirm Production branch `master` and preview deployments on. Env var `REACT_APP_API_URL`: Production → production API, Preview → staging API. Redeploy the `develop` preview.
-- **6.** Merge this branch into `develop` → watch staging:
-  - deploy starts only after `backend`, `frontend`, `docker` are green;
-  - the log shows `alembic upgrade head` (no-op, already at head);
-  - `/health` OK.
-- **7.** Red-CI check:
-  - a scratch branch `cd-red-check` with a ruff-failing commit, a draft PR into `develop`, staging's branch temporarily set to `cd-red-check` → no deploy;
-  - then reset staging's branch to `develop`, close the PR and delete the branch.
-- **8.** Previews: on the `develop` preview, register + log in by email, upload a demo PDF into a project, one chat. Network tab: calls go to the staging API, and no CORS errors.
+The full steps, with the lines to paste back, are in "Setup runbook (owner-run)" below (written in checkpoint 3).
+
+**Sequencing change found while writing it.** A Blueprint is created from a branch that already holds `render.yaml`, so PR #32 must be merged into `develop` *before* the Blueprint exists. That merge therefore can't be the "merging into develop updates staging" test.
+- The test is the merge of a second, small PR: `feature/day21-cd-closeout`, branched from `develop` after the red-CI check (runbook step 7), carrying checkpoint 5's close-out.
+- This is the one deviation from "one branch per day". The day's code lands in PR #32; the close-out PR doubles as the deploy test.
+- The old step 4 (Google redirect URI) is dropped by O4.
 
 ### Checkpoint 5: close-out
 - Outcome in this brief, the post 9 line, learning-notes check.
@@ -304,6 +297,164 @@ Runbook steps (written into this brief in checkpoint 3):
     - its keys appear in DB 3 (owner runs `redis-cli` against the Key Value, counts only);
     - the `rag` schema gains no rows from staging (count `users` before / after, MCP catalog-level count only on `rag_staging`).
 
+## Setup runbook (owner-run)
+
+Rules for the whole runbook:
+- Paste back **only** the lines each step names. Never URLs with credentials, keys, passwords or `.env` values.
+- Public hostnames (`*.onrender.com`, `*.vercel.app`) are fine.
+- No Render MCP (O5): every Render check below names the dashboard page and the exact lines to paste.
+
+### Production settings (recorded, not synced)
+`rag-study-assistant-api` stays dashboard-managed (O3). What is known of it:
+- Docker web service, free plan, region Singapore, branch `master`, built from the repo root's `Dockerfile`.
+- Its `CMD` migrates, then starts uvicorn.
+- Env vars (names only): `GEMINI_API_KEY`, `TAVILY_API_KEY`, `JWT_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `BASE_URL`, `FRONTEND_URL`, `ALLOWED_ORIGINS` (= `https://rag-study-assistant-chi.vercel.app` only), `REDIS_URL` (DB 0), `DATABASE_URL` (`rag_app`, session pooler), `DATABASE_SCHEMA=rag`, `STORAGE_BACKEND=supabase`, `STORAGE_BUCKET=rag-prod`, the four `SUPABASE_S3_*`.
+- **No `ALLOWED_ORIGIN_REGEX`, ever (O2).**
+
+Step 1 adds "Auto-Deploy: After CI Checks Pass" and confirms the rest.
+
+### Step 0: Render free-plan usage (go / no-go for staging)
+1. Render Dashboard → your workspace → **Billing**. The page may be titled "Usage" or "Monthly included usage".
+2. Paste back three lines, numbers only:
+   - `Free instance hours: <used> / 750` (and today's date);
+   - `Build pipeline minutes: <used> / <included>`;
+   - `Outbound bandwidth: <used> / <included>`.
+3. **Go** if `<used> × (31 / day of month) + 100` < 600 hours.
+4. **No-go:** stop after step 1. Staging waits, and the rest of the day still counts.
+
+### Step 1: production deploys only after CI (by hand)
+1. Dashboard → `rag-study-assistant-api` → **Settings** → "Build & Deploy" → **Auto-Deploy** → choose **After CI Checks Pass** → Save.
+2. Change nothing else on that page.
+3. Paste back:
+   - the Auto-Deploy line as shown after saving;
+   - `Branch: <value>`, `Region: <value>`, `Instance type: <value>`, `Health Check Path: <value or empty>`.
+
+### Step 2: merge PR #32, then create the Blueprint
+1. In this repo: `/ship merge` (PR #32 → `develop`; CI must be green).
+2. Dashboard → **New** → **Blueprint** → connect `ArhaanAli04/rag-study-assistant`, branch **`develop`**, Blueprint name `rag-study-assistant-staging`.
+3. **Read the plan screen before applying.** It must list **exactly one** resource, a *new* web service `rag-study-assistant-api-staging`.
+   - Anything else listed (above all `rag-study-assistant-api`, or a Key Value or database) means **cancel and stop**.
+   - Paste back: the resource lines of the plan screen.
+4. The screen then asks for each `sync: false` value. **These 9 are every value you type in**; everything else is in `render.yaml` or generated. No value is shown here or ever pasted back.
+
+| # | Key | Where you get it |
+|---|---|---|
+| 1 | `BASE_URL` | Not a secret: type `https://rag-study-assistant-api-staging.onrender.com`, the expected hostname, checked in item 7 below |
+| 2 | `DATABASE_URL` | Root `.env`, the line **`RAG_STAGING_DATABASE_URL=`** (`rag_staging_app`, session pooler). Copy the part after `=`; it must start `postgresql+psycopg://`. **Not** `.env`'s `DATABASE_URL=`, which is the local compose database |
+| 3 | `REDIS_URL` | Render Dashboard → **production's Key Value** (the Redis that `rag-study-assistant-api` uses) → **Info** → **Internal Key Value URL**. Set its DB index to **`/2`**: replace a trailing `/0` (or any `/N`), or append `/2`. **Not** `.env`'s `REDIS_URL=`, which is local Redis |
+| 4 | `SEMANTIC_CACHE_REDIS_URL` | The same Internal Key Value URL as #3, with **`/3`** |
+| 5 | `GEMINI_API_KEY` | **Google AI Studio** (aistudio.google.com) → **Get API key** → **Create API key** → "Create API key in new project". Name the project e.g. `rag-staging` (Decision 4A). **Not** `.env`'s `GEMINI_API_KEY=` (production's), and not the eval project's key |
+| 6 | `SUPABASE_S3_ENDPOINT` | Root `.env`, the line **`SUPABASE_S3_ENDPOINT=`** |
+| 7 | `SUPABASE_S3_REGION` | Root `.env`, the line **`SUPABASE_S3_REGION=`** |
+| 8 | `SUPABASE_S3_ACCESS_KEY_ID` | Root `.env`, the line **`SUPABASE_S3_ACCESS_KEY_ID=`** |
+| 9 | `SUPABASE_S3_SECRET_ACCESS_KEY` | Root `.env`, the line **`SUPABASE_S3_SECRET_ACCESS_KEY=`** |
+
+Notes on the table:
+- #6–#9 are the same four values the local `rag-staging` checks use. That S3 key reaches Storage in this Supabase project, so it covers both buckets. Staging is confined to `rag-staging` by `STORAGE_BUCKET`, not by the key: a known, documented limit (CLAUDE.md, Environment Variables).
+- **Not typed in (owner's tweaks, checkpoint 3):**
+  - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` are the inline placeholder `staging-not-used`. Settings validation and the OAuth registration accept them without any network call (checked: `Settings(...)` and `OAuth.register(...)` with the placeholders, no `.env`).
+  - `TAVILY_API_KEY` is absent, and `WEB_SEARCH_ENABLED=false` is inline, so staging never calls Tavily.
+- Inline in `render.yaml`: `DATABASE_SCHEMA`, `STORAGE_BACKEND`, `STORAGE_BUCKET`, `WEB_SEARCH_ENABLED`, the three Google placeholders, `FRONTEND_URL`, `ALLOWED_ORIGINS`, `ALLOWED_ORIGIN_REGEX`.
+- Generated: `JWT_SECRET_KEY`.
+
+5. `JWT_SECRET_KEY` is generated by Render (`generateValue`). It is staging's own; nobody types or sees it (O4).
+6. Apply.
+7. Then, on the new service's page:
+   - the hostname under the service name must be `rag-study-assistant-api-staging.onrender.com`. If Render added a suffix, change `BASE_URL` on the **Environment** tab to the real hostname, then Save and deploy.
+   - Paste back the hostname.
+
+**Redis rule (O1):** on this Key Value, only `FLUSHDB` on DB **2** or **3** is ever allowed, never `FLUSHALL`. `FLUSHALL` wipes production's DB 0, and with it every production user's semantic cache.
+
+### Step 3: staging's first deploy
+1. Staging service → **Events**: paste the top event lines (title, short commit, time).
+2. Staging service → **Logs**: paste only the lines that contain `alembic`, `Uvicorn running` or `Application startup complete`. Expected:
+   - `Context impl PostgresqlImpl`, then `Will assume transactional DDL`;
+   - **no** `Running upgrade` (`rag_staging` is already at `c9988b86e73e`);
+   - then uvicorn up.
+3. I then run `Invoke-RestMethod https://<staging host>/health` from here, against a public endpoint with no credentials.
+4. **If the logs show** `ValidationError` (a missing or misspelled variable), `DB index is out of range` (Key Value refuses DB 2 / 3, so Decision 3 falls back to 3B), or `current_schema` (wrong role or schema): paste that one line only, and we stop there.
+
+### Step 4: Vercel
+1. Project **rag-study-assistant** → **Settings** → **Git**: Production Branch = `master`. Paste the line.
+2. **Settings** → **Environment Variables**:
+   - add `REACT_APP_API_URL` = `https://<staging host>`, environment **Preview only**;
+   - add `REACT_APP_API_URL` = `https://rag-study-assistant-api.onrender.com`, environment **Production only**. That is the same value as `frontend/.env.production`, made explicit.
+   - Leave Development alone.
+   - Paste back: the two rows (name, environments, value; both are public URLs).
+3. **Deployments** → the latest `develop` deployment → **Redeploy**. CRA inlines `REACT_APP_*` at build time, so only a new build picks the variable up.
+4. Paste: `Preview: rag-study-assistant-git-develop-arhaanali04s-projects.vercel.app → Ready`.
+5. Deployment Protection stays on (previews need your Vercel login). That's fine for a solo repo.
+
+### Step 5: preview → staging, end to end
+On `https://rag-study-assistant-git-develop-arhaanali04s-projects.vercel.app`, with DevTools → Network open:
+1. Register a throwaway account (email/password) and log in. Google sign-in is expected to fail at Google (placeholder client, O4); don't use it.
+2. Create a project, upload one demo PDF into it → "Indexed N passages".
+3. One chat question in the project → it cites only that file.
+4. Ask the same question again → it should be a fast cache hit.
+
+Paste back:
+- the request URL host of `/me` and `/chat/stream` from the Network tab. It must be the staging host, never `rag-study-assistant-api.onrender.com`;
+- any line from the Console containing `CORS`, or "no CORS errors";
+- from staging **Logs**: the `CACHE HIT` line of step 4 (it proves the semantic cache works on DB 3).
+
+**Isolation check (optional, if production's Key Value allows external connections):**
+1. Key Value → **Info** → External URL. If Access Control allows your IP:
+   ```powershell
+   $secure = Read-Host "Key Value EXTERNAL URL (rediss://...)" -AsSecureString
+   $env:KV_URL = [System.Net.NetworkCredential]::new('', $secure).Password
+   Remove-Variable secure
+   $cmd = 'redis-cli -u $KV_URL --no-auth-warning INFO keyspace'
+   docker run --rm -e KV_URL redis:7 sh -c $cmd
+   Remove-Item Env:KV_URL
+   ```
+2. Paste the `db0:` / `db2:` / `db3:` lines (key counts only). Expect `db3` to exist after step 5, and `db0`'s count not to include staging's user.
+3. If external access is off, skip this: the `CACHE HIT` log line already shows DB 3 works, and the DB index is what isolates.
+
+### Step 6: "a red CI run never deploys"
+1. You run, from the repo root (a scratch branch; nothing reaches `develop`):
+   ```powershell
+   git fetch origin
+   git switch -c cd-red-check origin/develop
+   git push -u origin cd-red-check
+   ```
+2. Staging service → **Settings** → **Branch** → `cd-red-check` → Save.
+   - Render may deploy the branch's current commit. That commit is `develop`'s, already green, so this is fine.
+   - Paste the Events line.
+3. The failing commit (ruff F401, an unused import):
+   ```powershell
+   Set-Content -Encoding utf8 backend\app\cd_red_check.py "import os"
+   git add backend/app/cd_red_check.py
+   git commit -m "chore - deliberately failing commit to prove a red CI run never deploys staging (do not merge)"
+   git push
+   gh pr create --base develop --head cd-red-check --draft --title "chore - red CI check, do not merge" --body "Day 21: ruff fails on purpose; staging must not deploy this commit."
+   gh pr checks <N> --watch
+   ```
+   (CI runs on PRs into `develop`, not on pushes to other branches, so the draft PR is what produces the red check on this commit.)
+4. Paste:
+   - `backend fail` from the checks;
+   - staging **Events**: whatever Render shows for the red commit (a "skipped" or "checks failed" event), or "no event for <short SHA>". Either way: **not** "Deploy live".
+5. Clean up:
+   - staging **Settings** → **Branch** → `develop` → Save;
+   - then:
+   ```powershell
+   gh pr close <N> --delete-branch
+   git switch develop
+   git pull
+   git branch -D cd-red-check
+   ```
+   (`-D` because the scratch branch is unmerged by design. It exists only on your machine after the remote branch is deleted.)
+6. Paste: staging Branch = `develop`.
+
+### Step 7: "merging into develop updates staging"
+1. You create the close-out branch: `git switch -c feature/day21-cd-closeout origin/develop`.
+2. I write checkpoint 5 there, recording steps 0–6.
+3. You `/ship commit`, then `/ship merge` it. **That merge is the test.**
+4. Then paste:
+   - staging **Events**: the deploy line for the new merge commit (short SHA) and its start time;
+   - production **Events**: confirm there is **no** new event (`master` didn't change).
+5. I compare the start time with the completion time of the CI run on that commit (`gh run list --branch develop`). The deploy must start after `backend`, `frontend` and `docker` finished green.
+6. Its result can't be inside the commit it tests, so it is recorded at the start of Day 22: Current Status, plus a line in Day 22's brief.
+
 ## Risks & open questions
 
 - **Hours pool.**
@@ -321,4 +472,15 @@ Runbook steps (written into this brief in checkpoint 3):
 - **Vercel Deployment Protection** (on by default for previews): visitors need a Vercel login. Fine for a solo repo; keep it.
 - **`.env.production` still names the production API.** Vercel's Preview env var must override it, which step 8 checks. If a build ever lacks the env var, the preview silently calls production. Day 22 could make the preview build fail without it.
 - **Dropped:** staging Langfuse project (N2; Langfuse arrives Day 23 and adds a staging project then). GitHub environments → Day 22 (no secret needs one today).
-- **Question:** the exact production service name on Render and the Vercel scope slug (for the CORS pattern). I need both in checkpoint 3.
+- **Answered (approval):** production service `rag-study-assistant-api`, Vercel scope `arhaanali04s-projects`.
+
+**Found in checkpoints 2–3:**
+- **CORS pattern residual.** Anyone can create a Vercel project, and the address `<project-name>.vercel.app` is first-come. A project someone names `rag-study-assistant-x-arhaanali04s-projects` would match the staging pattern.
+  - Harmless today: the API authenticates with a Bearer token the frontend keeps in `localStorage`, which another origin can't read. CORS approval gives that site nothing a non-browser client couldn't already do.
+  - Staging's only cookie (the OAuth session) is unused (O4).
+  - Revisit if auth ever moves to cookies (Day 38, auth hardening): then the pattern must shrink to exact aliases.
+- **The Blueprint auto-syncs.** Once linked, a change to `render.yaml` merged into `develop` is applied to the staging service by Render. Review `render.yaml` diffs like code. The header comment forbids ever naming production there.
+- **`plan` defaults to a paid instance** (`0.5c-512mb`) for a Blueprint web service. `render.yaml` sets `plan: free` explicitly. Step 2's plan screen should show "Free".
+- **Vercel's commit status.** Every commit also gets a `Vercel` status (and GitGuardian's). If Render's "After CI Checks Pass" counts them, a failed Vercel preview build blocks a staging deploy even with green CI. Watch for this in step 7: a staging deploy that waits on Vercel.
+- **Docker actions bumped** in checkpoint 3 (`setup-buildx-action` v3 → v4, `build-push-action` v6 → v7), because checkpoint 2's CI run warned. v7 drops two deprecated env vars and v4 drops the `install` input; this workflow uses none of them. The `cache-from` / `cache-to: type=gha` inputs are unchanged.
+- **Two PRs for one day** (sequencing note in checkpoint 4): the merge test needs the Blueprint to exist first.

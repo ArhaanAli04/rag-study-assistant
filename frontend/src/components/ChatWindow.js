@@ -265,14 +265,14 @@ export default function ChatWindow({ sessionId, session, initialProjectId = null
       alert('No messages to export');
       return;
     }
-    exportChatAsMarkdown(messages, sessionTitle);
+    exportChatAsMarkdown(messages, sessionTitle, chatProjectName);
   };
   const handleExportPDF = () => {
     if (messages.length === 0) {
       alert('No messages to export');
       return;
     }
-    exportChatAsPDF(messages, sessionTitle);
+    exportChatAsPDF(messages, sessionTitle, chatProjectName);
   };
 
 

@@ -160,8 +160,14 @@ const MapListView = ({ maps, loading, onViewMap, onDeleteMap }) => {
                   </div>
                 </div>
 
-                {/* Sources Info */}
+                {/* Sources Info; Day 20: the project the map was built in */}
                 <div className="flex gap-2 flex-wrap mb-4">
+                  {map.project_name && (
+                    <span className="px-3 py-1 rounded-full bg-primary/10 text-primary text-xs font-medium"
+                      title={`Built in ${map.project_name}: it searched only that project's files`}>
+                      📁 {map.project_name}
+                    </span>
+                  )}
                   {map.sources.web > 0 && (
                     <span className="px-3 py-1 rounded-full bg-blue-500/10 text-blue-400 text-xs font-medium">
                       🌐 {map.sources.web} web

@@ -1,18 +1,52 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { Sparkles, AlertCircle, Zap, BookOpen, Brain } from "lucide-react";
+import { activeProjects, listProjects } from "../services/projectsApi";
 
-export default function QuizGenerator({ onGenerate, loading, error }) {
+// The server refuses longer topics (app/schemas/quiz.py).
+export const QUIZ_TOPIC_MAX = 200;
+
+// initialProjectId: a project a link asked for (/quiz?project=<id>); preselected once the projects
+// load if it can be quizzed, otherwise General knowledge with a note (Day 20).
+export default function QuizGenerator({ onGenerate, loading, error, initialProjectId = null }) {
   const [topic, setTopic] = useState("");
   const [numQuestions, setNumQuestions] = useState(5);
   const [difficulty, setDifficulty] = useState("medium");
-  
+
+  // Day 20: "General knowledge" ("") or one of the user's active projects.
+  const [projects, setProjects] = useState([]);
+  const [projectsState, setProjectsState] = useState("loading"); // loading | ready | error
+  const [projectId, setProjectId] = useState("");
+  const [projectNote, setProjectNote] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    listProjects()
+      .then((data) => {
+        if (cancelled) return;
+        const active = activeProjects(data);
+        setProjects(active);
+        setProjectsState("ready");
+        if (initialProjectId !== null) {
+          const available = active.some((p) => p.id === initialProjectId);
+          setProjectId(available ? String(initialProjectId) : "");
+          setProjectNote(available ? null : "That project isn't available, so this quiz will use General knowledge.");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setProjectsState("error");
+      });
+    return () => { cancelled = true; };
+  }, [initialProjectId]);
+
+  const pickedProject = projects.find((p) => String(p.id) === projectId) || null;
 
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!topic.trim()) {
       return;
     }
-    onGenerate(topic, numQuestions, difficulty);
+    onGenerate(topic.trim(), numQuestions, difficulty, pickedProject ? pickedProject.id : null);
   };
 
   const difficultyOptions = [
@@ -36,11 +70,46 @@ export default function QuizGenerator({ onGenerate, loading, error }) {
             placeholder="e.g., Machine Learning, Python Programming, Data Structures"
             className="w-full px-4 py-3 rounded-lg bg-white/5 border border-border/50 text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary transition-all"
             disabled={loading}
+            maxLength={QUIZ_TOPIC_MAX}
             required
           />
           <p className="text-xs text-muted-foreground mt-2">
             Enter any topic you want to be quizzed on
           </p>
+        </div>
+
+        {/* Day 20: a quiz from one project's files, or from general knowledge. */}
+        <div>
+          <label htmlFor="quiz-source" className="block text-sm font-medium text-foreground mb-2">
+            Questions from
+          </label>
+          <select
+            id="quiz-source"
+            value={projectId}
+            onChange={(e) => { setProjectId(e.target.value); setProjectNote(null); }}
+            disabled={loading || projectsState !== "ready"}
+            className="w-full px-4 py-3 rounded-lg bg-[#1F2937] border border-border/50 text-foreground focus:outline-none focus:ring-2 focus:ring-primary transition-all disabled:opacity-60"
+          >
+            <option value="">General knowledge</option>
+            {projects.map((p) => (
+              <option key={p.id} value={String(p.id)}>{p.name}</option>
+            ))}
+          </select>
+          <p className="text-xs text-muted-foreground mt-2" role="status">
+            {projectsState === "loading" && "Loading your projects…"}
+            {projectsState === "error" && "Couldn't load your projects, so only General knowledge is available."}
+            {projectsState === "ready" && (projectNote
+              ? projectNote
+              : pickedProject
+                ? `Questions only from the files in ${pickedProject.name}; you'll see which files and pages were used.`
+                : "Questions from general knowledge, not your files.")}
+          </p>
+          {projectsState === "ready" && projects.length === 0 && (
+            <p className="text-xs text-muted-foreground mt-1">
+              <Link to="/projects" className="underline hover:text-foreground">Create a project</Link>{" "}
+              to be quizzed on a course's files.
+            </p>
+          )}
         </div>
 
         {/* Difficulty Selection */}

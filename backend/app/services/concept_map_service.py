@@ -10,7 +10,9 @@ from typing import List, Dict, Optional, Any
 from datetime import datetime,timezone
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
+from app.db.models import Project
 from app.db.models.concept_map import ConceptMap, ConceptMapNode
+from app.db.scope import DocumentScope
 from app.retrieval.concept_map_retriever import ConceptMapRetriever
 from app.generation.concept_extractor import ConceptExtractor
 
@@ -79,9 +81,15 @@ class ConceptMapService:
         use_documents: bool = False,
         use_web: bool = True,
         max_concepts: int = 15,
-        max_edges: int = 20
+        max_edges: int = 20,
+        project: Optional[Project] = None,
     ) -> Dict[str, Any]:
-        """Retrieve → extract → save; returns map_id, nodes, edges, sources, metadata, created_at.
+        """Retrieve → extract → save; returns map_id, nodes, edges, sources, metadata, created_at and
+        the project.
+
+        ``project`` (Day 20) is already checked as the user's own and not archived by the route: the
+        map searches only its documents and is kept in it. None searches every document of the user
+        (Decision 2A) and keeps the map in no project.
 
         Raises NoConceptContext when the selected sources return nothing or the model flags what they
         returned as off-topic (vector search always returns the nearest chunks, Day 17 live check: a
@@ -93,6 +101,7 @@ class ConceptMapService:
             topic=topic,
             user_id=str(user_id),
             doc_version=doc_version,
+            scope=DocumentScope.all() if project is None else DocumentScope.project(project.id),
             use_documents=use_documents,
             use_web=use_web,
             max_results=12,
@@ -119,93 +128,66 @@ class ConceptMapService:
             concept_map_data=concept_map_data,
             retrieval_result=retrieval_result,
             db=db,
+            project_id=project.id if project is not None else None,
         )
         logger.info("Concept map %s saved: %d nodes", map_id, len(concept_map_data["nodes"]))
         return self._format_generate_response(
             map_id=map_id,
             concept_map_data=concept_map_data,
             retrieval_result=retrieval_result,
+            project=project,
         )
-    
-    
+
     def _save_concept_map_to_db(
         self,
         user_id: int,
         topic: str,
-        concept_map_data: Dict,
-        retrieval_result: Dict,
-        db: Session
+        concept_map_data: Dict[str, Any],
+        retrieval_result: Dict[str, Any],
+        db: Session,
+        project_id: Optional[int],
     ) -> int:
-        """
-        Save concept map and nodes to database
-        
-        Args:
-            user_id: User ID
-            topic: Topic name
-            concept_map_data: Concept map from extractor
-            retrieval_result: Retrieval result for source metadata
-            db: Database session
-            
-        Returns:
-            Created concept map ID
-        """
-        try:
-            # Extract metadata
-            metadata = concept_map_data.get('metadata', {})
-            source_summary = concept_map_data.get('source_summary', {})
-            
-            # Create ConceptMap record
-            concept_map = ConceptMap(
-                user_id=user_id,
-                topic=topic,
-                node_count=metadata.get('node_count', 0),
-                edge_count=metadata.get('edge_count', 0),
-                source_document_count=len(source_summary.get('document_sources', [])),
-                source_web_count=len(source_summary.get('web_sources', [])),
-                confidence_score=source_summary.get('confidence', 0.0),
-                created_at=datetime.utcnow()
-            )
-            
-            db.add(concept_map)
-            db.flush()  # Get the ID
-            
-            # Create ConceptMapNode records
-            nodes = concept_map_data.get('nodes', [])
-            edges = concept_map_data.get('edges', [])
-            
-            for node in nodes:
-                node_record = ConceptMapNode(
-                    map_id=concept_map.id,
-                    node_id=node.get('id', ''),
-                    label=node.get('label', ''),
-                    definition=node.get('definition', ''),
-                    source_type=node.get('source_type', 'unknown'),
-                    sources_json=encode_sources(node.get('sources', [])),
-                )
-                db.add(node_record)
-            
-            # Store edges as JSON in the concept_map metadata (we don't have a separate table)
-            # We'll add edges as JSON field in the response
-            concept_map.edges_json = str(edges)  # You might want to add this column to your model
-            
-            db.commit()
-            
-            logger.info(f" Saved concept map to database (ID: {concept_map.id})")
-            logger.info(f"   Nodes: {len(nodes)}, Edges: {len(edges)}")
-            
-            return concept_map.id
-            
-        except Exception as e:
-            db.rollback()
-            logger.error(f" Failed to save to database: {e}")
-            raise
-    
-    
+        """Save the map and its nodes in one commit; returns the new map's id. A failed commit
+        propagates (get_db's close rolls the transaction back)."""
+        metadata = concept_map_data.get('metadata', {})
+        source_summary = concept_map_data.get('source_summary', {})
+        concept_map = ConceptMap(
+            user_id=user_id,
+            project_id=project_id,
+            topic=topic,
+            node_count=metadata.get('node_count', 0),
+            edge_count=metadata.get('edge_count', 0),
+            source_document_count=len(source_summary.get('document_sources', [])),
+            source_web_count=len(source_summary.get('web_sources', [])),
+            confidence_score=source_summary.get('confidence', 0.0),
+            created_at=datetime.utcnow()
+        )
+        db.add(concept_map)
+        db.flush()  # assigns the id the nodes point to
+
+        nodes = concept_map_data.get('nodes', [])
+        edges = concept_map_data.get('edges', [])
+        for node in nodes:
+            db.add(ConceptMapNode(
+                map_id=concept_map.id,
+                node_id=node.get('id', ''),
+                label=node.get('label', ''),
+                definition=node.get('definition', ''),
+                source_type=node.get('source_type', 'unknown'),
+                sources_json=encode_sources(node.get('sources', [])),
+            ))
+        # Edges have no table; get_concept_map_by_id reads this Python-literal form back.
+        concept_map.edges_json = str(edges)
+        db.commit()
+        logger.info("Saved concept map %s: %d nodes, %d edges", concept_map.id, len(nodes), len(edges))
+        return concept_map.id
+
     def _format_generate_response(
         self,
         map_id: int,
-        concept_map_data: Dict,
-        retrieval_result: Dict
+        concept_map_data: Dict[str, Any],
+        retrieval_result: Dict[str, Any],
+        project: Optional[Project],
     ) -> Dict[str, Any]:
         """
         Format the generate endpoint response
@@ -231,139 +213,102 @@ class ConceptMapService:
                 "web_sources": retrieval_result['sources'].get('web_sources', [])
             },
             "metadata": concept_map_data.get('metadata', {}),
-            "created_at": datetime.utcnow().isoformat()
+            "created_at": datetime.utcnow().isoformat(),
+            "project_id": project.id if project is not None else None,
+            "project_name": project.name if project is not None else None,
         }
-    
-    
+
     def list_user_concept_maps(
         self,
         user_id: int,
         db: Session,
         limit: int = 50,
-        offset: int = 0
+        offset: int = 0,
+        project_id: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        """
-        List all concept maps for a user
-        
-        Args:
-            user_id: User ID
-            db: Database session
-            limit: Maximum number of results
-            offset: Offset for pagination
-            
-        Returns:
-            List of concept map summaries
-        """
-        try:
-            # Query concept maps ordered by created_at DESC
-            maps = db.query(ConceptMap)\
-                .filter(ConceptMap.user_id == user_id)\
-                .order_by(desc(ConceptMap.created_at))\
-                .limit(limit)\
-                .offset(offset)\
-                .all()
-            
-            # Format response
-            result = []
-            for map_obj in maps:
-                result.append({
-                    "id": map_obj.id,
-                    "topic": map_obj.topic,
-                    "created_at": map_obj.created_at.replace(tzinfo=timezone.utc).isoformat(),
-                    "node_count": map_obj.node_count,
-                    "edge_count": map_obj.edge_count,
-                    "sources": {
-                        "documents": map_obj.source_document_count,
-                        "web": map_obj.source_web_count
-                    },
-                    "confidence": map_obj.confidence_score
-                })
-            
-            logger.info(f" Listed {len(result)} concept maps for user {user_id}")
-            return result
-            
-        except Exception as e:
-            logger.error(f" Failed to list concept maps: {e}")
-            raise
-    
-    
+        """The user's map summaries, newest first, each with its project (None: no project).
+        ``project_id`` (checked as the user's own by the route) keeps only that project's maps."""
+        query = (
+            db.query(ConceptMap, Project.name)
+            .outerjoin(Project, Project.id == ConceptMap.project_id)
+            .filter(ConceptMap.user_id == user_id)
+        )
+        if project_id is not None:
+            query = query.filter(ConceptMap.project_id == project_id)
+        rows = query.order_by(desc(ConceptMap.created_at)).limit(limit).offset(offset).all()
+        return [
+            {
+                "id": map_obj.id,
+                "topic": map_obj.topic,
+                "created_at": map_obj.created_at.replace(tzinfo=timezone.utc).isoformat(),
+                "node_count": map_obj.node_count,
+                "edge_count": map_obj.edge_count,
+                "sources": {
+                    "documents": map_obj.source_document_count,
+                    "web": map_obj.source_web_count
+                },
+                "confidence": map_obj.confidence_score,
+                "project_id": map_obj.project_id,
+                "project_name": project_name,
+            }
+            for map_obj, project_name in rows
+        ]
+
     def get_concept_map_by_id(
         self,
         map_id: int,
         user_id: int,
         db: Session
     ) -> Optional[Dict[str, Any]]:
-        """
-        Get full concept map data by ID
-        
-        Args:
-            map_id: Concept map ID
-            user_id: User ID (for ownership verification)
-            db: Database session
-            
-        Returns:
-            Full concept map data or None if not found
-        """
-        try:
-            # Query concept map with ownership check
-            concept_map = db.query(ConceptMap)\
-                .filter(ConceptMap.id == map_id)\
-                .filter(ConceptMap.user_id == user_id)\
-                .first()
-            
-            if not concept_map:
-                logger.warning(f" Concept map {map_id} not found or access denied for user {user_id}")
-                return None
-            
-            # Query nodes
-            nodes = db.query(ConceptMapNode)\
-                .filter(ConceptMapNode.map_id == map_id)\
-                .all()
-            
-            # Format nodes
-            formatted_nodes = []
-            for node in nodes:
-                formatted_nodes.append({
-                    "id": node.node_id,
-                    "label": node.label,
-                    "definition": node.definition,
-                    "source_type": node.source_type,
-                    "sources": decode_sources(node.sources_json),
-                })
+        """The whole map (nodes, edges, sources, project), or None when it isn't the user's."""
+        row = (
+            db.query(ConceptMap, Project.name)
+            .outerjoin(Project, Project.id == ConceptMap.project_id)
+            .filter(ConceptMap.id == map_id, ConceptMap.user_id == user_id)
+            .first()
+        )
+        if row is None:
+            logger.warning("Concept map %s not found for user %s", map_id, user_id)
+            return None
+        concept_map, project_name = row
 
-            # Parse edges from stored JSON (if available)
-            edges = []
-            if hasattr(concept_map, 'edges_json') and concept_map.edges_json:
-                try:
-                    edges = ast.literal_eval(concept_map.edges_json)
-                except (ValueError, SyntaxError):
-                    logger.warning("Concept map %s has unreadable edges", map_id)
-                    edges = []
-            
-            # Format response
-            result = {
-                "id": concept_map.id,
-                "topic": concept_map.topic,
-                "nodes": formatted_nodes,
-                "edges": edges,
-                "metadata": {
-                    "node_count": concept_map.node_count,
-                    "edge_count": concept_map.edge_count,
-                    "confidence": concept_map.confidence_score
-                },
-                "sources": {
-                    "documents": concept_map.source_document_count,
-                    "web": concept_map.source_web_count
-                },
-                "created_at": concept_map.created_at.isoformat()
+        nodes = db.query(ConceptMapNode).filter(ConceptMapNode.map_id == map_id).all()
+        formatted_nodes = [
+            {
+                "id": node.node_id,
+                "label": node.label,
+                "definition": node.definition,
+                "source_type": node.source_type,
+                "sources": decode_sources(node.sources_json),
             }
-            
-            logger.info(f" Retrieved concept map {map_id}")
-            return result
-            
-        except Exception as e:
-            logger.error(f" Failed to get concept map: {e}")
-            raise
+            for node in nodes
+        ]
+
+        edges = []
+        if concept_map.edges_json:
+            try:
+                edges = ast.literal_eval(concept_map.edges_json)
+            except (ValueError, SyntaxError):
+                logger.warning("Concept map %s has unreadable edges", map_id)
+
+        return {
+            "id": concept_map.id,
+            "topic": concept_map.topic,
+            "nodes": formatted_nodes,
+            "edges": edges,
+            "metadata": {
+                "node_count": concept_map.node_count,
+                "edge_count": concept_map.edge_count,
+                "confidence": concept_map.confidence_score
+            },
+            "sources": {
+                "documents": concept_map.source_document_count,
+                "web": concept_map.source_web_count
+            },
+            "created_at": concept_map.created_at.isoformat(),
+            "project_id": concept_map.project_id,
+            "project_name": project_name,
+        }
     
     
     def delete_concept_map(

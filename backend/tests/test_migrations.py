@@ -19,12 +19,19 @@ from app.db import models  # noqa: F401  (registers every table on Base.metadata
 from app.db.base import Base
 from app.db.migrations import SchemaNotAtHead, alembic_config, assert_schema_at_head, head_revision
 from app.db.session import engine
+from tests.conftest import redis_server
 
 
 @pytest.fixture
 def at_head_afterwards() -> Iterator[None]:
     yield
     command.upgrade(alembic_config(), "head")
+    # The downgrade dropped every table, so every id sequence starts again at 1, while the suite's
+    # one shared fake Redis still holds semantic_cache:{user_id} entries of the users before it. A
+    # later test's new user could get an old id and replay that user's cached answer (Day 20: a chat
+    # turn in test_round_trips skipped retrieval). The same rule as production (G9): when user ids
+    # restart, flush the caches.
+    redis_server.db.flushall()
 
 
 def test_there_is_exactly_one_head() -> None:

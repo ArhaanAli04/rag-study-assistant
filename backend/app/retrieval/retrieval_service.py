@@ -258,8 +258,8 @@ class RetrievalService:
         (free-tier quota, counted per text) only to discard them.
 
         ``scope`` (required, Day 18) says which of the user's documents may be searched: all of them
-        (eval, concept maps until Day 20), the unassigned ones (a chat outside any project) or one
-        project's. Required on purpose: a forgotten scope would silently widen a project chat.
+        (eval, a concept map in no project), the unassigned ones (a chat outside any project) or one
+        project's (a project chat, map or quiz, Day 20). Required on purpose: a forgotten scope would silently widen a project chat.
         """
 
         # 1. L1 exact-match cache

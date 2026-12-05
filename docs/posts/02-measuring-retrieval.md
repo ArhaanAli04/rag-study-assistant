@@ -30,6 +30,52 @@ touching retrieval, I built a harness to measure it — here are the baseline nu
 - [ ] Chart: confidence score vs. hit rate
 - [ ] Screenshot: eval CLI summary output
 
+## Draft — post text (final, scheduled for 2026-12-08)
+
+Images, in this order: `post02-before-after.png`, `post02-code-card.png`,
+`post02-retrieval-to-answers.png` (rendered from `docs/posts/templates/`, PNGs in `docs/posts/assets/`).
+
+Owner's final text, saved verbatim on 2026-12-05 (only the paste's soft line wraps were rejoined):
+
+```text
+My RAG app's #1 search result for "who made the first mechanical calculator" was a blank slide.
+
+Not a wrong page. A completely empty one.
+
+Post 1 was about the security holes in my vibe-coded RAG project. This one is about a question I had never asked: when the app answers, did it actually find the right page?
+
+So before changing anything, I built a test set: 61 questions about my own course files, each labelled with the page that answers it. Then two numbers:
+🎯 Hit@5: is the right page in the top 5 results?
+🥇 MRR: how high up is it? (1 = first place, 0.5 = second…)
+
+First run: Hit@5 0.78, MRR 0.34. The right pages were being found, then pushed to the bottom.
+
+The cause was one sign. The vector index returns a distance, where lower means closer. My code treated it as a score, where higher means better. So the best match went last, and the blank slide, the farthest thing possible, came first.
+
+One line fixed it: Hit@5 0.78 → 0.91, MRR 0.34 → 0.80.
+
+My tests had passed the whole time. Tests check that code runs. Only a labelled metric checks that the results are any good.
+
+Then the second question: does better retrieval mean better answers? I built an LLM judge that checks every claim in an answer against the pages the model was shown. Before trusting it, I graded the grader against my own labels. Every mistake it made went the same way: it was too kind. After tightening it, it matched my labels on all 20.
+
+The result:
+✅ right page reached the model: 98% of claims backed by the pages
+❌ right page missing: 76% (only 5 cases, so read it as a direction)
+
+If you're building RAG, start here:
+1️⃣  Write 50 questions about your own documents
+2️⃣  Label the page that answers each one
+3️⃣  Measure Hit@5 and MRR before you touch a prompt
+
+If the right chunk never reaches the prompt, no prompt change can fix the answer.
+
+Do you measure retrieval separately from answers in your RAG app? Curious what metric you watch.
+
+Post 2 of rebuilding this app properly, in public.
+
+#RAG #AIEngineering #LLM #Evaluation #Python
+```
+
 ## Material log
 <!-- /run-day appends one entry per day below, newest last. -->
 

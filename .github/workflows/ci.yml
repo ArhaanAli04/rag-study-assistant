@@ -2,6 +2,12 @@
 # the backend tests, the frontend tests + production build, and both Docker image builds.
 # The job names below are the required status checks in branch protection — renaming a job
 # means updating the protection rules on both branches, or every PR blocks forever.
+#
+# Runner image pinned to ubuntu-24.04 (Day 21), not ubuntu-latest: these checks gate every merge and,
+# since Day 21, every Render deploy ("After CI Checks Pass"), so they change only when we change them.
+# Bump it deliberately, in its own PR: the apt packages below (tesseract, poppler, postgresql-client)
+# come from the image's release. Action majors are the Node 24 ones (checkout v5, setup-python v6,
+# setup-node v5).
 name: CI
 
 on:
@@ -23,7 +29,7 @@ concurrency:
 jobs:
   backend:
     name: backend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     # The same Postgres as docker compose and production (pg17 + pgvector 0.8.2, as on Supabase):
     # Day 13 proved the Alembic baseline here, and since Day 14 the whole pytest suite runs on it.
@@ -44,9 +50,9 @@ jobs:
           --health-timeout 3s
           --health-retries 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           # Matches the Docker image and Render; the host venv is 3.12.
           python-version: "3.11"
@@ -118,15 +124,15 @@ jobs:
 
   frontend:
     name: frontend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           # Must match Vercel's Node.js Version setting (24.x) and frontend/Dockerfile.
           node-version: "24"
@@ -143,10 +149,10 @@ jobs:
 
   docker:
     name: docker
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: docker/setup-buildx-action@v3
 

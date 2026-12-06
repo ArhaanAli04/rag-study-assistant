@@ -31,7 +31,7 @@ permissions:
 jobs:
   ping:
     name: ping
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Install the PostgreSQL client

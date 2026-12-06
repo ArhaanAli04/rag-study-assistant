@@ -313,6 +313,14 @@ Rules for the whole runbook:
 
 Step 1 adds "Auto-Deploy: After CI Checks Pass" and confirms the rest.
 
+**Confirmed by the owner in step 1 (2026-12-06):**
+- Auto-Deploy = After CI Checks Pass, Branch = `master`;
+- Region = Singapore (Southeast Asia), Instance Type = Free;
+- Health Check Path = `/health`;
+- Docker Command empty (the image `CMD` runs), Pre-Deploy Command empty;
+- Render PR Previews = **Off** (kept off: Vercel previews use staging instead).
+- Production's Key Value is `rag-study-redis`, Singapore, Valkey 8. Staging can use its *internal* URL because both are in Singapore.
+
 ### Step 0: Render free-plan usage (go / no-go for staging)
 1. Render Dashboard → your workspace → **Billing**. The page may be titled "Usage" or "Monthly included usage".
 2. Paste back three lines, numbers only:
@@ -321,6 +329,21 @@ Step 1 adds "Auto-Deploy: After CI Checks Pass" and confirms the rest.
    - `Outbound bandwidth: <used> / <included>`.
 3. **Go** if `<used> × (31 / day of month) + 100` < 600 hours.
 4. **No-go:** stop after step 1. Staging waits, and the rest of the day still counts.
+
+**Result (owner, 2026-12-06):**
+
+| Meter | Value |
+|---|---|
+| Free Instance Hours (meter) | **0 / 750** |
+| Itemised usage | **126.67 h** for `rag-study-assistant-api` **and** 126.67 h for the Key Value. That is every hour since Dec 1, 00:00 |
+| Build pipeline minutes | 2 / 500 |
+| Outbound bandwidth | 0 MB / 5 GB |
+| Services | 2 / 25 |
+
+**Decision: GO (owner), with a check.**
+- Re-read the Free Instance Hours meter around **Dec 10** and again mid-month.
+- If it is **above ~300 h by Dec 15**, suspend staging.
+- See Risks, "Hours: the two readings disagree".
 
 ### Step 1: production deploys only after CI (by hand)
 1. Dashboard → `rag-study-assistant-api` → **Settings** → "Build & Deploy" → **Auto-Deploy** → choose **After CI Checks Pass** → Save.
@@ -473,6 +496,20 @@ Paste back:
 - **`.env.production` still names the production API.** Vercel's Preview env var must override it, which step 8 checks. If a build ever lacks the env var, the preview silently calls production. Day 22 could make the preview build fail without it.
 - **Dropped:** staging Langfuse project (N2; Langfuse arrives Day 23 and adds a staging project then). GitHub environments → Day 22 (no secret needs one today).
 - **Answered (approval):** production service `rag-study-assistant-api`, Vercel scope `arhaanali04s-projects`.
+
+**Found in checkpoint 4:**
+- **Hours: the two readings disagree (step 0, 2026-12-06).** The Free Instance Hours meter says **0 h**. The itemised list says **126.67 h** for the API, exactly every hour since Dec 1.
+  - Neither reading is obviously right:
+    - 0 h is implausible: production served the v0.4.0 release and its checks on Dec 5.
+    - 126.67 h equals the Key Value's figure, and a Key Value never sleeps. So the itemised figure may count the time a service has *existed*, not the time it *ran*. Or production really was awake the whole time; no pinger of ours hits Render, but an outside one might.
+  - **If the itemised figure is real running time,** production alone uses about 744 h a month: 126.67 h in 5.28 days ≈ 24 h/day. That is 6 h under the 750-hour pool. Then *any* staging hours push the workspace over 750 near the end of the month, and Render suspends **all** free services, production included, until Jan 1.
+  - **The Dec 15 rule doesn't undo that.** Suspending staging on Dec 15 stops new staging hours, but the hours staging used from Dec 6 to 15 are already counted.
+  - The owner's rule stands: GO, re-read around Dec 10 and mid-month, suspend staging if above ~300 h by Dec 15.
+  - **Added safeguards:**
+    - **Dec 8–10 reading:** if the meter has caught up and grows ~24 h/day (production always awake), suspend staging at once, not on Dec 15.
+    - **Staging's own itemised hours:** if they also grow every hour while nobody uses staging, the itemised list counts existence, not running time, and the meter is the number to trust.
+    - **Suspend, don't delete.** Staging service → Settings → Suspend stops its hours. Resuming is one click, and its env vars are kept.
+- Production settings confirmed (step 1): see "Production settings (recorded, not synced)".
 
 **Found in checkpoints 2–3:**
 - **CORS pattern residual.** Anyone can create a Vercel project, and the address `<project-name>.vercel.app` is first-come. A project someone names `rag-study-assistant-x-arhaanali04s-projects` would match the staging pattern.

@@ -388,6 +388,16 @@ Notes on the table:
 
 **Redis rule (O1):** on this Key Value, only `FLUSHDB` on DB **2** or **3** is ever allowed, never `FLUSHALL`. `FLUSHALL` wipes production's DB 0, and with it every production user's semantic cache.
 
+**Result (owner, 2026-12-06):**
+- PR #32 merged into `develop` (merge commit `aa70f13`).
+- The Blueprint plan listed exactly one resource: "Create web service rag-study-assistant-api-staging". Nothing touched production.
+- All 9 `sync: false` values were filled in:
+  - `DATABASE_URL` from `.env`'s `RAG_STAGING_DATABASE_URL`;
+  - staging's own Gemini project key;
+  - `rag-study-redis`'s internal URL with `/2` and `/3`;
+  - the four S3 values; `BASE_URL`.
+- Hostname: **`rag-study-assistant-api-staging.onrender.com`**, as expected, so `BASE_URL` needed no change.
+
 ### Step 3: staging's first deploy
 1. Staging service → **Events**: paste the top event lines (title, short commit, time).
 2. Staging service → **Logs**: paste only the lines that contain `alembic`, `Uvicorn running` or `Application startup complete`. Expected:
@@ -396,6 +406,30 @@ Notes on the table:
    - then uvicorn up.
 3. I then run `Invoke-RestMethod https://<staging host>/health` from here, against a public endpoint with no credentials.
 4. **If the logs show** `ValidationError` (a missing or misspelled variable), `DB index is out of range` (Key Value refuses DB 2 / 3, so Decision 3 falls back to 3B), or `current_schema` (wrong role or schema): paste that one line only, and we stop there.
+
+**Result (2026-12-06):**
+- The first deploy succeeded (owner: logs show `Application startup complete`).
+- Alembic lines (owner): `Context impl PostgresqlImpl.` and `Will assume transactional DDL.`, with **no** `Running upgrade` line, so `rag_staging` was already at head.
+- Events (owner): **"Deploy live for aa70f13: Merge pull request #32 …"**, Dec 6, 2026, 12:41 PM.
+- CI on `develop` for `aa70f13` (`gh run list`): push run, success, 06:57:46 → 07:00:22 UTC (12:27 → 12:30 IST).
+  - The deploy went live after CI finished, but this deploy came from creating the Blueprint, not from a merge, so it doesn't prove gating.
+  - Steps 6 and 7 test that.
+- Checked from here (public endpoints, no credentials):
+
+| Request | Result |
+|---|---|
+| `GET` staging `/health` | `200 {"status":"ok"}` |
+| Preflight to staging from the `develop` preview alias | `200`, `access-control-allow-origin` = that alias (the pattern and `ALLOWED_ORIGINS` work) |
+| Preflight to staging from `https://evil.vercel.app` | `400` (refused) |
+| Preflight to **production** from the `develop` preview alias | `400` (refused: production has no pattern, O2) |
+| Preflight to production from `https://rag-study-assistant-chi.vercel.app` | `200` (unchanged) |
+
+Startup alone confirms most of the configuration:
+- Settings validated, including the anchored `ALLOWED_ORIGIN_REGEX` and the Google placeholders.
+- `assert_expected_schema` accepted `rag_staging`.
+- The schema is at head.
+
+Redis DB 2 / 3 is confirmed only by the first chat (step 5): the app opens its Redis connections lazily.
 
 ### Step 4: Vercel
 1. Project **rag-study-assistant** → **Settings** → **Git**: Production Branch = `master`. Paste the line.
@@ -408,6 +442,14 @@ Notes on the table:
 4. Paste: `Preview: rag-study-assistant-git-develop-arhaanali04s-projects.vercel.app → Ready`.
 5. Deployment Protection stays on (previews need your Vercel login). That's fine for a solo repo.
 
+**Result (owner, 2026-12-06):**
+- Production Branch = `master` (domain `rag-study-assistant-chi.vercel.app`).
+- **`REACT_APP_API_URL` already existed** in Vercel, set to the production URL for *all* environments. So until today every PR preview built against production, which confirms the "Why it matters" scenario. The owner:
+  - edited it to **Production + Development** only (production URL);
+  - added `REACT_APP_API_URL` = `https://rag-study-assistant-api-staging.onrender.com` for **Preview** only (all branches, plain config value). Vercel's note that `REACT_APP_*` values are public is fine for a URL.
+- The `develop` preview was redeployed: **Ready**.
+- Left as is: the Development value points at production. It only affects `vercel dev` / `vercel env pull`, which this repo doesn't use (no Vercel CLI in `package.json`; local `npm start` reads `frontend/.env`'s own `REACT_APP_API_URL`).
+
 ### Step 5: preview → staging, end to end
 On `https://rag-study-assistant-git-develop-arhaanali04s-projects.vercel.app`, with DevTools → Network open:
 1. Register a throwaway account (email/password) and log in. Google sign-in is expected to fail at Google (placeholder client, O4); don't use it.
@@ -419,6 +461,17 @@ Paste back:
 - the request URL host of `/me` and `/chat/stream` from the Network tab. It must be the staging host, never `rag-study-assistant-api.onrender.com`;
 - any line from the Console containing `CORS`, or "no CORS errors";
 - from staging **Logs**: the `CACHE HIT` line of step 4 (it proves the semantic cache works on DB 3).
+
+**Result (owner, 2026-12-06, on the `develop` preview):**
+- Every API request (`/me`, `/chat/stream`) went to **`rag-study-assistant-api-staging.onrender.com`**. None went to production.
+- The upload indexed. The project chat cited **only** the uploaded file, with no web sources (`WEB_SEARCH_ENABLED=false`).
+- Console: **no CORS errors from the API.** The only CORS lines are `manifest.json` being redirected to `vercel.com/sso-api`: Vercel's preview protection intercepts the manifest request, which the browser sends without credentials.
+  - Harmless.
+  - The possible one-attribute fix is `crossorigin="use-credentials"` on the manifest `<link>` in `frontend/public/index.html`. Not today.
+- Staging log for the second chat: `CACHE HIT: user_id=2 query='What happens in the light reactions?.', score=1.000, mode=quick`.
+  - The semantic cache read and wrote Redis **DB 3**, so `SELECT 3` works on `rag-study-redis` (Valkey 8), and Decision 3A stands.
+  - This staging user is id 2 in `rag_staging`. Production certainly has a user 2 too; the DB index is what kept the two `semantic_cache:2` keys apart.
+- Isolation check with `redis-cli`: not run (optional).
 
 **Isolation check (optional, if production's Key Value allows external connections):**
 1. Key Value → **Info** → External URL. If Access Control allows your IP:
@@ -434,6 +487,11 @@ Paste back:
 3. If external access is off, skip this: the `CACHE HIT` log line already shows DB 3 works, and the DB index is what isolates.
 
 ### Step 6: "a red CI run never deploys"
+0. *Order changed on 2026-12-06:* the results of steps 2–5 were written on `develop`, uncommitted. So first:
+   - `git switch -c feature/day21-cd-closeout` (it keeps them);
+   - `/ship commit` them there.
+
+   The red check then starts from a clean tree, and the scratch commit can't pick up anything else.
 1. You run, from the repo root (a scratch branch; nothing reaches `develop`):
    ```powershell
    git fetch origin
@@ -461,16 +519,25 @@ Paste back:
    - then:
    ```powershell
    gh pr close <N> --delete-branch
-   git switch develop
-   git pull
+   git switch feature/day21-cd-closeout
    git branch -D cd-red-check
    ```
    (`-D` because the scratch branch is unmerged by design. It exists only on your machine after the remote branch is deleted.)
 6. Paste: staging Branch = `develop`.
 
+**Result (owner, 2026-12-06): passed.**
+- Red commit **`a6b7ee2`** on `cd-red-check`, draft PR **#34**.
+- `backend` = **fail**. Checked from here: `ruff` → `backend/app/cd_red_check.py:1:8: F401 'os' imported but unused`, the planted error and nothing else. `frontend` and `docker` passed, as did GitGuardian and Vercel.
+- **Staging Events: no event for `a6b7ee2`.** The newest event stayed "Deploy live for aa70f13" at 1:24 PM. Switching the branch redeployed `develop`'s green commit, exactly as item 2 expected.
+- Cleanup:
+  - staging's Branch was set back to `develop`;
+  - PR #34 was closed with `--delete-branch`, which removed the remote branch and also the local one, so `git branch -D` wasn't needed;
+  - checked from here: no `cd-red-check` locally or on `origin`, and PR #34 `CLOSED`.
+- So a commit whose required check failed produced no deploy event at all. Render's `checksPass` held it back, and one failing check out of six was enough.
+
 ### Step 7: "merging into develop updates staging"
-1. You create the close-out branch: `git switch -c feature/day21-cd-closeout origin/develop`.
-2. I write checkpoint 5 there, recording steps 0–6.
+1. The close-out branch already exists (step 6, item 0).
+2. I write checkpoint 5 there, recording step 6.
 3. You `/ship commit`, then `/ship merge` it. **That merge is the test.**
 4. Then paste:
    - staging **Events**: the deploy line for the new merge commit (short SHA) and its start time;
@@ -521,3 +588,110 @@ Paste back:
 - **Vercel's commit status.** Every commit also gets a `Vercel` status (and GitGuardian's). If Render's "After CI Checks Pass" counts them, a failed Vercel preview build blocks a staging deploy even with green CI. Watch for this in step 7: a staging deploy that waits on Vercel.
 - **Docker actions bumped** in checkpoint 3 (`setup-buildx-action` v3 → v4, `build-push-action` v6 → v7), because checkpoint 2's CI run warned. v7 drops two deprecated env vars and v4 drops the `install` input; this workflow uses none of them. The `cache-from` / `cache-to: type=gha` inputs are unchanged.
 - **Two PRs for one day** (sequencing note in checkpoint 4): the merge test needs the Blueprint to exist first.
+
+## Outcome
+
+Done 2026-12-05 / 2026-12-06. The code landed in PR #32 (`feature/day21-cd`, 4 commits, merged into `develop` as
+`aa70f13`, CI green on every commit). The runbook results and this close-out are in PR #33
+(`feature/day21-cd-closeout`). PR #33's merge is runbook step 7, so its result is recorded at the start of Day 22.
+
+Decisions as approved: 1A, 2A, 3A, 4A, 5A, plus the owner's O1–O5. Two of the owner's changes before the
+checkpoint 3 commit: the Google values are placeholders, and staging runs with web search off.
+
+### Timeline Verify, as measured
+| Bullet | Result |
+|---|---|
+| "A red CI run never deploys" | **Passed** (step 6): red commit `a6b7ee2`, `backend` failed on the planted F401, and staging recorded **no** event for it |
+| "Merging into develop updates staging" | **Pending: step 7**, the merge of PR #33. It can't be recorded inside the commit it tests. Day 22 starts by recording it |
+| Production deploys only after CI | **Configured and confirmed** (step 1: Auto-Deploy = After CI Checks Pass). Not yet observed on a `master` push: no release today. The next release (Day 22) is the first one through the gate |
+| Staging on its own data | `rag_staging` (alembic: no upgrade needed), bucket `rag-staging`, Redis DB 2/3 (cache hit on DB 3), its own Gemini project, its own generated JWT secret |
+| Previews call staging | `/me` and `/chat/stream` went to `rag-study-assistant-api-staging.onrender.com` only, with no API CORS errors (step 5) |
+
+### Changes from the plan
+- **Production is out of `render.yaml` (O3).** Render's spec says it "attempts to apply the Blueprint's configuration to that existing service" for any name the file lists, so the guarantee the owner asked for couldn't hold otherwise. Production stays dashboard-managed, and its settings are recorded in this brief.
+- **Two PRs for the day.** The Blueprint reads `render.yaml` from `develop`, so PR #32 had to merge before staging existed. The merge test therefore moved to PR #33, and the red-CI check ran before it.
+- **The Docker actions were bumped too** (checkpoint 3), because checkpoint 2's CI run warned about them. The final run has no annotations.
+- **Staging: Google placeholders and web search off** (owner, before the checkpoint 3 commit). Settings validation and the OAuth registration accept the placeholders (checked offline).
+- **Step order on 2026-12-06:** the close-out branch was created before the red check, so the scratch commit started from a clean tree.
+- **Found in Vercel (step 4):** `REACT_APP_API_URL` already existed, set to production for every environment. Until today every PR preview called the **production** API, which is the brief's "Why it matters" scenario, confirmed. It is now Preview → staging, Production + Development → production.
+
+### Files changed
+**PR #32** (`188e125`, `320e4e8`, `52d005f`, `1f544ce`; merge `aa70f13`)
+- `docs/briefs/day21.md` (new): brief, approval, setup runbook, steps 0–1.
+- `docs/briefs/day20.md`: release v0.4.0 recorded (owner's N1).
+- `CLAUDE.md`:
+  - Current Status at the start;
+  - the stale Projects / Supabase lines;
+  - the Deploy and CI rows, the `ALLOWED_ORIGIN_REGEX` row and the staging Redis note;
+  - the "Not present" line.
+- `.github/workflows/ci.yml`:
+  - checkout v5, setup-python v6, setup-node v5, setup-buildx v4, build-push v7;
+  - `ubuntu-24.04` on all three jobs, with a header comment on why.
+- `.github/workflows/supabase-keepalive.yml`: `ubuntu-24.04`.
+- `backend/app/core/config.py`: `ALLOWED_ORIGIN_REGEX`, a validator (anchors, compiles, not matching `https://example.com`) and `allowed_origin_regex`.
+- `backend/app/main.py`: `allow_origin_regex=`.
+- `backend/tests/test_config.py` (+9) and `backend/tests/test_cors.py` (new, 10): real preflights through `create_app()`.
+- `.env.example`: the new variable, commented out.
+- `Dockerfile`: a comment on the `CMD` (Decision 1A and when to switch).
+- `render.yaml` (new): staging only.
+
+**PR #33** (`b20830a` + this close-out)
+- `docs/briefs/day21.md`: steps 2–6 results and this Outcome.
+- `docs/posts/09-launch-recap.md`: the Day 21 line.
+- Not in git: `docs/learning/ai-concepts.md`, the §14 Day 21 update.
+
+**Outside the repo (owner, dashboards):**
+- Render: production Auto-Deploy → After CI Checks Pass; Blueprint `rag-study-assistant-staging` → service `rag-study-assistant-api-staging`.
+- Vercel: `REACT_APP_API_URL` split by environment.
+- A new Google AI Studio project for staging's key.
+
+### Checks
+| Check | Result |
+|---|---|
+| Backend suite (`rag_test`) | **456 → 475 passed** (+9 config, +10 CORS) |
+| ruff 0.15.18 | clean |
+| Workflow + `render.yaml` YAML | parse; `render.yaml`: 1 service, 9 `sync: false`, 9 inline, 1 generated, no Tavily key |
+| `docker build` (Dockerfile comment) | ok; image `CMD` unchanged |
+| CI on PR #32 | green on all 4 commits. Node 20 annotations: 1 after checkpoint 2 (Docker actions), **0** after checkpoint 3 |
+| CI on PR #33 | green (`b20830a`) |
+| Staging, live (from here) | `/health` 200; preflight from the `develop` preview 200 (origin echoed); from `evil.vercel.app` 400 |
+| Production, live (from here) | preflight from the `develop` preview **400** (O2); from the main site 200 |
+| Runbook steps 0–6 (owner) | all done; step 7 pending (PR #33's merge) |
+
+### UI integration
+| Backend change | Frontend file | What the user sees |
+|---|---|---|
+| `ALLOWED_ORIGIN_REGEX` (staging only) | none; `frontend/src/config/api.js` reads `REACT_APP_API_URL`, now set per Vercel environment | Backend-only config. A preview of any branch or PR now works against staging; production users see no change |
+| `render.yaml`, CI, Render / Vercel settings | none | Backend-only: deployment infrastructure, no user-visible change |
+
+No new endpoints, response fields, statuses or flags.
+
+### Deferred, dropped, open
+- **Dropped:**
+  - staging Langfuse project (owner's N2; Langfuse arrives on Day 23);
+  - Render pre-deploy command (paid-only, Decision 1A);
+  - Google login on staging (O4).
+- **Deferred to Day 22:**
+  - GitHub environments (the first deploy-time secret is Day 22's smoke);
+  - recording step 7.
+- **Open:**
+  - **The Render hours check**, owner's rule plus the added safeguards in Risks: re-read the meter on Dec 8–10 and mid-month, and suspend staging if it's above ~300 h by Dec 15, or at once if production turns out to run 24 h/day.
+  - The two hour readings (meter 0 h vs itemised 126.67 h) are unexplained.
+  - Whether Render's `checksPass` waits on the Vercel and GitGuardian statuses (no case so far: they passed everywhere).
+  - The CORS-pattern residual (Risks; revisit if auth moves to cookies, Day 38).
+  - `manifest.json` on previews (`crossorigin="use-credentials"`, `frontend/public/index.html`).
+  - Staging's S3 key reaches `rag-prod` too (the bucket setting confines it, not the key).
+  - The Development env var in Vercel points at production (unused).
+
+### Numbers for the tracker
+No tracker ID today, so there are no rows to change.
+- Tests: backend 456 → 475; frontend unchanged at 154.
+- Render usage on 2026-12-06 (step 0): meter 0 / 750 h, itemised 126.67 h (API) and 126.67 h (Key Value), build minutes 2 / 500, bandwidth 0 MB / 5 GB, services 2 / 25.
+- Staging's first deploy: CI for `aa70f13` finished 07:00:22 UTC; live at 12:41 PM IST (07:11 UTC).
+- Red check: 1 failing required check out of 3 (6 statuses in all) → 0 deploys.
+
+### Lessons
+- **Infrastructure-as-code can reach further than the file looks.** A Blueprint that merely *names* an existing service takes it over. The safe file was the one that left production out. That costs having production's settings only in a dashboard, so they are written down here instead.
+- **The bug the day was meant to prevent was already live.** Vercel had `REACT_APP_API_URL` = production for every environment, so every PR preview, including today's own, called the production API. Nobody saw it, because a preview looks exactly like production.
+- **Two numbers for one quantity.** Render's hour meter said 0 and its itemised list said 126.67. A free-tier limit that can suspend production needs the conservative reading, and a check with a date on it, not the reassuring one.
+- **A test of "merging deploys" can't record its own result.** The commit that is merged is the experiment, so its evidence lands in the next day's record.

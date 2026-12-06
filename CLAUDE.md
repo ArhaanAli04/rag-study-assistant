@@ -31,13 +31,21 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  8cab7ef (merge of PR #30, Day 20) on develop; feature/day21-cd branched from it, nothing
-              committed yet
+Last commit:  b20830a (Day 21 runbook steps 2-5) on feature/day21-cd-closeout, draft PR #33 into develop, CI
+              green; Day 21's code is PR #32, merged into develop as aa70f13
 Pushed:       master = v0.4.0 (annotated tag v0.4.0 on b3fe40e, release PR #31, 2026-12-05; v0.3.1 = tag on
-              24e4e4a). develop = 8cab7ef (Day 20, PR #30). Production = v0.4.0: projects, project-scoped
+              24e4e4a). develop = aa70f13 (Day 21, PR #32). Production = v0.4.0: projects, project-scoped
               chat / maps / quizzes; Supabase rag and rag_staging both at c9988b86e73e
-Uncommitted:  Day 21 checkpoint 1: docs/briefs/day21.md (brief, approved 1A–5A + owner's O1–O5), day20.md
-              Outcome (release v0.4.0 recorded), this block
+Deploys:      Production rag-study-assistant-api (Render free, Singapore, master, dashboard-managed): Auto-Deploy
+              = After CI Checks Pass since 2026-12-06 (set, not yet exercised: the next release is the first
+              through the gate). Staging rag-study-assistant-api-staging LIVE since 2026-12-06 (render.yaml,
+              develop, After CI Checks Pass): https://rag-study-assistant-api-staging.onrender.com, rag_staging +
+              bucket rag-staging + rag-study-redis DB 2/3 (FLUSHDB 2/3 only, never FLUSHALL), own Gemini project,
+              web search off, email login only (Google values are placeholders). Vercel: Preview →
+              REACT_APP_API_URL = staging; Production + Development → production (until Day 21 every preview
+              called production). Render PR Previews off
+Uncommitted:  Day 21 close-out on feature/day21-cd-closeout: brief step 6 + Outcome, post 9 line, this block.
+              docs/learning/ §14 updated (gitignored)
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
               Settings since Day 15), the v0.2.2 and v0.3.1 production dumps in backend/data/backups/, the Day 19 demo
               PDFs + generator in backend/data/demo/day19-live-check/;
@@ -87,13 +95,23 @@ Release:      v0.4.0 done 2026-12-05 (owner-run, docs/briefs/day20.md "Release v
               ran on Render, production check 6/6 (projects page, upload to rag-prod, project chat cites only
               its file, old chat works, delete with files, object gone from the bucket), tag on b3fe40e. CO6
               latency re-measure skipped (Day 17's v0.3.0 numbers are still the latest)
-Day 21:       In progress — CI-gated deploys + staging (docs/briefs/day21.md). Approved: CMD migrations stay
-              (pre-deploy is paid-only), ubuntu-24.04 pinned, staging Redis = production's Key Value DB 2/3
-              (FLUSHDB 2/3 only, never FLUSHALL), own Gemini project for staging, ALLOWED_ORIGIN_REGEX for
-              previews on staging only; render.yaml holds staging only (production stays dashboard-managed);
-              staging = email login only; no staging Langfuse; GitHub environments → Day 22
-Next:         Day 21 checkpoint 2 (CI maintenance + CORS pattern). Open: B15 with B11 / B12 on one day;
-              doc_version per user (CO5); the silent scope miss in the semantic-cache log
+Day 21:       CI-gated deploys + staging (no tracker ID) — DONE except runbook step 7. CI: Node 24 action
+              majors (checkout v5, setup-python v6, setup-node v5, setup-buildx v4, build-push v7; 0 annotations),
+              runner pinned ubuntu-24.04. ALLOWED_ORIGIN_REGEX (staging only; anchored, refuses a pattern matching
+              https://example.com) → staging accepts this project's Vercel previews, production still refuses
+              them (live preflight 400). render.yaml = staging only (Render applies a Blueprint to any existing
+              service it names, so production stays out). Migrations stay in the image CMD (pre-deploy is
+              paid-only). Runbook (docs/briefs/day21.md): steps 0–6 done — red commit a6b7ee2 (PR #34, ruff
+              F401) never deployed; preview chat hit staging only, CACHE HIT score 1.000 on Redis DB 3. Suite
+              456 → 475. Dropped: staging Langfuse, Google login on staging. GitHub environments → Day 22
+Next:         /pre-commit + /ship commit this close-out, then /ship merge PR #33 = runbook step 7 ("merging into
+              develop updates staging"): paste staging's Events line for the merge commit (short SHA + time) and
+              confirm production's Events show nothing new; record it at the start of Day 22 (brief + this
+              block). Render hours check DUE Dec 8–10: re-read the Free Instance Hours meter (2026-12-06: meter
+              0 / 750 h vs itemised 126.67 h); if it grows ~24 h/day, suspend staging at once; above ~300 h by
+              Dec 15 → suspend staging (Settings → Suspend, not delete). Then Day 22. Open: B15 with B11 / B12
+              on one day; doc_version per user (CO5); the silent scope miss in the semantic-cache log;
+              manifest.json on previews (crossorigin="use-credentials"); staging's S3 key also reaches rag-prod
 Blockers:     none. Every `docker compose` command needs POSTGRES_PASSWORD and RAG_APP_PASSWORD in .env. Every
               pytest run needs TEST_DATABASE_URL / TEST_DATABASE_SCHEMA (rag_test); evals need EVAL_DATABASE_URL
               (rag_eval) and $env:GEMINI_API_KEY = the eval key. Never print .env values, connection strings

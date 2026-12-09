@@ -6,26 +6,23 @@
 #   (backend/scripts/smoke.py: login, upload a PDF, one streamed chat, clean up); on `failure` / `error`
 #   the job fails at once. Every other deployment_status (Vercel's Preview / Production, in_progress)
 #   skips at the job's `if:`, quietly.
-# - production: the dashboard-managed Render service reports no Deployments, so this follows CI instead:
-#   CI green on a push to master → Render deploys ("After CI Checks Pass") → poll /health until it
-#   reports that commit (RENDER_GIT_COMMIT), for up to 20 minutes. /health only: no test data in prod.
-# - notify: a failed check opens (or comments on) an issue labelled deploy-check for that environment;
-#   a check that actually ran and passed closes it. A skipped check never closes anything.
+# - production: checked automatically by release.yml, which deploys a release and then waits for /health
+#   to report its commit. Here only on demand (workflow_dispatch), for "what is live now?".
+#   Not on workflow_run: a run on master's commit is a check on that commit, and while production used
+#   Render's "After CI Checks Pass" (which waits for *all* checks) a check waiting for the deploy could
+#   never pass. docs/runbooks/deploy.md, "Why production deploys through release.yml".
+# - notify: a failed check opens (or comments on) a `deploy-check` issue for that environment; a check
+#   that actually ran and passed closes it. A skipped check never closes anything.
 #
 # Secrets and URLs live in the GitHub environments api-staging / api-production (not Vercel's
-# "Production": environment names are case-insensitive). Runbook: docs/runbooks/deploy.md.
+# "Production": environment names are case-insensitive).
 #
-# Security: deployment_status can only come from someone with write access (Render, for the owner), and
-# workflow_run is filtered to `push` runs on master, so no pull request's code ever runs here with these
-# secrets. workflow_run fires only for this file on the default branch (master).
+# Security: deployment_status can only come from someone with write access (Render, for the owner), so
+# no pull request's code ever runs here with these secrets.
 name: Post-deploy
 
 on:
   deployment_status:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [master]
   workflow_dispatch:
     inputs:
       target:
@@ -94,18 +91,10 @@ jobs:
 
   production:
     name: production health
-    if: >-
-      (github.event_name == 'workflow_run'
-        && github.event.workflow_run.event == 'push'
-        && github.event.workflow_run.head_branch == 'master'
-        && github.event.workflow_run.conclusion == 'success')
-      || (github.event_name == 'workflow_dispatch' && inputs.target == 'api-production')
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'api-production'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     environment: api-production
-    concurrency:
-      group: post-deploy-api-production
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
         with:
@@ -123,18 +112,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install httpx -c requirements.txt
 
-      # Render starts building only once every check on the commit has passed, then needs a few
-      # minutes (and a cold start on the free plan): 20 minutes before calling it a failed deploy.
-      - name: Wait for the release on /health
+      # Any commit: this answers "is production up, and which commit is it running?". The free instance
+      # may be asleep, so a minute for the cold start.
+      - name: Health
         working-directory: backend
         env:
           API_URL: ${{ vars.API_URL }}
-          EXPECT_COMMIT: ${{ github.event.workflow_run.head_sha }}
         run: |
           if [ -z "$API_URL" ]; then echo "::error::Variable API_URL is not set in environment api-production"; exit 1; fi
-          args=(--base-url "$API_URL" --health-only --wait 1200)
-          if [ -n "$EXPECT_COMMIT" ]; then args+=(--expect-commit "$EXPECT_COMMIT"); fi
-          python -m scripts.smoke "${args[@]}"
+          python -m scripts.smoke --base-url "$API_URL" --health-only --wait 120
 
   notify:
     name: notify
@@ -143,34 +129,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: read
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      STAGING_RESULT: ${{ needs.staging.result }}
-      PRODUCTION_RESULT: ${{ needs.production.result }}
-      COMMIT: ${{ github.event.deployment.sha || github.event.workflow_run.head_sha || github.sha }}
+      COMMIT: ${{ github.event.deployment.sha || github.sha }}
     steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
       - name: Open, update or close the deploy-check issue
         run: |
-          gh label create deploy-check --color B60205 --description "A post-deploy check failed" --force
-          report() {
-            local env="$1" result="$2"
-            local title="Post-deploy check failed: ${env}"
-            local open
-            open=$(gh issue list --label deploy-check --state open --search "\"${title}\" in:title" --json number --jq '.[0].number // empty')
-            case "$result" in
-              failure)
-                local body="The ${env} check failed for commit ${COMMIT:0:7}. Run: ${RUN_URL}. What to do: docs/runbooks/deploy.md."
-                if [ -n "$open" ]; then gh issue comment "$open" --body "Failed again. ${body}"
-                else gh issue create --title "$title" --label deploy-check --body "$body"; fi ;;
-              success)
-                # Only a check that ran and passed gets here; a skipped one is "skipped".
-                if [ -n "$open" ]; then gh issue close "$open" --comment "Passed for commit ${COMMIT:0:7}: ${RUN_URL}"; fi ;;
-              cancelled)
-                echo "::warning::The ${env} check was cancelled (superseded or timed out); the issue is unchanged. ${RUN_URL}" ;;
-            esac
-          }
-          report api-staging "$STAGING_RESULT"
-          report api-production "$PRODUCTION_RESULT"
+          bash .github/scripts/deploy-check-issue.sh "Post-deploy check failed: api-staging" "${{ needs.staging.result }}" "$COMMIT" "$RUN_URL"
+          bash .github/scripts/deploy-check-issue.sh "Post-deploy check failed: api-production" "${{ needs.production.result }}" "$COMMIT" "$RUN_URL"

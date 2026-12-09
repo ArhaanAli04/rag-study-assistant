@@ -398,37 +398,178 @@ Owner: `/pre-commit`, then `/ship commit "day 22 - brief, day 21 step 7 recorded
   hotfix needs a patch entry) and **Key Commands** (`gh run list --workflow post-deploy.yml`, the smoke
   run by hand). Not Current Status.
 
-### Checkpoint 5: owner runbook (written at checkpoint 4, run after PR merge), then close-out
-Every step is one command per line, with the exact lines to paste back:
-1. **Create the smoke account on staging**: register in the `develop` preview's login page, with an email
-   of your choice. Paste back: "registered" (no email).
-2. **Environments and secrets:**
-   - `gh api -X PUT repos/ArhaanAli04/rag-study-assistant/environments/api-staging`
-   - `gh api -X PUT repos/ArhaanAli04/rag-study-assistant/environments/api-production`
-   - `gh secret set SMOKE_EMAIL --env api-staging` (prompts, hidden)
-   - `gh secret set SMOKE_PASSWORD --env api-staging` (prompts, hidden)
-   - `gh variable set API_URL --env api-staging --body https://rag-study-assistant-api-staging.onrender.com`
-   - `gh variable set API_URL --env api-production --body https://rag-study-assistant-api.onrender.com`
-   - Then `gh secret list --env api-staging` and `gh variable list --env api-production`. Paste the names only.
-3. **`/ship merge`** Day 22 → staging deploys → the smoke runs. I read the run from here
-   (`gh run list --workflow post-deploy.yml`). You paste nothing.
-4. **Break staging (Verify):**
-   - Render → staging → Environment → `STORAGE_BUCKET` = `rag-staging-broken` → "Save, rebuild, and
-     deploy" (a public value, no secret retyped).
-   - Expect the smoke to fail at `upload` (503) and an issue "Post-deploy check failed: staging" to open.
-   - Paste: the line from your notification email or GitHub notification ("Run failed: Post-deploy …"),
-     no link.
-5. **Restore:** `STORAGE_BUCKET` = `rag-staging`, then save and deploy → the smoke passes and the issue
-   closes. I check both from here.
-6. **Release v0.4.1** (if Decision 5A), written in full at checkpoint 4:
-   - changelog entry in a short PR on `develop`;
-   - release PR → merge;
-   - CI on `master` → production deploys after checks → `release.yml` tags + Release →
-     `post-deploy` production job sees the new commit.
-   - Paste: production Events' newest line (short SHA + time). I check the tag, the Release and both
-     runs from here.
+### Checkpoint 5: owner runbook (below, "Owner runbook"), then close-out
 
 Close-out: brief Outcome, post 9 line, learning notes. The tracker isn't touched: no tracker ID today.
+
+## Design change at checkpoint 4 (2026-12-10): production deploys through `release.yml`
+
+The owner asked, before `release.yml` was written, which checks Render's "After CI Checks Pass" waits for.
+
+**Render's docs** (render.com/docs/deploys, "Integrating with CI"):
+- "Render waits for a new commit's CI checks to complete before triggering a deploy. If *all* checks pass,
+  Render proceeds with the deploy."
+- It does not deploy if "zero checks are detected" or "at least one CI check fails".
+- Sources: GitHub Actions and checks-API apps. `success`, `neutral` and `skipped` count as passed.
+- **Not documented:** a timeout for a pending check, and whether checks that attach after CI finishes count.
+
+**The problem.** Every Actions run on `master`'s commit (including `workflow_run` runs) is a check on that
+commit:
+- a job that waits for the deploy could deadlock it;
+- a failing tag step would block it.
+
+**Chosen: A** (over B, "keep checksPass, make every post-merge check short and unable to fail", with
+production verified by hand).
+- Production's Auto-Deploy → **Off**.
+- `release.yml` deploys through Render's deploy hook once CI has succeeded on `master`.
+
+**Owner refinements:**
+1. **Deploy the exact commit.** Render documents `ref`: "You can specify a commit SHA to deploy by
+   appending the `ref` query parameter to your deploy hook URL" (render.com/docs/deploy-hooks). **Used:**
+   `?ref=${{ github.event.workflow_run.head_sha }}`, or `&ref=` if the hook URL already has a query.
+2. **Order:**
+   1. version check + tag (a failure stops before deploying);
+   2. deploy hook;
+   3. wait for the `/health` commit;
+   4. GitHub Release (only after the deploy is verified);
+   5. issue open / close.
+3. **The hook URL is never printed:** `curl -fsS`, no `-v`, no echo of the variable. Render: "Your deploy
+   hook URL is a secret!"
+4. **`concurrency: release`**, `cancel-in-progress: false`.
+5. **Runbook order:** the Deploy Hook is confirmed in the dashboard **before** Auto-Deploy → Off. Then the
+   secret is added, then Auto-Deploy → Off.
+   - After a dashboard rollback nothing needs re-enabling, because auto-deploy is already off.
+   - CLAUDE.md's Deploys line is updated.
+   - The staging restore uses a manual "Deploy latest commit": a failed smoke is a failed check on
+     `develop`'s commit, and whether Render then refuses a settings redeploy isn't documented.
+
+**Consequences:**
+- Post-deploy's production job becomes manual-only: it lost its `workflow_run` trigger.
+- Both workflows call `.github/scripts/deploy-check-issue.sh`.
+- Hook answers that matter: `200` → the deploy started (its id is printed); `202` → another deploy is in
+  progress (a warning, then the `/health` wait decides); `404` → unknown commit or a regenerated hook.
+
+## Owner runbook
+
+PowerShell from the repo root, **one command per line**.
+- Never paste a URL, a key, a password or a token back. Paste only what each step names.
+- Steps 1–3 come **before** the merge (step 4): the first staging smoke needs its secrets.
+
+### Step 1: the smoke account on staging
+1. Open the `develop` preview (Vercel → the latest `develop` deployment), click **Register**, choose an
+   email and a strong password just for this.
+2. Log in once to confirm. Keep both values for step 2; they are typed only into hidden prompts.
+
+**Paste back:** `registered` (no email).
+
+### Step 2: GitHub environments, secrets and variables
+```powershell
+gh api -X PUT repos/ArhaanAli04/rag-study-assistant/environments/api-staging --silent
+gh api -X PUT repos/ArhaanAli04/rag-study-assistant/environments/api-production --silent
+gh secret set SMOKE_EMAIL --env api-staging
+gh secret set SMOKE_PASSWORD --env api-staging
+gh variable set API_URL --env api-staging --body https://rag-study-assistant-api-staging.onrender.com
+gh variable set API_URL --env api-production --body https://rag-study-assistant-api.onrender.com
+gh secret list --env api-staging
+gh variable list --env api-staging
+gh variable list --env api-production
+```
+(`gh secret set` asks for the value with a hidden prompt.)
+
+**Paste back:** the three lists' output. The secret list shows names and dates only; the variable lists
+show the two public API URLs.
+
+### Step 3: production's deploy hook (before anything changes in Render)
+1. Render → `rag-study-assistant-api` → **Settings** → **Deploy Hook**. Confirm a hook URL is shown.
+   - If the section is missing on the free plan, **stop here**. Tell me, and nothing else changes:
+     production stays on "After CI Checks Pass", and we rethink.
+2. Copy the hook URL (don't paste it anywhere but the next prompt), then:
+```powershell
+gh secret set RENDER_DEPLOY_HOOK --env api-production
+gh secret list --env api-production
+```
+3. Only now: Render → `rag-study-assistant-api` → **Settings** → **Auto-Deploy** → **Off** → Save.
+
+**Paste back:**
+- `Deploy Hook: present`;
+- the `gh secret list` line for `RENDER_DEPLOY_HOOK` (name and date);
+- `Auto-Deploy: Off`.
+
+### Step 4: merge Day 22 (= the first staging smoke)
+`/pre-commit`, `/ship commit` for the close-out, then `/ship merge`. CI on `develop` → Render deploys
+staging → Render's Deployment `success` → Post-deploy's `staging smoke`. I read the run from here
+(`gh run list --workflow post-deploy.yml --limit 3`).
+
+**Paste back:** staging **Events**' newest line, short SHA and time (e.g.
+`Deploy live for 1a2b3c4: Merge pull request #35 … 4:12 PM`).
+
+### Step 5: break staging (the timeline's Verify)
+1. Render → `rag-study-assistant-api-staging` → **Environment** → `STORAGE_BUCKET` →
+   `rag-staging-broken` → **Save, rebuild, and deploy**. It's a public value; no secret is retyped.
+2. Expect one of two outcomes; either is a pass:
+   - the smoke fails at **`upload`** (HTTP 503, storage refused);
+   - or the deploy itself fails, if the app checks the bucket at startup → "Render reported a failed
+     deploy".
+3. Either way an issue **"Post-deploy check failed: api-staging"** opens, and GitHub emails you about the
+   failed run.
+
+**Paste back:**
+- staging Events' newest line (SHA and time);
+- the subject line of GitHub's email or notification (e.g. `[ArhaanAli04/rag-study-assistant] Run failed:
+  Post-deploy - develop (…)`), no link.
+
+I check the run and the issue from here.
+
+### Step 6: restore staging
+1. **Environment** → `STORAGE_BUCKET` → `rag-staging` → **Save only** (not "Save, rebuild, and deploy").
+2. **Manual Deploy** → **Deploy latest commit**. A manual deploy isn't gated by checks; the failed smoke
+   is a failed check on `develop`'s commit.
+3. Expect the smoke to pass and the issue to close with "Passed for commit …".
+
+**Paste back:** staging Events' newest line. I check the run and that the issue is closed.
+
+### Step 7: release v0.4.1 (Decision 5A)
+No migration since v0.4.0, so no backup and no `rag_staging` step. Production's rollback target is
+v0.4.0 (safe: same schema).
+1. **Changelog** (a short branch from `develop`; I make the edit when you say so):
+```powershell
+git checkout develop
+git pull
+git checkout -b chore/release-v0.4.1
+```
+   - I change `## [Unreleased]` to `## [0.4.1] - <today>` and add an empty `## [Unreleased]` above it.
+   - Then `/ship commit "chore - changelog: release v0.4.1"` and `/ship merge`. That merge deploys
+     staging again and runs one more smoke.
+   - Check what will be tagged: `cd backend; python -m scripts.changelog version ../CHANGELOG.md; cd ..`
+     → `0.4.1`.
+2. **Release PR** (merge commit, never `--delete-branch`):
+```powershell
+gh pr create --base master --head develop --title "release v0.4.1" --body "Release v0.4.1: post-deploy checks, release automation, rollback-safe startup. Notes: CHANGELOG.md."
+gh pr checks <N> --watch
+gh pr merge <N> --merge
+```
+3. **Watch the release** (it starts when CI on `master` finishes, ~3 min):
+```powershell
+gh run list --workflow release.yml --limit 1
+gh run watch <run id>
+```
+   - Expect four green jobs: **version and tag** → **deploy to production** (`Render deploy dep-… started
+     for <sha>`, then `health ok … commit <sha>`) → **GitHub Release** → **notify**.
+   - Vercel deploys the frontend from `master` on its own.
+
+**Paste back:**
+- `gh run watch`'s final line;
+- production **Events**' newest line (short SHA and time; it must be the release merge commit).
+
+I check from here: tag `v0.4.1` on the merge commit, `gh release view v0.4.1`, production `/health`
+`commit`, no open `deploy-check` issue.
+
+**If step 7 fails:**
+- **version and tag** failed: nothing deployed. Fix the changelog heading on `develop`, release again.
+- **deploy to production** failed: production still runs v0.4.0 unless Events shows a new live deploy.
+  If it's live and broken, roll back to v0.4.0 (`docs/runbooks/deploy.md`, Rollback; same schema).
+  Otherwise fix the cause and `gh run rerun <run id> --failed`.
+- **GitHub Release** failed: production is fine. `gh run rerun <run id> --failed`.
 
 ## UI integration
 

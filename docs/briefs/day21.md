@@ -545,6 +545,13 @@ Paste back:
 5. I compare the start time with the completion time of the CI run on that commit (`gh run list --branch develop`). The deploy must start after `backend`, `frontend` and `docker` finished green.
 6. Its result can't be inside the commit it tests, so it is recorded at the start of Day 22: Current Status, plus a line in Day 22's brief.
 
+**Result (2026-12-06, recorded at the start of Day 22, times IST): passed.**
+- PR #33 merged into `develop` at 1:42 PM (08:12:53 UTC) → merge commit `a468697`. The first `gh pr merge` died on a dropped network connection (nothing merged, PR still open); one retry succeeded.
+- CI push run on `develop` for `a468697`: started 08:12:55 UTC, all required checks green at 08:15:15 UTC (1:45:15 PM).
+- Staging Events (owner): "Deploy live for a468697: Merge pull request #33 …" at 1:46 PM, after CI finished, not at merge time.
+- Production Events (owner): newest still "Deploy live for b3fe40e … release v0.4.0", Dec 5, 2:30 PM. Nothing new (`master` unchanged).
+- So a merge into `develop` deploys staging, and only once CI is green.
+
 ## Risks & open questions
 
 - **Hours pool.**
@@ -602,7 +609,7 @@ checkpoint 3 commit: the Google values are placeholders, and staging runs with w
 | Bullet | Result |
 |---|---|
 | "A red CI run never deploys" | **Passed** (step 6): red commit `a6b7ee2`, `backend` failed on the planted F401, and staging recorded **no** event for it |
-| "Merging into develop updates staging" | **Pending: step 7**, the merge of PR #33. It can't be recorded inside the commit it tests. Day 22 starts by recording it |
+| "Merging into develop updates staging" | **Passed** (step 7, recorded Day 22): PR #33's merge `a468697`, CI green 1:45:15 PM, staging "Deploy live for a468697" 1:46 PM; production no new event |
 | Production deploys only after CI | **Configured and confirmed** (step 1: Auto-Deploy = After CI Checks Pass). Not yet observed on a `master` push: no release today. The next release (Day 22) is the first one through the gate |
 | Staging on its own data | `rag_staging` (alembic: no upgrade needed), bucket `rag-staging`, Redis DB 2/3 (cache hit on DB 3), its own Gemini project, its own generated JWT secret |
 | Previews call staging | `/me` and `/chat/stream` went to `rag-study-assistant-api-staging.onrender.com` only, with no API CORS errors (step 5) |
@@ -656,7 +663,7 @@ checkpoint 3 commit: the Google values are placeholders, and staging runs with w
 | CI on PR #33 | green (`b20830a`) |
 | Staging, live (from here) | `/health` 200; preflight from the `develop` preview 200 (origin echoed); from `evil.vercel.app` 400 |
 | Production, live (from here) | preflight from the `develop` preview **400** (O2); from the main site 200 |
-| Runbook steps 0–6 (owner) | all done; step 7 pending (PR #33's merge) |
+| Runbook steps 0–6 (owner) | all done; step 7 passed on PR #33's merge (recorded Day 22, step 7 "Result") |
 
 ### UI integration
 | Backend change | Frontend file | What the user sees |
@@ -673,7 +680,7 @@ No new endpoints, response fields, statuses or flags.
   - Google login on staging (O4).
 - **Deferred to Day 22:**
   - GitHub environments (the first deploy-time secret is Day 22's smoke);
-  - recording step 7.
+  - recording step 7 (done at the start of Day 22: passed).
 - **Open:**
   - **The Render hours check**, owner's rule plus the added safeguards in Risks: re-read the meter on Dec 8–10 and mid-month, and suspend staging if it's above ~300 h by Dec 15, or at once if production turns out to run 24 h/day.
   - The two hour readings (meter 0 h vs itemised 126.67 h) are unexplained.

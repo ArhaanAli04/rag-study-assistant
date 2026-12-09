@@ -1,0 +1,32 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Post 10 chat scope</title>
+<link rel="stylesheet" href="brand.css">
+<style>
+  body { padding: 60px; }
+
+  /* Two strips of the 3804×2004 chat screenshot in one window, both x 886–3544 at s = 0.3612.
+     Strip 1: header with the project scope, question and answer (y 207–1167). Strip 2: feedback
+     buttons and the composer (y 1314–2004). The source chips between them are skipped (B15: they
+     read "Source"). */
+  .shot { background-image: url("../assets/post10-chat-scope.png"); background-repeat: no-repeat;
+          background-size: 1374px 724px; }
+  .shot.answer { height: 347px; background-position: -320px -75px; }
+  .shot.composer { height: 243px; background-position: -320px -481px; }
+</style>
+</head>
+<body>
+  <main class="stack">
+    <section class="window after">
+      <div class="bar">
+        <div class="dots"><span></span><span></span><span></span></div>
+        <div class="title">Project: Biology · <b>answers come only from its files</b></div>
+      </div>
+      <div class="shot answer"></div>
+      <div class="shot composer"></div>
+    </section>
+  </main>
+</body>
+</html>

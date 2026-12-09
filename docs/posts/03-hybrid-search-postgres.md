@@ -62,8 +62,8 @@ per-user filtering in one move.
   - Latency, Render Singapore → Supabase Mumbai (p50, v0.2.1 SQLite → v0.2.2 Postgres): `/me` − `/health` 0.2 → 190.3 ms (3 round trips × ~63 ms; n = 30); chat to first frame 7720 → 9170 ms, to done 8621 → 11019 ms (n = 5, noisy). Server-side statement time ≤ 0.05 ms: the cost is all round trips (CO6, fixed on Day 16).
   - Ids: the last SQLite-era test account got id 1 (wiped database); the first two Postgres accounts got ids 1 and 2, and Postgres never hands an id out twice.
 - Capture now (only what depends on today's app state and can't be recreated later):
-  - [x] Render Logs at the v0.2.2 deploy: `Running upgrade -> 7cb8829683ab, baseline schema` → "Database schema is at head" → "Application startup complete" (the first migration of production `rag` happens only once) — `docs/posts/assets/post03-render-migration-log.png`, framed as `post03-migration-log-framed.png`
-  - [x] The app after the 17:34 UTC restart: the chat and both concept maps still listed, using demo data only — `docs/posts/assets/post03-after-restart.png`, framed as `post03-after-restart-framed.png`
+  - [x] Render Logs at the v0.2.2 deploy: `Running upgrade -> 7cb8829683ab, baseline schema` → "Database schema is at head" → "Application startup complete" (the first migration of production `rag` happens only once) — `docs/posts/assets/post03-render-migration-log.png`, framed as `framed/post03-migration-log-framed.png`
+  - [x] The app after the 17:34 UTC restart: the chat and both concept maps still listed, using demo data only — `docs/posts/assets/post03-after-restart.png`, framed as `framed/post03-after-restart-framed.png`
   - Frames made with the templates in `docs/posts/templates/post03-*.html`
 - Make when writing the post (recreatable any time from git, the brief or this log):
   - [ ] Table card: the latency before/after table above, with the "3 round trips × 63 ms" breakdown

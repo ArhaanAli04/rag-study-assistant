@@ -95,21 +95,21 @@ Release:      v0.4.0 done 2026-12-05 (owner-run, docs/briefs/day20.md "Release v
               ran on Render, production check 6/6 (projects page, upload to rag-prod, project chat cites only
               its file, old chat works, delete with files, object gone from the bucket), tag on b3fe40e. CO6
               latency re-measure skipped (Day 17's v0.3.0 numbers are still the latest)
-Day 21:       CI-gated deploys + staging (no tracker ID) — DONE except runbook step 7. CI: Node 24 action
+Day 21:       CI-gated deploys + staging (no tracker ID) — DONE. CI: Node 24 action
               majors (checkout v5, setup-python v6, setup-node v5, setup-buildx v4, build-push v7; 0 annotations),
               runner pinned ubuntu-24.04. ALLOWED_ORIGIN_REGEX (staging only; anchored, refuses a pattern matching
               https://example.com) → staging accepts this project's Vercel previews, production still refuses
               them (live preflight 400). render.yaml = staging only (Render applies a Blueprint to any existing
               service it names, so production stays out). Migrations stay in the image CMD (pre-deploy is
-              paid-only). Runbook (docs/briefs/day21.md): steps 0–6 done — red commit a6b7ee2 (PR #34, ruff
-              F401) never deployed; preview chat hit staging only, CACHE HIT score 1.000 on Redis DB 3. Suite
+              paid-only). Runbook (docs/briefs/day21.md): steps 0–7 done — red commit a6b7ee2 (PR #34, ruff
+              F401) never deployed; preview chat hit staging only, CACHE HIT score 1.000 on Redis DB 3; step 7
+              (2026-12-06): PR #33 merge a468697, CI green 1:45:15 PM IST → staging "Deploy live" 1:46 PM,
+              production no new event (recorded Day 22). Suite
               456 → 475. Dropped: staging Langfuse, Google login on staging. GitHub environments → Day 22
-Next:         /pre-commit + /ship commit this close-out, then /ship merge PR #33 = runbook step 7 ("merging into
-              develop updates staging"): paste staging's Events line for the merge commit (short SHA + time) and
-              confirm production's Events show nothing new; record it at the start of Day 22 (brief + this
-              block). Render hours check DUE Dec 8–10: re-read the Free Instance Hours meter (2026-12-06: meter
-              0 / 750 h vs itemised 126.67 h); if it grows ~24 h/day, suspend staging at once; above ~300 h by
-              Dec 15 → suspend staging (Settings → Suspend, not delete). Then Day 22. Open: B15 with B11 / B12
+Next:         Day 22 (feature/day22-release-automation, brief docs/briefs/day22.md). Render hours 2026-12-09: meter
+              2.15 / 750 h (Dec 6: 0), pipeline minutes 5 / 500, no per-service breakdown, resets on the 1st
+              ("Monthly Included Usage"); no suspension. One last look Dec 15: above ~300 h → suspend staging
+              (Settings → Suspend, not delete). Open: B15 with B11 / B12
               on one day; doc_version per user (CO5); the silent scope miss in the semantic-cache log;
               manifest.json on previews (crossorigin="use-credentials"); staging's S3 key also reaches rag-prod
 Blockers:     none. Every `docker compose` command needs POSTGRES_PASSWORD and RAG_APP_PASSWORD in .env. Every

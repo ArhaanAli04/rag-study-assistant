@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Post 10 project map</title>
+<link rel="stylesheet" href="brand.css">
+<style>
+  body { padding: 60px; }
+
+  /* Crop of the 3780×1980 concept-map screenshot: the map title ("Project: Biology"), the legend and
+     the graph down to the stats row (x 558–2691, y 580–1980), s = 0.45. Nodes cut by the crop fade. */
+  .shot {
+    height: 630px;
+    background-image: url("../assets/post10-project-map.png");
+    background-repeat: no-repeat;
+    background-size: 1701px 891px;
+    background-position: -251px -261px;
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 4%, #000 96%, transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0, #000 4%, #000 96%, transparent 100%);
+  }
+</style>
+</head>
+<body>
+  <main class="stack">
+    <section class="window after">
+      <div class="bar">
+        <div class="dots"><span></span><span></span><span></span></div>
+        <div class="title">Concept map · <b>built from one project</b></div>
+      </div>
+      <div class="shot"></div>
+    </section>
+  </main>
+</body>
+</html>

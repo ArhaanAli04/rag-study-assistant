@@ -587,8 +587,24 @@ with one throwaway account (user id 36). Results:
   "Combined live check" below.
 - Account deletion verified independently.
 
-**Release v0.4.0 is not done.** By the owner's change 6 it moves to a fresh session; see "Release
-runbook v0.4.0" above. `rag_staging` must first be upgraded to `c9988b86e73e` (runbook step 0).
+**Release v0.4.0: done 2026-12-05**, in a fresh session (owner's change 6). See "Release v0.4.0" below.
+
+### Release v0.4.0 (2026-12-05, release PR #31 `develop` → `master`, annotated tag `v0.4.0` on `b3fe40e`)
+
+Owner-run from the runbook above. Results as reported by the owner, recorded on Day 21:
+
+| Runbook step | Result |
+|---|---|
+| 0. `rag_staging` to head | upgraded to `c9988b86e73e` |
+| 1. Production backup | `rag-prod-v0.3.1.dump` (gitignored, `backend/data/backups/`): 9 tables, as expected (no `projects` yet) |
+| 2. Render env vars / Redis | none new; no flush (user ids not reset) |
+| 3. Release PR | #31 merged with a merge commit → `b3fe40e` |
+| 4. Render deploy | both migrations ran (`21f0595f83d5 → 1e74b84340ae → c9988b86e73e`), service up |
+| 5. Production live check | **6 / 6**: projects page; upload into a project, stored in `rag-prod`; the project chat cites only its file; an older v0.3.x chat still works; delete the project with its files; the object is gone from the bucket |
+| 6. CO6 re-measure | **skipped**, no new latency numbers. Day 17's v0.3.0 figures remain the latest |
+| 7. Tag | annotated `v0.4.0` on `b3fe40e` (`origin/master`) |
+
+Production has been v0.4.0 since then. Supabase `rag` is at `c9988b86e73e`.
 
 ### Changes from the plan
 - **Test-isolation fix (checkpoint 2, outside the plan):** the cross-test semantic-cache replay under
@@ -724,8 +740,8 @@ tracing (Day 23).
 | Revision `c9988b86e73e` | — | Backend-only: schema; visible through the map rows above |
 
 ### Deferred, dropped, open
-- **Deferred to a fresh session (owner's change 6):** release v0.4.0 (runbook above, steps 0–7), including
-  the CO6 re-measure (Decision 6A) and the release notes, written outside the repo.
+- **Deferred to a fresh session (owner's change 6):** release v0.4.0 (runbook above, steps 0–7). Done
+  2026-12-05; see "Release v0.4.0". The CO6 re-measure (Decision 6A) was skipped in that session.
 - **Dropped:** nothing from the timeline. "Caches include the project" had already been done on Day 18. The
   posts mapping already covered Days 18–20, so it was left unchanged.
 - **Open:**

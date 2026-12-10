@@ -7,6 +7,9 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
+import pytest
+
+from app.core.config import settings
 from tests.conftest import SAMPLES_DIR, Account, register_and_login
 from tests.fakes import FakeGemini
 
@@ -66,7 +69,14 @@ def test_health(client: Any) -> None:
     response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {"status": "ok", "commit": "unknown"}
+
+
+def test_health_reports_the_deployed_commit(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    # post-deploy.yml waits for this value to equal the merged commit (Day 22).
+    monkeypatch.setattr(settings, "RENDER_GIT_COMMIT", "a468697" + "0" * 33)
+
+    assert client.get("/health").json() == {"status": "ok", "commit": "a468697" + "0" * 33}
 
 
 def test_register_login_me(client: Any) -> None:

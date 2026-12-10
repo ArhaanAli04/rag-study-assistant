@@ -39,17 +39,22 @@ moved in the timeline, update this table — `/run-day` reads it.
   explains.
 - One look for the whole series — `docs/posts/templates/brand.css`: soft gradient canvas, dark
   editor-style windows (Catppuccin Mocha), Inter for text, JetBrains Mono for code (ligatures
-  off), the same header on every image. Each image is a small HTML file in `templates/`
-  (`post01-code-card.html` = code before/after, `post01-two-accounts.html` = a framed, cropped
-  screenshot) rendered to a square 1080×1080 PNG at 2×:
+  off). Cards made before 2026-12-06 carry a "RAG Study Assistant · NN" header; newer cards have no
+  header, only the framed screenshot (owner's choice). Each image is a small HTML file in `templates/`
+  (`post01-code-card.html` = code before/after, `post10-project-page.html` = a framed, cropped
+  screenshot) rendered to a square 1080×1080 PNG at 2×. Crop at a scale of ≤ ~0.6 (source px → CSS
+  px) so text stays sharp, and fill most of the card's height (wide UI → tall crops, fade the cut edge).
+  Run Edge with `Start-Process … -Wait` and `--virtual-time-budget`, or the fonts may not have loaded:
 
   ```powershell
   & "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless=new --disable-gpu `
-    --hide-scrollbars --force-device-scale-factor=2 --window-size=1080,1080 --virtual-time-budget=8000 `
-    --screenshot="docs\posts\assets\postNN-<what>.png" "file:///C:/Users/arhaa/rag-study-assistant/docs/posts/templates/postNN-<what>.html"
+    --hide-scrollbars --force-device-scale-factor=2 --window-size=1080,1080 --virtual-time-budget=10000 `
+    --screenshot="docs\posts\assets\framed\postNN-<what>-framed.png" "file:///C:/Users/arhaa/rag-study-assistant/docs/posts/templates/postNN-<what>.html"
   ```
 
-  Rendered PNGs and raw screenshots go in `docs/posts/assets/` (gitignored); templates are tracked.
+  Two folders, both gitignored (templates are tracked):
+  - `docs/posts/assets/` — the owner's raw screenshots only (templates crop them via `../assets/<file>`).
+  - `docs/posts/assets/framed/` — every rendered card (made by Claude), ready to post.
 
 ## Rules
 

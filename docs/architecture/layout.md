@@ -157,7 +157,7 @@ The Day 8 lazy-loading of OCR and table libraries happens in these files, as its
 | `routes/auth_routes.py` | `api/routes/auth.py` (Google OAuth + `/auth/logout`, joined by `/register`, `/login`, `/change-password`, `/me`); moved as its own commit (R100) | 9 |
 | routes in `main.py` | `api/routes/{users,documents,chat,sessions,feedback,quiz,concepts,health}.py` — `feedback` (feedback + failed-queries) was not in the Day 7 list | 9 |
 | — | `api/deps.py`: `get_db`, `get_current_user`, `get_user_from_query_token`, `get_services` | 9 |
-| `main.py` | `app/main.py`: `create_app()` + lifespan (`init_db()` until Day 13, then `assert_schema_at_head()`; `build_services()` on `app.state.services`, Redis closed on shutdown) | 9 / 13 |
+| `main.py` | `app/main.py`: `create_app()` + lifespan (`init_db()` until Day 13, then `assert_schema_at_head()`, renamed `check_schema_at_startup()` on Day 22; `build_services()` on `app.state.services`, Redis closed on shutdown) | 9 / 13 |
 
 ### eval, scripts, dead code
 | Current | Target | Day |

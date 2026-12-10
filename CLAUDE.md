@@ -31,17 +31,29 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  537408d (Day 20 checkpoint 4) on feature/day20-projects-everywhere; 4 checkpoint commits
-              (b537266 maps backend + revision c9988b86e73e, d1170e3 quizzes, 3cb1b1d map UI, 537408d
-              sidebar / export / docs), pushed, draft PR #30 into develop, CI green on each
-Pushed:       master = v0.3.1 (tag v0.3.1 on 24e4e4a, hotfix PR #25; v0.3.0 = tag on 3325a89, release PR
-              #24). develop = 6dcd0b3 (Day 19, PR #29). Production = v0.3.1: pgvector chunks in Supabase rag +
-              files in the rag-prod bucket, persistent across restarts and deploys
-Uncommitted:  Day 20 close-out: brief Outcome (live check DONE: Day 19 13/13, Day 20 7/8), Day 19 brief
-              (deferred check marked done), posts 9 and 10, this block; post 2's final text (owner pastes
-              it). docs/learning/ updated (gitignored)
+Last commit:  77ad83d (Day 22 checkpoint 4: release.yml, changelog, deploy runbook) on
+              feature/day22-release-automation, draft PR #35 into develop, CI green on all 4 commits
+Pushed:       master = v0.4.0 (annotated tag v0.4.0 on b3fe40e, release PR #31, 2026-12-05; v0.3.1 = tag on
+              24e4e4a). develop = a468697 (Day 21 close-out, PR #33). Production = v0.4.0: projects,
+              project-scoped chat / maps / quizzes; Supabase rag and rag_staging both at c9988b86e73e
+Deploys:      Production rag-study-assistant-api (Render free, Singapore, master, dashboard-managed):
+              Auto-Deploy OFF since 2026-12-10 (Day 22 owner runbook step 3, after the Deploy Hook was confirmed
+              and stored). It deploys only through release.yml (after CI on master: tag → Render deploy hook
+              ?ref=<commit> → /health reports it → GitHub Release) or a manual dashboard deploy. Not "After CI
+              Checks Pass": Render waits for ALL checks on a commit, and release.yml's own run is one
+              (docs/runbooks/deploy.md). GitHub environments (Day 22): api-staging (secrets SMOKE_EMAIL,
+              SMOKE_PASSWORD; var API_URL), api-production (secret RENDER_DEPLOY_HOOK; var API_URL). Staging
+              rag-study-assistant-api-staging LIVE since 2026-12-06 (render.yaml,
+              develop, After CI Checks Pass): https://rag-study-assistant-api-staging.onrender.com, rag_staging +
+              bucket rag-staging + rag-study-redis DB 2/3 (FLUSHDB 2/3 only, never FLUSHALL), own Gemini project,
+              web search off, email login only (Google values are placeholders). Vercel: Preview →
+              REACT_APP_API_URL = staging; Production + Development → production (until Day 21 every preview
+              called production). Render PR Previews off
+Uncommitted:  Day 22 close-out on feature/day22-release-automation: brief (runbook fallback, steps 1–3
+              results, Outcome), post 9 line, this block. docs/learning/ §13 + §14 updated (gitignored).
+              Local rag (dev) holds two throwaway smoke accounts (ids 37, 38; their documents and chats deleted)
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
-              Settings since Day 15), the v0.2.2 production dump in backend/data/backups/, the Day 19 demo
+              Settings since Day 15), the v0.2.2 and v0.3.1 production dumps in backend/data/backups/, the Day 19 demo
               PDFs + generator in backend/data/demo/day19-live-check/;
               backend/eval/corpus/* except manifest.json, eval/.cache/,
               eval/results/*.json, eval/datasets/{drafts, sheets, hard_candidates.jsonl}, docs/learning/.
@@ -84,14 +96,45 @@ Day 20:       Project scope everywhere (no tracker ID). Concept maps per project
               (2026-12-05): Day 19 13/13, Day 20 7/8 (optional step skipped); No-project chat never replayed
               Biology's answer (3.9 s regenerated), same-scope repeat a 1.6 s hit; account delete left 0 rows /
               files / keys. Suite 439 → 456, frontend 122 → 154. Notes in docs/briefs/day20.md
-Next:         /pre-commit + /ship commit this close-out (after post 2's text is in). Then, in a fresh session,
-              release v0.4.0 (docs/briefs/day20.md, "Release runbook v0.4.0"): step 0 rag_staging alembic
-              upgrade head to c9988b86e73e (paste `alembic current`), step 1 production backup of rag (the
-              $img / $vol / $cmd form), mark PR #30 ready + /ship merge, release PR develop → master, two
-              revisions through the image (21f0595f83d5 → 1e74b84340ae → c9988b86e73e), production checks,
-              CO6 re-measure (6A), annotated tag on origin/master; release notes in
-              C:\Users\arhaa\release-notes-v0.4.0.md (outside the repo). Then Day 21. Open: B15 with B11 /
-              B12 on one day; doc_version per user (CO5); the silent scope miss in the semantic-cache log
+Release:      v0.4.0 done 2026-12-05 (owner-run, docs/briefs/day20.md "Release v0.4.0"): rag_staging →
+              c9988b86e73e, production backup rag-prod-v0.3.1.dump (9 tables), PR #31 merged, both migrations
+              ran on Render, production check 6/6 (projects page, upload to rag-prod, project chat cites only
+              its file, old chat works, delete with files, object gone from the bucket), tag on b3fe40e. CO6
+              latency re-measure skipped (Day 17's v0.3.0 numbers are still the latest)
+Day 21:       CI-gated deploys + staging (no tracker ID) — DONE. CI: Node 24 action
+              majors (checkout v5, setup-python v6, setup-node v5, setup-buildx v4, build-push v7; 0 annotations),
+              runner pinned ubuntu-24.04. ALLOWED_ORIGIN_REGEX (staging only; anchored, refuses a pattern matching
+              https://example.com) → staging accepts this project's Vercel previews, production still refuses
+              them (live preflight 400). render.yaml = staging only (Render applies a Blueprint to any existing
+              service it names, so production stays out). Migrations stay in the image CMD (pre-deploy is
+              paid-only). Runbook (docs/briefs/day21.md): steps 0–7 done — red commit a6b7ee2 (PR #34, ruff
+              F401) never deployed; preview chat hit staging only, CACHE HIT score 1.000 on Redis DB 3; step 7
+              (2026-12-06): PR #33 merge a468697, CI green 1:45:15 PM IST → staging "Deploy live" 1:46 PM,
+              production no new event (recorded Day 22). Suite
+              456 → 475. Dropped: staging Langfuse, Google login on staging. GitHub environments → Day 22
+Day 22:       Post-deploy checks, release automation, rollback (no tracker ID) — built; owner steps 4–7 pending.
+              post-deploy.yml: Render's deployment_status (staging, success/failure/error only; Vercel's events
+              skip) → backend/scripts/smoke.py: /health reports the deployed commit → login → cleanup → upload
+              a PDF with a random codeword → streamed chat must cite it and repeat the codeword → delete; a
+              failure opens a `deploy-check` issue, a run that passed closes it. release.yml (workflow_run of CI,
+              push to master): CHANGELOG.md version → tag (refuses an already-tagged version, nothing deploys)
+              → deploy hook ?ref=<exact commit> → /health commit within 20 min → GitHub Release → issues.
+              /health → {"status", "commit"} (RENDER_GIT_COMMIT). Rollback across a migration now works from
+              v0.4.1 on: python -m app.db.upgrade (image CMD) and check_schema_at_startup accept a NEWER schema
+              with a warning; test_migration_policy.py refuses drops / renames / NOT NULL without default after
+              c9988b86e73e unless `# contract:`. CHANGELOG.md (v0.1.0 …), docs/runbooks/deploy.md. Local smoke
+              PASSED ×2 (chat 70.6 s, then 4.2 s). Suite 475 → 521. Notes in docs/briefs/day22.md
+Next:         Commit the Day 22 close-out (/pre-commit, /ship commit), then the owner runbook in the brief:
+              step 4 /ship merge PR #35 = first staging smoke (paste staging Events' newest line; check that
+              /health's commit isn't "unknown"); 5 break staging (STORAGE_BUCKET=rag-staging-broken → smoke
+              fails, issue opens); 6 restore (Save only + Manual Deploy → Deploy latest commit → issue closes);
+              7 release v0.4.1 (changelog branch → release PR → release.yml; fallback in the brief if it
+              doesn't start in ~5 min). Record 4–7 at the start of Day 23. Render hours 2026-12-09: meter
+              2.15 / 750 h (Dec 6: 0), pipeline minutes 5 / 500, no per-service breakdown, resets on the 1st
+              ("Monthly Included Usage"); no suspension. One last look Dec 15: above ~300 h → suspend staging
+              (Settings → Suspend, not delete). Open: B15 with B11 / B12
+              on one day; doc_version per user (CO5); the silent scope miss in the semantic-cache log;
+              manifest.json on previews (crossorigin="use-credentials"); staging's S3 key also reaches rag-prod
 Blockers:     none. Every `docker compose` command needs POSTGRES_PASSWORD and RAG_APP_PASSWORD in .env. Every
               pytest run needs TEST_DATABASE_URL / TEST_DATABASE_SCHEMA (rag_test); evals need EVAL_DATABASE_URL
               (rag_eval) and $env:GEMINI_API_KEY = the eval key. Never print .env values, connection strings
@@ -124,9 +167,11 @@ rag-study-assistant/
 │   └── src/                  ← pages/ components/ contexts/ hooks/ services/ config/ utils/ lib/
 ├── scripts/                  ← dev.ps1 (Docker dev helper); postgres/init-rag-schema.sh (local + CI role/schema); supabase/ (setup SQL, scram_verifier.py)
 ├── alembic/, alembic.ini     ← the only schema path since Day 13 (T2): baseline 7cb8829683ab; URL from Settings; shipped in the image
-├── docs/                     ← timeline.md (61-day build plan), architecture/layout.md (target package layout + module map), posts/ (LinkedIn series material), improvements.md (gap audit), improvement-tracker.md (status), briefs/, claude-cheatsheet.md, architecture.png
+├── docs/                     ← timeline.md (61-day build plan), architecture/layout.md (target package layout + module map), posts/ (LinkedIn series material), improvements.md (gap audit), improvement-tracker.md (status), briefs/, runbooks/deploy.md (Day 22: deploys, checks, rollback, migration rules), claude-cheatsheet.md, architecture.png
 ├── .claude/                  ← skills/ (/run-item, /pre-commit), hooks/*.py, settings.json
-├── .github/workflows/        ← ci.yml: backend (+ Postgres service), frontend, docker — the required checks; supabase-keepalive.yml (Day 13)
+├── .github/workflows/        ← ci.yml: backend (+ Postgres service), frontend, docker — the required checks; supabase-keepalive.yml (Day 13); post-deploy.yml (staging smoke after each staging deploy) + release.yml (tag → production deploy → verify → GitHub Release) (Day 22)
+├── .github/scripts/          ← deploy-check-issue.sh: opens / closes the `deploy-check` issues (Day 22)
+├── CHANGELOG.md              ← one section per release; the newest `## [X.Y.Z] - date` is what release.yml tags (Day 22)
 ├── ruff.toml                 ← lint rules for CI, the edit hook and local `ruff check .`
 ├── Dockerfile, docker-compose.yml                      ← backend + frontend + redis + postgres (local, Day 13)
 ├── pytest.ini                ← testpaths = backend/tests, pythonpath = backend
@@ -143,8 +188,8 @@ and the known exceptions to the downward-only dependency rule, are in `docs/arch
 | Area | Modules | Notes |
 |---|---|---|
 | Core (Day 7) | `core/config.py`, `core/logging.py`, `core/request_id.py`, `core/security.py`, `core/errors.py`, `core/gemini.py` | `Settings`: every env var, read once at import. `request_id`: per-request ID (`X-Request-ID`) stamped on log lines by `RequestIdFilter`. `security`: JWT encode/decode and password hashing only — no DB access since Day 9. `gemini.py`: `build_gemini_client()`, the only place a `genai.Client` is built. `logging`: rotating file + console handlers, G8 redaction |
-| App & wiring (Day 9) | `main.py`, `services/container.py`, `api/deps.py`, `api/routes/{health,auth,users,documents,projects,chat,sessions,feedback,quiz,concepts}.py` | `main.py`: `create_app()` (middleware, routers, handlers — no I/O) and the lifespan (`assert_schema_at_head` — refuses a database not at Alembic head, Day 13; `build_services()` onto `app.state.services`, Redis closed on shutdown). `container.py`: the `Services` dataclass — one Gemini client, one FAISS + BM25, caches, `ChatPipeline`, `ConceptMapService`. `deps.py`: `get_db`, `get_current_user` (Bearer), `get_user_from_query_token` (SSE `?token=`), `get_services`. Routers hold HTTP only; their SQL moved to `db/repositories/` on Day 13 |
-| Data (Day 13, T2) | `db/{base,session,migrations,scope}.py`, `db/models/{user,project,chat_session,message,document,document_chunk,failed_query,concept_map}.py`, `db/repositories/{users,projects,sessions,documents,chunks,messages,failed_queries}.py`, `ingestion/models.py`, `services/account_service.py`, `schemas/` | `base.py`: `Base` with a constraint naming convention (`pk_`, `fk_`, `uq_`, `ix_`). `session.py`: `build_engine(url)` — Postgres only since Day 15 (`pool_pre_ping`, pool 5 + 5, recycle 300 s) — plus `engine`, `SessionLocal` from `settings.DATABASE_URL`. `migrations.py`: `assert_schema_at_head`, `assert_expected_schema` (Postgres `current_schema()` must equal `DATABASE_SCHEMA`), `alembic_config()`. `models/__init__.py` imports all 9 models (what `alembic/env.py` imports); `Session` lives in `chat_session.py`; `Project` (Day 18) in `project.py` — `projects` (name unique per user, `instructions`, `archived_at`); `documents.project_id` / `sessions.project_id` nullable, NULL = no project, `ON DELETE SET NULL`; `concept_maps.project_id` the same (Day 20, revision `c9988b86e73e`: a deleted project's maps survive in no project); `Chunk` (Day 15) in `document_chunk.py` — `document_chunks`: halfvec(3072) embedding + HNSW (cosine), generated `tsv` + GIN, CHECKs against zero vectors and blank text. Repositories: plain functions taking the session, `user_id: int`, never commit (the caller does), return `None` for a missing row; `chunks.py` holds the two searches (user filter in the query, I1). `ingestion/models.py`: `DocumentChunk` (parser output, not a table). `account_service.py`: `authenticate_user`, `delete_user_account` — rows in one transaction, then files, index tombstones, caches (B1) |
+| App & wiring (Day 9) | `main.py`, `services/container.py`, `api/deps.py`, `api/routes/{health,auth,users,documents,projects,chat,sessions,feedback,quiz,concepts}.py` | `main.py`: `create_app()` (middleware, routers, handlers — no I/O) and the lifespan (`check_schema_at_startup` — refuses a database behind Alembic head, Day 13; since Day 22 a newer one, as after a rollback, starts with a warning; `build_services()` onto `app.state.services`, Redis closed on shutdown). `container.py`: the `Services` dataclass — one Gemini client, one FAISS + BM25, caches, `ChatPipeline`, `ConceptMapService`. `deps.py`: `get_db`, `get_current_user` (Bearer), `get_user_from_query_token` (SSE `?token=`), `get_services`. Routers hold HTTP only; their SQL moved to `db/repositories/` on Day 13 |
+| Data (Day 13, T2) | `db/{base,session,migrations,scope}.py`, `db/models/{user,project,chat_session,message,document,document_chunk,failed_query,concept_map}.py`, `db/repositories/{users,projects,sessions,documents,chunks,messages,failed_queries}.py`, `ingestion/models.py`, `services/account_service.py`, `schemas/` | `base.py`: `Base` with a constraint naming convention (`pk_`, `fk_`, `uq_`, `ix_`). `session.py`: `build_engine(url)` — Postgres only since Day 15 (`pool_pre_ping`, pool 5 + 5, recycle 300 s) — plus `engine`, `SessionLocal` from `settings.DATABASE_URL`. `migrations.py`: `schema_status` (at head / behind / ahead), `check_schema_at_startup`, `assert_expected_schema` (Postgres `current_schema()` must equal `DATABASE_SCHEMA`), `alembic_config()`. `models/__init__.py` imports all 9 models (what `alembic/env.py` imports); `Session` lives in `chat_session.py`; `Project` (Day 18) in `project.py` — `projects` (name unique per user, `instructions`, `archived_at`); `documents.project_id` / `sessions.project_id` nullable, NULL = no project, `ON DELETE SET NULL`; `concept_maps.project_id` the same (Day 20, revision `c9988b86e73e`: a deleted project's maps survive in no project); `Chunk` (Day 15) in `document_chunk.py` — `document_chunks`: halfvec(3072) embedding + HNSW (cosine), generated `tsv` + GIN, CHECKs against zero vectors and blank text. Repositories: plain functions taking the session, `user_id: int`, never commit (the caller does), return `None` for a missing row; `chunks.py` holds the two searches (user filter in the query, I1). `ingestion/models.py`: `DocumentChunk` (parser output, not a table). `account_service.py`: `authenticate_user`, `delete_user_account` — rows in one transaction, then files, index tombstones, caches (B1) |
 | Auth | `core/security.py`, `api/routes/auth.py`, `api/deps.py`, `services/oauth_service.py` | JWT (HS256, 7-day, no refresh token), pbkdf2_sha256, Google OAuth |
 | Projects (Day 18) | `db/models/project.py`, `db/repositories/projects.py`, `db/scope.py`, `services/project_service.py`, `api/routes/projects.py`, `schemas/projects.py`; frontend `services/{projectsApi,documentsApi}.js`, `pages/{ProjectsPage,ProjectDetailPage}.js`, `components/{ProjectCard,ProjectEditors,SessionProjectModal,ChatProjectScope}.js`, `utils/serverTime.js` (Day 19); `services/conceptMapsApi.js` (Day 20) | A project = a course: its files, instructions, chats and concept maps (Day 20). `project_service`: every lookup through the user (another user's id → `ProjectNotFound` → 404), delete with `documents=delete\|unassign` (chats always move to no project) and moves, each with a `doc_version` bump where a document changes scope. `require_project_target` (routes): 404 not owned, 409 archived. `DocumentScope` (`all` / `unassigned` / `project(id)`): the scope of a search, its SQL condition (fixed strings, bound id) and its cache key; required on the whole chat path. Documents are versioned per `(user, project, file_name)`. Instructions reach the model fenced in the final user turn (`llm_client.project_instructions_block`) |
 | Ingestion | `ingestion/{chunk_builder,chunking,text_preprocessing,upload_storage}.py`, `ingestion/parsers/{pdf,pptx,pptx_pipeline,docx}.py`, `services/{indexing_service,document_service}.py` | character-based chunks (1000 chars / 100 overlap). `IndexingService` (Day 15): parse → skip blank chunks (B10) → reuse the user's stored vectors of identical text (CO3, Day 16) → embed the rest in paced batches (I3) → replace the chunks of the document and its superseded versions; caller commits. `process_pptx` no longer extracts slide-image tables (B13, Day 16). `document_service`: `register_upload` → `new` / `changed` / `unchanged` / `reindexed` (I6), `delete_document` removes every version + chunks + files (I5). `upload_storage.py`: keys `uploads/{user_id}/{uuid}{ext}` + `check_key` (G7), `FileStorage` with `LocalFileStorage` and `S3FileStorage` (Supabase Storage, Day 15) |
@@ -179,8 +224,8 @@ The one-off DB scripts, `scripts/manual/`, `frontend.py`, `document_delete_servi
 | Auth | python-jose JWT, passlib, Authlib Google OAuth; token kept in browser `localStorage` |
 | Parsing | PDF/PPTX/DOCX utilities, camelot + pdfplumber tables, Tesseract OCR |
 | Frontend | React 19, react-scripts 5, Tailwind 3, React Flow 11 + dagre, react-markdown + remark-gfm, jsPDF, html-to-image, lucide-react |
-| Deploy | Docker; Render (backend), Vercel (frontend); `docker-compose.yml` for the local full stack |
-| CI | GitHub Actions (`.github/workflows/ci.yml`); ruff 0.15.18 pinned in the CI job only (not in `requirements.txt`), rules in `ruff.toml`. The `backend` job has a Postgres service (database `rag_test`): `alembic upgrade head` + `alembic check` (Day 13), then the **whole pytest suite on Postgres** (Day 14, `TEST_DATABASE_URL`; the only way it runs since Day 15); `supabase-keepalive.yml` pings production every 3 days (runs only from `master`) |
+| Deploy | Docker; Render (backend), Vercel (frontend); `docker-compose.yml` for the local full stack. Day 21: production `rag-study-assistant-api` (free, Singapore, `master`) is **dashboard-managed**; since Day 22 its Auto-Deploy is Off and `release.yml` deploys each release through Render's deploy hook (`?ref=<commit>`) after CI passes on `master` ("After CI Checks Pass" waits for all checks, including `release.yml`'s own run); staging `rag-study-assistant-api-staging` (free, `develop`, `rag_staging` + bucket `rag-staging` + Redis DB 2/3, own Gemini project, web search off, email login only — Google values are placeholders) is declared in `render.yaml`, which must never name production (Render would apply the file to it). Migrations stay in the image `CMD` (pre-deploy is paid-only). Vercel: production = `master`, a preview for every branch / PR with `REACT_APP_API_URL` = staging. Setup + checks: `docs/briefs/day21.md` |
+| CI | GitHub Actions (`.github/workflows/ci.yml`, runner pinned to `ubuntu-24.04` and Node 24 action majors since Day 21 — bump the runner deliberately, in its own PR); ruff 0.15.18 pinned in the CI job only (not in `requirements.txt`), rules in `ruff.toml`. The `backend` job has a Postgres service (database `rag_test`): `alembic upgrade head` + `alembic check` (Day 13), then the **whole pytest suite on Postgres** (Day 14, `TEST_DATABASE_URL`; the only way it runs since Day 15); `supabase-keepalive.yml` pings production every 3 days (runs only from `master`) |
 
 Kept but not imported by `backend/app/` (Day 10, each with its reason in `requirements.in`):
 `langgraph` (A1), `langsmith` (O1), `instructor` (S1; it also pulls in `openai`), `tiktoken` (C1; also
@@ -265,13 +310,13 @@ reply → 422. The response adds `project_name` and `sources` (file + pages). Pl
 - Sessions: list, rename, delete, automatic topic tags; chat export to Markdown / PDF (frontend), with a "Project: X" / "Project: none" line under the title (Day 20). Sidebar filter (All chats / No project / each project with chats) and a title search, client-side over `GET /sessions` (Day 20, Decision 4A), with "No chats match" + Clear filters
 - Thumbs up/down feedback → `messages.feedback` and `failed_queries`; `GET /analytics/failed-queries`
 - Concept maps from your documents and/or the web (R5, Day 17): generate, list, view, delete, statistics; PNG / JPEG export. Node sources show file and page (`📄 file · page N`); topics the documents don't cover are refused with a message. Day 20: "Search in" picker (All my documents / an active project, with that choice's indexed-file count); a project map searches only that project's files and is kept in it ("📁 Project" badge on the card, "Project: X" in the viewer); `/concept-maps?map=<id>` opens a map, `?project=<id>` opens the form preselected
-- Projects (Days 18–20, on develop; not in production until v0.4.0): one per course, with its own files, instructions and chats. A project chat searches only that project's documents, a chat outside projects only the unassigned ones; both caches are scoped; instructions are fenced in the final user turn. Another user's project id → 404 everywhere. UI (Day 19): `/projects` — course cards (description, file and chat counts, last activity = newest message or upload), create, rename, archive (separate Archived section), delete with "keep files" / "delete files"; `/projects/:id` — files (upload into the project, "Move to No project", "Delete"), instructions and description editors, the project's chats, "New chat in this project" (`/chat?project=<id>`), "Project not found" for 404 / bad ids. Documents page: upload into a project, filter, "Move to…", "Manage projects →". Chat: the open chat lives in the URL (`/chat?session=<id>`), project picker for new chats (preselected from a project page; archived / unknown → No project with a note), header "Project: X" linking to the project, sidebar "Move to project" and a Projects link. Day 20: the project page lists the project's concept maps ("New map in this project"); maps and quizzes can be built from a project's files. Verified in a browser on 2026-12-05 (Day 19's 13 steps and Day 20's, local stack; Day 20 brief, Outcome)
+- Projects (Days 18–20, in production since v0.4.0, 2026-12-05): one per course, with its own files, instructions and chats. A project chat searches only that project's documents, a chat outside projects only the unassigned ones; both caches are scoped; instructions are fenced in the final user turn. Another user's project id → 404 everywhere. UI (Day 19): `/projects` — course cards (description, file and chat counts, last activity = newest message or upload), create, rename, archive (separate Archived section), delete with "keep files" / "delete files"; `/projects/:id` — files (upload into the project, "Move to No project", "Delete"), instructions and description editors, the project's chats, "New chat in this project" (`/chat?project=<id>`), "Project not found" for 404 / bad ids. Documents page: upload into a project, filter, "Move to…", "Manage projects →". Chat: the open chat lives in the URL (`/chat?session=<id>`), project picker for new chats (preselected from a project page; archived / unknown → No project with a note), header "Project: X" linking to the project, sidebar "Move to project" and a Projects link. Day 20: the project page lists the project's concept maps ("New map in this project"); maps and quizzes can be built from a project's files. Verified in a browser on 2026-12-05 (Day 19's 13 steps and Day 20's, local stack; Day 20 brief, Outcome) and on production after the v0.4.0 release (6/6)
 - Health checks answer during long chats and uploads (B14, hotfix v0.3.1): routes are plain `def` (threadpool), SSE generators sync, no DB connection held while embedding
 - Quiz generation by topic and difficulty, from general knowledge or (Day 20) only from a project's files, with "Based on: file (pp. …)" under the quiz; a topic the project's files don't cover is refused (422)
 - LLM retry with backoff (non-streaming) and a circuit breaker; user-friendly error messages
 - Docker images and docker-compose (backend, frontend, Redis)
 - CI on GitHub Actions (Day 6, `.github/workflows/ci.yml`): `backend` (Python 3.11, ruff, a Postgres service — `alembic upgrade head` + `alembic check` since Day 13, the whole offline pytest suite on it since Day 14 — no secrets), `frontend` (Node 24, `npm ci`, Jest, CRA build with `CI=true`), `docker` (both images, no push); required on `master` and `develop` by branch protection
-- Alembic as the only schema path (Day 13, T2): baseline `7cb8829683ab`, migrations before uvicorn (image `CMD`, compose dev command), startup refuses a database not at head
+- Alembic as the only schema path (Day 13, T2): baseline `7cb8829683ab`, migrations before uvicorn (image `CMD`, compose dev command; `python -m app.db.upgrade` since Day 22), startup refuses a database behind head and, since Day 22, accepts a newer one with a warning (rollback)
 - Postgres everywhere (Day 14): production on Supabase `rag` from v0.2.2, local dev on the compose Postgres. Accounts, sessions, messages, feedback, concept maps and document rows survive restarts and deploys (on Render they were wiped by every deploy, restart and idle spin-down before)
 
 ### Present but partial, stubbed, or broken (IDs → `docs/improvements.md`)
@@ -289,7 +334,7 @@ reply → 422. The response adds `project_name` and `sources` (file + pages). Pl
 - Token counting and budgets (C1); token-usage logging (CO4)
 - History-aware query rewriting (C2); retrieval-based conversation memory (C3)
 - Indirect prompt-injection defenses (G5); request tracing (O1)
-- Golden eval set + CI eval gate (E3); CD — deploys gated on CI, staging, post-deploy checks (Days 21–22; Render and Vercel still auto-deploy `master` on push)
+- Golden eval set + CI eval gate (E3). (Post-deploy checks, release automation and the rollback runbook exist since Day 22: `post-deploy.yml`, `release.yml`, `docs/runbooks/deploy.md`; first live runs after the Day 22 merge)
 - Query expansion / HyDE (R3); agentic tool use (A1). (I1 — an ANN index with the user filter inside the query — exists since Day 15; CO3 — reuse of stored embeddings by content hash — since Day 16)
 - Rate limiting, refresh tokens, quiz persistence
 - Frontend tests beyond 20 files / 154 tests (Day 20): `components/MessageList.test.js`, `components/ChatWindow.test.js` (refusal and normal stream; Day 18: project picker, `project_id` only for new chats, header scope; Day 19: preselected project, fallback note, header link; Day 20: exports get the project name), `components/AccountSettingsModal.test.js`, `AccountDeletionFlow.test.js`, `pages/LoginPage.test.js` (login + App smoke test, Day 5), `pages/DocumentsPage.test.js` (upload notices, 502 error, "Not searchable yet" badge, Day 15; Day 18: project badge, upload into a project, filter, moves), `components/CreateMapForm.test.js`, `ConceptNodeDetails.test.js`, `MapListView.test.js` (Day 17), `SessionProjectModal.test.js`, `utils/accountDeletion.test.js` (Day 18), `pages/ProjectsPage.test.js`, `pages/ProjectDetailPage.test.js`, `pages/ChatPage.test.js` (URL → open chat), `components/ProjectEditors.test.js`, `utils/serverTime.test.js` (Day 19), `pages/QuizPage.test.js` (picker, `project_id`, sources, 422), `pages/ConceptMapPage.test.js` (`?map=` / `?project=`), `components/SessionSidebar.test.js` (filter, search, empty state), `utils/exportUtils.test.js` (project line) (Day 20; `CreateMapForm`, `MapListView`, `ProjectDetailPage` tests extended). `setupTests.js` sets `TextEncoder` for React Router in every file. Run with `cd frontend; npm test -- --watchAll=false`
@@ -386,8 +431,9 @@ Found while writing this file; evidence and direction live under each ID.
 - **Git flow** (since Day 1): `master` = released code, `develop` = integration branch.
   - **Branch protection (since Day 6), on both `master` and `develop`:** every change lands through a PR (0 approvals — solo repo); the required checks are exactly the three CI jobs `backend`, `frontend`, `docker` (bound to the GitHub Actions app; Vercel and GitGuardian checks are not required); branches need not be up to date; force-pushes and deletions are blocked; **administrators included** — direct pushes to either branch are rejected, for the owner too. Renaming a CI job means updating both protection rules first, or every PR waits forever.
   - Each timeline day runs on `feature/dayNN-<ids>-<slug>`, branched from `develop`, and is merged back into `develop` through a PR (`gh pr create --base develop`, then `gh pr merge <N> --merge --delete-branch`) once CI is green.
-  - **Release** (every 3–5 days, marked in `docs/timeline.md`): a PR `develop` → `master`, merged with a merge commit (`gh pr merge <N> --merge` — the PR equivalent of `--no-ff`; never squash or rebase a release), then tag the merge commit on `master`: `git checkout master; git pull origin master; git tag vX.Y.Z; git push origin vX.Y.Z`.
-  - **Hotfix:** branch `hotfix/<slug>` from `master`, PR into `master` (merge commit), tag a patch version, then a PR `master` → `develop` so `develop` gets the fix too.
+  - **Release** (every 3–5 days, marked in `docs/timeline.md`): the last commit on `develop` turns `## [Unreleased]` in `CHANGELOG.md` into `## [X.Y.Z] - YYYY-MM-DD`; then a PR `develop` → `master`, merged with a merge commit (`gh pr merge <N> --merge` — the PR equivalent of `--no-ff`; never squash or rebase a release). **Since Day 22 nobody tags by hand:** once CI passes on `master`, `release.yml` tags `vX.Y.Z`, deploys that exact commit through Render's deploy hook, waits for `/health` to report it, then publishes the GitHub Release. A `master` commit without a new changelog version is refused before anything deploys. Steps and failure handling: `docs/runbooks/deploy.md`.
+  - **Hotfix:** branch `hotfix/<slug>` from `master` with a PATCH entry in `CHANGELOG.md`, PR into `master` (merge commit) → `release.yml` tags and deploys it; then a PR `master` → `develop` so `develop` gets the fix too.
+  - **Migrations stay backward compatible for one release** (Day 22, expand/contract): a Render rollback runs the previous image on the newer schema, which `python -m app.db.upgrade` and `check_schema_at_startup` accept with a warning. Drops, renames and new NOT NULL columns without a server default wait a release and carry `# contract: <why>` — `tests/test_migration_policy.py` enforces it for revisions after `c9988b86e73e`.
   - Nothing was pushed before the Day 3 release (commit 972bfc3 documents the G6/G7/G8 holes).
   - Commit messages use the "day NN - description" style. Never force-push `develop` or `master` (also blocked by protection).
 
@@ -450,6 +496,16 @@ python -m scripts.reindex_all --all --apply                # re-chunk every acti
 python -m scripts.reindex_all --all --re-embed --apply     # after an embedding model / dimension change
 # Production: dry run only so far (v0.3.0, Day 17: 1 active document, already indexed; 0 file missing).
 # Runbook with Read-Host secrets: docs/briefs/day17.md, "Release runbook v0.3.0", step 7
+
+# Deploys (Day 22) — docs/runbooks/deploy.md
+gh run list --workflow post-deploy.yml --limit 5          # staging smokes (Vercel's events show as skipped)
+gh run list --workflow release.yml --limit 3              # releases: tag → deploy → verify → GitHub Release
+gh workflow run post-deploy.yml -f target=api-staging     # smoke what staging runs now
+gh workflow run post-deploy.yml -f target=api-production  # /health of production now
+gh issue list --label deploy-check                        # open deploy problems
+cd backend; python -m scripts.changelog version ../CHANGELOG.md   # the version release.yml would tag
+# The smoke by hand against a local backend (web search off; a throwaway local account):
+#   $env:SMOKE_EMAIL / $env:SMOKE_PASSWORD set, then: python -m scripts.smoke --base-url http://localhost:8001
 
 # Render latency (Day 17) — from backend/; token of a demo account in RAG_LATENCY_TOKEN (never printed);
 # spends production's Gemini free tier (16 chat turns), so run it once per release
@@ -538,7 +594,8 @@ with one `ValidationError` that lists all of them.
 | `REDIS_URL` | no | Query cache (`services/caches/query_cache.py`) and web cache (`services/caches/web_cache.py`); default `redis://localhost:6379/0`. Locally `.env` sets `redis://localhost:6380/0` (compose maps Redis to host port 6380); in Docker compose sets `redis://redis:6379/0` |
 | `SEMANTIC_CACHE_REDIS_URL` | no | Semantic cache (`services/caches/semantic_cache.py`). Unset → `REDIS_URL` → `redis://localhost:6379/1`. Docker: `redis://redis:6379/1`. Render sets only `REDIS_URL`, so there the semantic cache still shares DB 0 |
 | `BASE_URL`, `FRONTEND_URL` | no | OAuth redirects; `http://localhost:8000`, `http://localhost:3000` |
-| `ALLOWED_ORIGINS` | no | Comma-separated CORS allowlist (entries trimmed). Default: `http://localhost:3000,http://localhost:8000,https://rag-study-assistant-chi.vercel.app`. On Render: only `https://rag-study-assistant-chi.vercel.app` |
+| `ALLOWED_ORIGINS` | no | Comma-separated CORS allowlist (entries trimmed). Default: `http://localhost:3000,http://localhost:8000,https://rag-study-assistant-chi.vercel.app`. On Render: only `https://rag-study-assistant-chi.vercel.app` (production); staging: the `develop` preview alias (`render.yaml`) |
+| `ALLOWED_ORIGIN_REGEX` | no | Day 21, **staging only**: an extra CORS pattern for this project's Vercel previews (`^https://rag-study-assistant-[a-z0-9-]+-arhaanali04s-projects\.vercel\.app$`, in `render.yaml`). Empty by default = exact `ALLOWED_ORIGINS` only; must stay unset on production. Startup refuses a pattern without `^…$`, an invalid one, or one matching `https://example.com` (`test_config.py`, `test_cors.py`). Residual: a Vercel project someone names `rag-study-assistant-x-arhaanali04s-projects` would match — harmless today because auth is a Bearer token from `localStorage`, not a cookie |
 | `DATABASE_URL` | **yes** (no default since Day 15) | `SecretStr`. Postgres only: it must use `postgresql+psycopg://` — `postgresql://` is refused with the corrected prefix; Supabase via the **session pooler** (`<role>.<project-ref>@aws-0-<region>.pooler.supabase.com:5432/postgres`). Read by `db/session.py` and `alembic/env.py`. **Render** (from v0.2.2): `rag_app`'s session-pooler URL. **Venv**: `.env`, `rag_app@localhost:5433/rag`. **Docker**: compose sets `postgresql+psycopg://rag_app@postgres:5432/rag` with **no password in the URL** — libpq reads `PGPASSWORD` (compose sets it from `RAG_APP_PASSWORD`), so no credential-shaped string is tracked (GitGuardian flagged the `user:${VAR}@host` form, Day 14) |
 | `DATABASE_SCHEMA` | **yes** (since Day 15) | the schema the role's `search_path` resolves to (`rag`, `rag_staging`); Alembic and the app refuse a connection whose `current_schema()` differs, and `alembic_version` lives in it. `rag` on Render, in `.env` and in compose |
 | `TEST_DATABASE_URL`, `TEST_DATABASE_SCHEMA` | for tests | not `Settings` fields: read by `backend/tests/conftest.py`; required since Day 15 (the suite runs only on Postgres). The database name must end in `_test` (it is wiped every run). CI: `rag_app@localhost:5432/rag_test`, schema `rag`; `dev.ps1 test`: `rag_app@postgres:5432/rag_test` (password from `PGPASSWORD`). Never put them in `.env` |
@@ -571,7 +628,7 @@ uses `node:24-alpine`. Changing one means changing all three. (The local machine
 |---|---|---|
 | Users, projects (Day 18), sessions, messages, documents, failed queries, concept maps | Postgres since Day 14: Supabase `rag` in production (from v0.2.2), the compose Postgres's `rag` locally (Docker backend and venv). Both started empty — nothing was copied. The old SQLite files are unused: `backend/data/app.db` (stamped Day 13), the Docker `data` volume, and the backups `backend/data/app.backup-2026-11-11.db`, `app.docker-backup-2026-11-11.db` | yes |
 | Local Postgres | compose `postgres` service, named volume `pgdata`, host port 5433: database `rag` (the app's dev data, disposable), `rag_test` (the suite's, wiped every run) and `rag_eval` (the eval's, Day 15); schema `rag`, role `rag_app` in both; `scripts/postgres/init-rag-schema.sh` (re-runnable since Day 14) creates them | yes (volume) |
-| Supabase | existing project (`ap-south-1`): schemas `rag` (production since v0.2.2; at `21f0595f83d5`, v0.3.0) and `rag_staging` (at `1e74b84340ae`, one behind head `c9988b86e73e` (Day 20) until the v0.4.0 runbook's step 0; the owner applied `21f0595f83d5` and `1e74b84340ae` on 2026-11-20, `alembic check` clean. Until then it was at `500c410270f5` — Day 16's staging migration had never run, although the Day 16 / 17 briefs said it had); `vector` in `extensions` | yes |
+| Supabase | existing project (`ap-south-1`): schemas `rag` (production since v0.2.2; at `c9988b86e73e` since v0.4.0, 2026-12-05) and `rag_staging` (at `c9988b86e73e`, upgraded by the owner in the v0.4.0 runbook's step 0; earlier the owner applied `21f0595f83d5` and `1e74b84340ae` on 2026-11-20, `alembic check` clean. Until then it was at `500c410270f5` — Day 16's staging migration had never run, although the Day 16 / 17 briefs said it had); `vector` in `extensions` | yes |
 | Uploaded files | `FileStorage` (Day 15) under the key `uploads/{user_id}/{uuid}{ext}` (older rows: flat `uploads/<name>`), held in `Document.file_path`; display name in `Document.file_name`. Local backend: relative to the CWD (`backend/`); Docker: named volume `uploads` at `/app/backend/uploads`. Supabase: private bucket `rag-prod` (Render, since v0.3.0) / `rag-staging` | yes (on Render since v0.3.0; before it, files on Render's disk were lost on every restart while the row survived — an identical re-upload re-links it) |
 | Chunks: text, embedding (halfvec 3072), full-text `tsv`, metadata | Postgres `document_chunks` (Day 15; replaced in-memory FAISS + BM25) | yes |
 | L1 retrieval cache (≤ 256 entries) | instance dict on the one shared `RetrievalService` (Day 9), key `(user_id, query, doc_version, include_web, scope.cache_key)` (Day 17; the scope since Day 18) | no |
@@ -596,6 +653,13 @@ semantic_cache:{user_id}                           SEMANTIC_CACHE  no TTL     on
                                                                               / p:<id>[:i<instructions hash>])
                                                    Render: 0)
 ```
+
+**Staging shares production's Render Key Value (Day 21, Decision 3A: one free Key Value per workspace).**
+Production uses DB 0 for all three keys; staging uses **DB 2** (`REDIS_URL`) and **DB 3**
+(`SEMANTIC_CACHE_REDIS_URL`). `rag_staging`'s user ids overlap production's, so the DB index is what keeps
+a staging user from reading a production user's `semantic_cache:{id}` (G9). On that Key Value **only
+`FLUSHDB` on DB 2 or 3 is ever allowed — never `FLUSHALL`**, which would wipe production's caches too.
+Memory (25 MB) and connections (50) are shared, so a staging burst can evict production cache entries.
 
 **Legacy key (pre–Day 1):** `semantic_cache_entries` held every user's entries in one list.
 The code no longer reads it, but it still holds leaked data. Delete it on **both DB 0 and DB 1**,
@@ -687,7 +751,7 @@ so a Gemini outage fails fast instead of stacking retries. State is per process.
 
 ## Claude Code Setup
 
-- **Skills** (`.claude/skills/`, user-invoked only): `/run-day <N>` reads Day N of `docs/timeline.md`, writes a brief to `docs/briefs/dayNN.md`, stops for approval, then implements checkpoint by checkpoint — the default way to start a day; `/run-item <ID>` does the same for a single tracker item outside the timeline; `/pre-commit` runs checks and reports, with no git writes; `/ship commit "day NN - …"` / `/ship merge` is the only skill that writes to git — commit + push + draft PR + watch CI, or merge a green PR into `develop` with a merge commit — with a safety scan (no `.env`, runtime data, `*.db` or secret-looking lines staged) and an explicit "yes" before every commit and merge. Releases (`develop` → `master` + tag) stay manual.
+- **Skills** (`.claude/skills/`, user-invoked only): `/run-day <N>` reads Day N of `docs/timeline.md`, writes a brief to `docs/briefs/dayNN.md`, stops for approval, then implements checkpoint by checkpoint — the default way to start a day; `/run-item <ID>` does the same for a single tracker item outside the timeline; `/pre-commit` runs checks and reports, with no git writes; `/ship commit "day NN - …"` / `/ship merge` is the only skill that writes to git — commit + push + draft PR + watch CI, or merge a green PR into `develop` with a merge commit — with a safety scan (no `.env`, runtime data, `*.db` or secret-looking lines staged) and an explicit "yes" before every commit and merge. The release PR (`develop` → `master`) stays manual; tagging, the production deploy and the GitHub Release are `release.yml`'s (Day 22).
 - **Hooks** (`.claude/settings.json` → `.claude/hooks/*.py`): destructive-command guard (Bash and PowerShell; since Day 13 `alembic downgrade` is allowed only against a temp SQLite file or a local Postgres — the real `app.db`, the default, Supabase and any unreadable `DATABASE_URL` stay blocked), session-start context (git state and In Progress items), ruff check on edited `.py` files (rules from `ruff.toml`, the same set CI enforces), and reminders after editing this repo's trap files.
 - **Workflow, anchor and resume prompts:** `docs/claude-cheatsheet.md`.
 

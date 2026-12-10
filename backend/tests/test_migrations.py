@@ -4,6 +4,7 @@ Day 15: on the suite's own Postgres _test database (SQLite can't hold document_c
 downgrade it always finish by upgrading back to head, so every other test still finds a migrated
 database; conftest's downgrade base + upgrade head runs the whole path once more before each run.
 """
+import logging
 from typing import Iterator
 
 import pytest
@@ -17,8 +18,16 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db import models  # noqa: F401  (registers every table on Base.metadata)
 from app.db.base import Base
-from app.db.migrations import SchemaNotAtHead, alembic_config, assert_schema_at_head, head_revision
+from app.db.migrations import (
+    SchemaNotAtHead,
+    SchemaState,
+    alembic_config,
+    check_schema_at_startup,
+    head_revision,
+    is_known_revision,
+)
 from app.db.session import engine
+from app.db.upgrade import upgrade_unless_ahead
 from tests.conftest import redis_server
 
 
@@ -144,11 +153,88 @@ def test_app_refuses_an_unmigrated_database(at_head_afterwards: None) -> None:
     command.downgrade(alembic_config(), "base")
 
     with pytest.raises(SchemaNotAtHead, match="alembic upgrade head"):
-        assert_schema_at_head(engine)
+        check_schema_at_startup(engine)
+
+
+def stamp(revision: str) -> None:
+    """Rewrite alembic_version only (no DDL): enough to test how a revision is classified."""
+    with engine.begin() as connection:
+        connection.execute(text("update alembic_version set version_num = :v"), {"v": revision})
+
+
+@pytest.fixture
+def restamp_head_afterwards() -> Iterator[None]:
+    yield
+    head = head_revision()
+    assert head is not None
+    stamp(head)
+
+
+# Not a real revision id, and not a prefix of one: what a newer release would have written.
+NEWER_REVISION = "ffffffffffff"
+
+
+def test_app_starts_on_a_newer_schema_with_a_warning(
+    restamp_head_afterwards: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Day 22: the previous image after a Render rollback finds the next release's revision.
+    stamp(NEWER_REVISION)
+
+    with caplog.at_level(logging.WARNING, logger="app.db.migrations"):
+        status = check_schema_at_startup(engine)
+
+    assert status.state is SchemaState.AHEAD
+    assert status.current == NEWER_REVISION
+    assert "NEWER than this code" in caplog.text and NEWER_REVISION in caplog.text
+
+
+def test_app_refuses_a_known_older_revision(restamp_head_afterwards: None) -> None:
+    script = ScriptDirectory.from_config(alembic_config())
+    head = script.get_revision(head_revision())
+    assert isinstance(head.down_revision, str)
+    stamp(head.down_revision)
+
+    with pytest.raises(SchemaNotAtHead, match="behind"):
+        check_schema_at_startup(engine)
+
+
+def test_a_revision_prefix_is_not_a_known_revision() -> None:
+    # Alembic resolves a unique prefix to the full revision; a stored version must match exactly.
+    script = ScriptDirectory.from_config(alembic_config())
+    head = head_revision()
+    assert head is not None
+
+    assert is_known_revision(script, head)
+    assert not is_known_revision(script, head[:6])
+    assert not is_known_revision(script, NEWER_REVISION)
+
+
+def test_upgrade_tool_leaves_a_newer_schema_alone(
+    restamp_head_afterwards: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    # `alembic upgrade head` would raise "Can't locate revision" here and the rollback would never start.
+    stamp(NEWER_REVISION)
+
+    with caplog.at_level(logging.WARNING, logger="app.db.upgrade"):
+        state = upgrade_unless_ahead()
+
+    assert state is SchemaState.AHEAD
+    assert "not migrating" in caplog.text
+    with engine.connect() as connection:
+        assert connection.execute(text("select version_num from alembic_version")).scalar() == NEWER_REVISION
+
+
+def test_upgrade_tool_migrates_an_empty_database_to_head(at_head_afterwards: None) -> None:
+    # The image's CMD path, from nothing: what a fresh environment's first deploy runs.
+    command.downgrade(alembic_config(), "base")
+
+    assert upgrade_unless_ahead() is SchemaState.BEHIND
+    assert check_schema_at_startup(engine).state is SchemaState.AT_HEAD
+    assert upgrade_unless_ahead() is SchemaState.AT_HEAD
 
 
 def test_app_accepts_a_database_at_head() -> None:
-    assert_schema_at_head(engine)
+    assert check_schema_at_startup(engine).state is SchemaState.AT_HEAD
     with engine.connect() as connection:
         context = MigrationContext.configure(
             connection, opts={"version_table_schema": connection.execute(text("select current_schema()")).scalar()}

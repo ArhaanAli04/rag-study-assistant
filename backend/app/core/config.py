@@ -3,6 +3,7 @@
 Precedence (pydantic-settings): real environment variables > the repo-root .env > defaults below.
 Render and CI set real variables; locally the root .env fills in the rest.
 """
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -24,6 +25,8 @@ DEFAULT_SEMANTIC_CACHE_REDIS_URL = "redis://localhost:6379/1"
 DEFAULT_ALLOWED_ORIGINS = (
     "http://localhost:3000,http://localhost:8000,https://rag-study-assistant-chi.vercel.app"
 )
+# A pattern this broad would allow every site on the web, so a pattern that matches it is refused.
+UNRELATED_ORIGIN_PROBE = "https://example.com"
 
 
 class Settings(BaseSettings):
@@ -59,6 +62,15 @@ class Settings(BaseSettings):
     FRONTEND_URL: str = "http://localhost:3000"
     # A comma-separated string, not list[str]: pydantic-settings parses list fields as JSON.
     ALLOWED_ORIGINS: str = DEFAULT_ALLOWED_ORIGINS
+    # Day 21: staging only. Vercel preview URLs differ per branch and deployment, so the staging API
+    # accepts this project's preview hosts by pattern. Empty (production, dev) = exact list only.
+    # The pattern is a security boundary: *.vercel.app subdomains can be claimed by anyone.
+    ALLOWED_ORIGIN_REGEX: str = ""
+
+    # Set by Render on every deploy (all runtimes, Docker included): the deployed commit. /health
+    # reports it, so the post-deploy check can tell the new release from the old one still
+    # answering (Day 22). Public, not a secret; empty everywhere else.
+    RENDER_GIT_COMMIT: str = ""
 
     # Windows installs tesseract outside PATH, so the host .env points at the .exe. Unset,
     # pytesseract finds `tesseract` on PATH; the Docker image sets /usr/bin/tesseract anyway.
@@ -113,6 +125,23 @@ class Settings(BaseSettings):
             raise ValueError(f"DATABASE_URL must be a {POSTGRES_SCHEME}:// URL; got {scheme}://")
         return self
 
+    @model_validator(mode="after")
+    def _check_origin_regex(self) -> "Settings":
+        pattern = self.ALLOWED_ORIGIN_REGEX
+        if not pattern:
+            return self
+        # Starlette full-matches anyway; requiring the anchors keeps the intent readable in the
+        # setting itself, and a pattern copied into another tool stays anchored.
+        if not (pattern.startswith("^") and pattern.endswith("$")):
+            raise ValueError("ALLOWED_ORIGIN_REGEX must start with ^ and end with $")
+        try:
+            compiled = re.compile(pattern)
+        except re.error as exc:
+            raise ValueError(f"ALLOWED_ORIGIN_REGEX is not a valid regular expression: {exc}") from exc
+        if compiled.fullmatch(UNRELATED_ORIGIN_PROBE):
+            raise ValueError(f"ALLOWED_ORIGIN_REGEX is too broad: it matches {UNRELATED_ORIGIN_PROBE}")
+        return self
+
     @property
     def database_scheme(self) -> str:
         return self.DATABASE_URL.get_secret_value().split("://", 1)[0].lower()
@@ -134,6 +163,10 @@ class Settings(BaseSettings):
         # Explicit allowlist: with "*" and credentials, Starlette echoes back any Origin that
         # sends a cookie (G4). Stripped, because "https://x.app " would never match an Origin.
         return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def allowed_origin_regex(self) -> str | None:
+        return self.ALLOWED_ORIGIN_REGEX or None
 
 
 settings = Settings()

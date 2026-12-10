@@ -68,4 +68,9 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
 # SIGTERM directly (graceful shutdown instead of a 10 s kill on `docker stop`).
 # Migrations first, once per container start: a failed migration means the new version never
 # starts (&&), instead of serving against a half-migrated schema. One Render instance, so no race.
-CMD ["sh", "-c", "alembic -c /app/alembic.ini upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+# Day 22: `python -m app.db.upgrade` = `alembic upgrade head`, except that a schema newer than this
+# image (a Render rollback) is left alone with a warning instead of failing the start.
+# Day 21 (Decision 1A): this stays instead of a Render pre-deploy command, which free instances
+# don't offer. Move the migration to a pre-deploy command when the service goes to a paid plan or
+# more than one instance: N containers would run `alembic upgrade` concurrently (no lock).
+CMD ["sh", "-c", "python -m app.db.upgrade && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

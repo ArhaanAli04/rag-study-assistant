@@ -11,6 +11,8 @@ already tagged on another commit is refused before anything deploys. Entries bef
 Day 22 from the tags and the day briefs (`docs/briefs/`).
 
 ## [Unreleased]
+
+## [0.4.1] - 2026-12-11
 ### Added
 - Post-deploy checks: after every staging deploy a smoke test logs in as a test account, uploads a small
   PDF, asks one question about it in a streamed chat and cleans up; after a production release,

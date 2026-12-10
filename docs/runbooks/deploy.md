@@ -1,0 +1,196 @@
+# Deploy runbook
+
+How a change reaches staging and production, what checks it, and what to do when something breaks.
+Written on Day 22 (`docs/briefs/day22.md`); the setup of staging is in `docs/briefs/day21.md`.
+PowerShell from the repo root. Never print a URL that carries a key, a token or a password.
+
+## The environments
+
+| | Staging | Production |
+|---|---|---|
+| Render service | `rag-study-assistant-api-staging` (`render.yaml`) | `rag-study-assistant-api` (dashboard-managed) |
+| Deploys | `develop`, automatically, after CI ("After CI Checks Pass") | `master`, only through `release.yml` (Render's deploy hook). Render's Auto-Deploy is **Off** |
+| Data | `rag_staging`, bucket `rag-staging`, Redis DB 2/3 | `rag`, bucket `rag-prod`, Redis DB 0 |
+| Checked by | `post-deploy.yml`, job `staging smoke`: login, upload, one chat, clean up | `release.yml`, job `deploy`: `/health` reports the released commit |
+| GitHub environment | `api-staging`: secrets `SMOKE_EMAIL`, `SMOKE_PASSWORD`; variable `API_URL` | `api-production`: secret `RENDER_DEPLOY_HOOK`; variable `API_URL` |
+
+GitHub environment names are case-insensitive. Vercel owns `Preview` and `Production`, and Render owns
+`develop - rag-study-assistant-api-staging`, so ours are `api-staging` and `api-production`.
+
+## A change to staging
+
+1. A day's PR is merged into `develop`.
+2. CI runs on `develop`'s new commit. Render deploys staging once **every** check on that commit has passed.
+3. Render reports the deploy to GitHub as a Deployment. On `success`, `post-deploy.yml` runs the smoke
+   (`backend/scripts/smoke.py`):
+   - `/health` must report the deployed commit;
+   - log in as the smoke account;
+   - remove leftovers of an earlier run;
+   - upload a one-page PDF holding a random codeword;
+   - ask for the codeword in a new streamed chat;
+   - check the frames, the sources and the answer;
+   - delete the chat and the document.
+4. On a failed deploy (`failure` / `error`) or a failed smoke, an issue **"Post-deploy check failed:
+   api-staging"** opens (label `deploy-check`). The next passing smoke closes it.
+
+Look at it: `gh run list --workflow post-deploy.yml --limit 5`, and `gh run view <id> --log` for a run.
+Every step prints one line (`upload ok 830 ms status new, 1 chunk(s)` or `SMOKE FAILED at upload: HTTP 503`).
+
+## A release to production
+
+1. **Release PR** (`develop` → `master`, merge commit, never squash): its last commit on `develop` turns
+   `## [Unreleased]` in `CHANGELOG.md` into `## [X.Y.Z] - YYYY-MM-DD`. MINOR for a timeline release,
+   PATCH for a hotfix.
+2. Merge it. CI runs on `master`'s merge commit.
+3. When CI succeeds, `release.yml` runs, in this order:
+   1. **version and tag**: tags the commit `vX.Y.Z` from `CHANGELOG.md`. If that version is already
+      tagged on another commit, it stops here and **nothing deploys** (fix: bump the changelog, merge
+      again). A re-run on the same commit continues.
+   2. **deploy to production**: calls Render's deploy hook with `?ref=<that commit>` (Render deploys that
+      exact commit, not "the latest on master"), then waits up to 20 minutes for `/health` to report it.
+   3. **GitHub Release**: the changelog section plus GitHub's list of merged PRs since the previous tag.
+      Published only after the deploy is verified, so a notes problem never blocks a deploy.
+   4. **notify**: issues "Post-deploy check failed: api-production" (deploy) and "Release failed:
+      master" (tag, notes). A later passing run closes them.
+4. Vercel deploys the frontend from `master` on its own, as before.
+
+Look at it: `gh run list --workflow release.yml --limit 3`, `gh release view vX.Y.Z`,
+`gh workflow run post-deploy.yml -f target=api-production` (what is live now).
+
+### Why production deploys through `release.yml`, not "After CI Checks Pass"
+
+Render's "After CI Checks Pass" waits for **all** checks on a commit:
+> "Render waits for a new commit's CI checks to complete before triggering a deploy. If *all* checks
+> pass, Render proceeds with the deploy." … Render does not deploy if "at least one CI check fails".
+> (render.com/docs/deploys, "Integrating with CI")
+
+Checks come from GitHub Actions and other apps on the checks API, with no exception for checks that
+branch protection doesn't require. A pending check has no documented timeout, and it isn't documented
+whether checks that attach to the commit after CI finishes count.
+
+Every GitHub Actions run on `master`'s commit is a check on that commit. That includes a `workflow_run`
+run started by CI. A job that **waits for the deploy** would then be a check that the deploy **waits
+for**. The job times out, its check fails, and production never deploys. A failing tagging step would
+also block the deploy.
+
+So production's Auto-Deploy is **Off**, and `release.yml` triggers the deploy itself, after CI succeeded:
+- "Production deploys only after CI passes" still holds;
+- nothing Render waits for can depend on the deploy.
+
+Render's deploy hook accepts the commit:
+> "You can specify a commit SHA to deploy by appending the `ref` query parameter to your deploy hook URL."
+> (render.com/docs/deploy-hooks)
+
+The hook URL is a secret ("Your deploy hook URL is a secret!"). It lives only in `api-production`; the
+workflow never echoes it and runs `curl -fsS` without `-v`. If it leaks: Render → production → Settings
+→ Deploy Hook → **Regenerate hook**, then replace the secret.
+
+Staging keeps "After CI Checks Pass": its checker is triggered by Render's own deploy event, after the
+deploy, so nothing it waits for depends on it.
+
+## When a check fails
+
+**"Post-deploy check failed: api-staging"**
+1. Open the run linked in the issue. The failing step is named: `health`, `login`, `cleanup`, `upload`,
+   `chat` or `delete`.
+2. Typical causes:
+   - `health`: the deploy didn't finish, or the old commit is still answering;
+   - `login`: the smoke account or its secrets changed;
+   - `upload` 503: storage; `upload` 502: Gemini embeddings;
+   - `chat`: an error frame, the PDF not cited, or the codeword missing (retrieval or generation).
+3. Fix it on a branch → PR → `develop`. The next deploy's smoke closes the issue.
+4. To re-check what is live without a deploy: `gh workflow run post-deploy.yml -f target=api-staging`.
+   A manual run that passes also closes the issue.
+
+**"Post-deploy check failed: api-production"**
+- The deploy never reported the commit. Check Render → production → Events and the deploy log.
+- If the previous release is still live and fine, you have time: fix forward.
+- If production is broken, roll back (below).
+
+**"Release failed: master"**
+- The tag step refused (no version bump; nothing deployed) or the notes step failed (the deploy is done).
+- Bump the changelog and merge again, or re-run the failed job: `gh run rerun <run id> --failed`.
+
+**A failed smoke leaves a failed check on `develop`'s commit.** If you then redeploy staging after a
+settings change, Render may refuse it because of that check (not documented either way). Use **Manual
+Deploy → Deploy latest commit**: a manual deploy isn't gated by checks.
+
+## Rollback (production)
+
+When: production is broken by a release, and a fix will take longer than a rollback.
+
+1. Render → `rag-study-assistant-api` → **Events** → the previous **Deploy live** for the last good
+   commit → **Rollback**.
+   - A rollback reuses that deploy's image **and its environment variables** (render.com/docs/rollbacks),
+     so variables changed since then are rolled back too.
+   - Render then turns Auto-Deploy off. It is **already off**, so there is nothing to re-enable. The
+     next release still deploys through `release.yml`.
+2. Check it: `gh workflow run post-deploy.yml -f target=api-production`, then look at the run's
+   `commit` line; it must be the good commit.
+3. Fix forward:
+   - `hotfix/<slug>` from `master`;
+   - a PATCH entry in `CHANGELOG.md`;
+   - PR into `master` → `release.yml` tags, deploys and verifies it;
+   - then a PR `master` → `develop`.
+
+**Across a migration.** The rolled-back image starts on the newer schema because:
+- `python -m app.db.upgrade` leaves a schema newer than the code alone (a warning, exit 0);
+- the app's startup check (`check_schema_at_startup`) accepts it with a warning.
+
+That works only when:
+1. **The image you roll back to is v0.4.1 or later.** v0.4.0 and older refuse any newer schema
+   ("Can't locate revision"), and Render keeps the broken release live. Before v0.4.1, a rollback across
+   a migration is not possible: fix forward.
+2. **The newer migration is backward compatible** (next section). Otherwise the old code fails on the new
+   schema, in requests instead of at startup.
+
+**Last resort, data:**
+- `alembic downgrade` destroys what was written since: the projects downgrade drops every `project_id`.
+  It is not the rollback plan.
+- To recover data, restore the dump taken before the release (`pg_restore --clean --schema=rag`; the
+  backup step and its working PowerShell form are in `docs/briefs/day20.md`, "Release runbook v0.4.0",
+  step 1).
+- Take that dump before every release that has a migration.
+
+## Migrations stay backward compatible for one release (expand/contract)
+
+After a rollback, the previous release runs on the newer schema. So a revision's `upgrade()` may only
+**expand**:
+- new tables, new indexes;
+- new columns that are nullable or have a `server_default`;
+- relaxing a constraint (`nullable=True`).
+
+These **contract** and break the previous release. They wait one release, until no running release uses
+the old shape:
+- `drop_table`, `drop_column`;
+- renames (`rename_table`, `alter_column(new_column_name=…)`);
+- `add_column` with `nullable=False` and no `server_default` (the old code's INSERTs omit the column);
+- `alter_column(…, nullable=False)`.
+
+`backend/tests/test_migration_policy.py` fails on any of these in a revision newer than `c9988b86e73e`
+(head at v0.4.0), unless the call carries `# contract: <why it is safe now>` on its line or the line
+above. A typical change takes two releases:
+1. Release N adds the new column (nullable), writes both shapes, backfills.
+2. Release N+1 reads only the new shape, then drops the old column with `# contract:`.
+
+`op.execute()` with raw SQL isn't inspected: review it by hand against the same rules.
+
+## Owner setup (once)
+
+Done in `docs/briefs/day22.md`, "Owner runbook".
+- Staging smoke account, environments, secrets and variables.
+- Production's deploy hook secret.
+- Production Auto-Deploy → Off, set **after** the hook secret exists.
+
+## Commands
+
+```powershell
+gh run list --workflow post-deploy.yml --limit 5      # staging smokes (and skipped Vercel events)
+gh run list --workflow release.yml --limit 3          # releases
+gh run view <run id> --log                            # one run's output
+gh run rerun <run id> --failed                        # re-run failed jobs (a release re-run deploys the same commit again)
+gh workflow run post-deploy.yml -f target=api-staging     # smoke what staging runs now
+gh workflow run post-deploy.yml -f target=api-production  # /health of production now (any commit)
+gh issue list --label deploy-check                    # open deploy problems
+gh release list --limit 5
+```

@@ -17,7 +17,7 @@ from app.api.routes import auth, chat, concepts, documents, feedback, health, pr
 from app.core.config import settings
 from app.core.logging import setup_logging
 from app.core.request_id import RequestIdMiddleware
-from app.db.migrations import assert_schema_at_head
+from app.db.migrations import check_schema_at_startup
 from app.db.session import engine
 from app.services.container import build_services
 
@@ -28,11 +28,12 @@ ROUTERS = (health, auth, users, documents, projects, chat, sessions, feedback, q
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    # Alembic owns the schema (T2): migrations run as their own step (`alembic upgrade head`, before
-    # uvicorn in Docker). The app never migrates; it refuses to start on a database that isn't at
-    # head, so a missing column is a clear startup error, not a 500 in someone's request.
-    assert_schema_at_head(engine)
-    logger.info("Database schema is at head")
+    # Alembic owns the schema (T2): migrations run as their own step (`python -m app.db.upgrade`,
+    # before uvicorn in Docker). The app never migrates; it refuses to start on a database behind
+    # head, so a missing column is a clear startup error, not a 500 in someone's request. A newer
+    # schema (a rollback, Day 22) starts with a warning.
+    status = check_schema_at_startup(engine)
+    logger.info("Database schema: %s (%s)", status.state.value, status.describe())
     started = time.perf_counter()
     app.state.services = build_services()
     logger.info(f"Services built in {time.perf_counter() - started:.2f}s")

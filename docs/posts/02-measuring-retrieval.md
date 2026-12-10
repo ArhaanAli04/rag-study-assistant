@@ -33,7 +33,7 @@ touching retrieval, I built a harness to measure it — here are the baseline nu
 ## Draft — post text (final, scheduled for 2026-12-08)
 
 Images, in this order: `post02-before-after.png`, `post02-code-card.png`,
-`post02-retrieval-to-answers.png` (rendered from `docs/posts/templates/`, PNGs in `docs/posts/assets/`).
+`post02-retrieval-to-answers.png` (rendered from `docs/posts/templates/`, PNGs in `docs/posts/assets/framed/`).
 
 Owner's final text, saved verbatim on 2026-12-05 (only the paste's soft line wraps were rejoined):
 

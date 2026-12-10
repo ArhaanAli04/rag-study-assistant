@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     # The pattern is a security boundary: *.vercel.app subdomains can be claimed by anyone.
     ALLOWED_ORIGIN_REGEX: str = ""
 
+    # Set by Render on every deploy (all runtimes, Docker included): the deployed commit. /health
+    # reports it, so the post-deploy check can tell the new release from the old one still
+    # answering (Day 22). Public, not a secret; empty everywhere else.
+    RENDER_GIT_COMMIT: str = ""
+
     # Windows installs tesseract outside PATH, so the host .env points at the .exe. Unset,
     # pytesseract finds `tesseract` on PATH; the Docker image sets /usr/bin/tesseract anyway.
     TESSERACT_PATH: str | None = None

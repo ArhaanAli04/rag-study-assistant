@@ -25,8 +25,8 @@ should scope everything.
 8. Lesson + repo link
 
 ## Visuals needed
-- [x] Code card: the before/after lookup filter — `docs/posts/assets/post01-code-card-falsy-zero.png`
-- [x] Screenshot: two accounts, the same question, each sees only its own PDF — framed: `docs/posts/assets/post01-two-accounts-framed.png` (raw capture: `post01-day03-two-account-isolation.png`)
+- [x] Code card: the before/after lookup filter — `docs/posts/assets/framed/post01-code-card-falsy-zero.png`
+- [x] Screenshot: two accounts, the same question, each sees only its own PDF — framed: `docs/posts/assets/framed/post01-two-accounts-framed.png` (raw capture: `post01-day03-two-account-isolation.png`)
 - [ ] Optional third image: diagram of one shared cache list (before) vs. one list per user (after)
 
 ## Draft — post text (final, 2026-11-15)

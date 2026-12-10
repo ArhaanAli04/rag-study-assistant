@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Post 03 re-upload reindexed</title>
+<link rel="stylesheet" href="brand.css">
+<style>
+  body { padding: 60px; }
+  .stack { gap: 32px; }
+
+  /* Two crops of the 3834×1893 Documents-page screenshot taken after the v0.3.0 release. */
+  .shot { background-image: url("../assets/post03-reupload-reindexed.png"); background-repeat: no-repeat; }
+  /* Both crops are x 506–1935 at s = 0.6718, so text is the same size in both windows. */
+  .shot { background-size: 2576px 1272px; }
+  /* Page title + the "searchable again" notice (y 156–543); the notice box fades out on the right. */
+  .shot.notice {
+    height: 260px; background-position: -340px -105px;
+    -webkit-mask-image: linear-gradient(to right, #000 85%, transparent 100%);
+    mask-image: linear-gradient(to right, #000 85%, transparent 100%);
+  }
+  /* "Your Documents (1)" and the document card (y 1488–1893). */
+  .shot.card { height: 272px; background-position: -340px -1000px; }
+</style>
+</head>
+<body>
+  <main class="stack">
+    <section class="window after">
+      <div class="bar">
+        <div class="dots"><span></span><span></span><span></span></div>
+        <div class="title">After the move to Postgres · <b>searchable again</b></div>
+      </div>
+      <div class="shot notice"></div>
+    </section>
+
+    <section class="window">
+      <div class="bar">
+        <div class="dots"><span></span><span></span><span></span></div>
+        <div class="title">Your documents · <b>same file, re-indexed</b></div>
+      </div>
+      <div class="shot card"></div>
+    </section>
+  </main>
+</body>
+</html>

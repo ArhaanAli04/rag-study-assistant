@@ -1,0 +1,91 @@
+# Changelog
+
+What changed for users and operators, release by release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
+versions: [SemVer](https://semver.org/) (MINOR for timeline releases, PATCH for hotfixes, below 1.0.0 until launch).
+
+How a release works (since Day 22, `docs/runbooks/deploy.md`): the release PR (`develop` → `master`) turns
+`## [Unreleased]` into `## [X.Y.Z] - YYYY-MM-DD`. Once CI passes on `master`, `release.yml` tags `vX.Y.Z`,
+deploys that exact commit to production, waits for `/health` to report it, then publishes a GitHub Release
+with this section plus the generated list of merged pull requests. A `master` commit whose newest version is
+already tagged on another commit is refused before anything deploys. Entries before 0.4.1 were written on
+Day 22 from the tags and the day briefs (`docs/briefs/`).
+
+## [Unreleased]
+### Added
+- Post-deploy checks: after every staging deploy a smoke test logs in as a test account, uploads a small
+  PDF, asks one question about it in a streamed chat and cleans up; after a production release,
+  `/health` must report the released commit. A failed check opens a `deploy-check` issue, and the next
+  passing check closes it.
+- Release automation: `release.yml` tags, deploys, verifies and publishes the GitHub Release from this
+  file.
+- `GET /health` reports the deployed commit (`commit`).
+- `docs/runbooks/deploy.md`: how changes reach staging and production, rollback, and the migration rules.
+### Changed
+- Production deploys are triggered by `release.yml` through Render's deploy hook (the service's
+  Auto-Deploy is off), instead of Render's "After CI Checks Pass".
+- The container migrates with `python -m app.db.upgrade`: a database schema newer than the code (the
+  previous release after a rollback) starts with a warning instead of failing, so Render's Rollback works
+  across a backward-compatible migration. A test refuses migrations that would break the previous release
+  unless marked `# contract:`.
+
+## [0.4.0] - 2026-12-05
+### Added
+- Projects: one per course, with its own files, instructions, chats, concept maps and quizzes. A project
+  chat searches only that project's files; a chat outside projects searches only unassigned files.
+- Projects pages (`/projects`, `/projects/:id`), upload into a project, move files and chats between
+  projects, a sidebar filter and title search, "Project: X" in chat exports.
+- Concept maps and quizzes from one project's files ("Search in", "Questions from"); a quiz shows which
+  files and pages it is based on.
+### Changed
+- The open chat is kept in the URL (`/chat?session=<id>`), so a refresh keeps it.
+### Fixed
+- Server times shown hours early on four screens (naive UTC read as local time).
+
+## [0.3.1] - 2026-11-17
+### Fixed
+- Health checks timed out during long chats and uploads, and Render restarted the instance: blocking
+  work moved off the event loop, and no database connection is held while embedding (B14).
+
+## [0.3.0] - 2026-11-17
+### Added
+- Search and uploaded files survive restarts and deploys: chunks and vectors in Postgres (pgvector +
+  full-text search), files in Supabase Storage.
+- Concept maps from your own documents, with file and page on every node; topics your documents don't
+  cover are refused.
+- Re-uploads report new / changed / unchanged / re-indexed; deleting a document removes every version,
+  its chunks and its files.
+### Changed
+- Faster uploads (stored vectors of identical text are reused) and fewer database round trips per chat
+  turn (33 → 11).
+
+## [0.2.2] - 2026-11-13
+### Changed
+- Production runs on Postgres (Supabase) instead of SQLite on Render's ephemeral disk: accounts, chats
+  and documents survive deploys and restarts.
+### Security
+- Cached answers could reach a new user who received a reused user id; the caches were flushed and ids
+  are never reused on Postgres (G9).
+
+## [0.2.1] - 2026-11-11
+### Changed
+- Answers come from `gemini-3.5-flash-lite` (higher free-tier quota; passed the generation eval).
+### Fixed
+- Vector search ranked results backwards (distances fused as similarities); Hit@5 0.782 → 0.909 on the
+  retrieval eval (B8).
+
+## [0.2.0] - 2026-11-08
+### Changed
+- Docker images and compose stack, CI on every pull request, the backend restructured into one package,
+  unused dependencies removed (Days 4–10). No user-visible change intended.
+### Fixed
+- Concept-map generation failed whenever a node had no sources (B4); the "step-by-step" answer mode got
+  the detailed prompt.
+
+## [0.1.1] - 2026-11-01
+### Fixed
+- The Vercel production build of the frontend.
+
+## [0.1.0] - 2026-11-01
+### Security
+- Answers, uploaded files and caches are separated per user (G6, G7); secrets are redacted from logs
+  (G8); a prompt-injection phrase guard (G1); deleting an account removes all of its data (B1).

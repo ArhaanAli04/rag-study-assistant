@@ -1,0 +1,148 @@
+# Post-deploy checks (Day 22). Render's "live" only means /health answered; this checks the app works.
+#
+# - staging: Render reports every staging deploy to GitHub as a Deployment in environment
+#   "develop - rag-study-assistant-api-staging" (created through the owner's Render↔GitHub link, so
+#   unlike GITHUB_TOKEN's events it triggers workflows). On `success` the full smoke runs
+#   (backend/scripts/smoke.py: login, upload a PDF, one streamed chat, clean up); on `failure` / `error`
+#   the job fails at once. Every other deployment_status (Vercel's Preview / Production, in_progress)
+#   skips at the job's `if:`, quietly.
+# - production: checked automatically by release.yml, which deploys a release and then waits for /health
+#   to report its commit. Here only on demand (workflow_dispatch), for "what is live now?".
+#   Not on workflow_run: a run on master's commit is a check on that commit, and while production used
+#   Render's "After CI Checks Pass" (which waits for *all* checks) a check waiting for the deploy could
+#   never pass. docs/runbooks/deploy.md, "Why production deploys through release.yml".
+# - notify: a failed check opens (or comments on) a `deploy-check` issue for that environment; a check
+#   that actually ran and passed closes it. A skipped check never closes anything.
+#
+# Secrets and URLs live in the GitHub environments api-staging / api-production (not Vercel's
+# "Production": environment names are case-insensitive).
+#
+# Security: deployment_status can only come from someone with write access (Render, for the owner), so
+# no pull request's code ever runs here with these secrets.
+name: Post-deploy
+
+on:
+  deployment_status:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Which deployed API to check (what is live now, any commit)
+        type: choice
+        options: [api-staging, api-production]
+
+permissions:
+  contents: read
+
+jobs:
+  staging:
+    name: staging smoke
+    if: >-
+      (github.event_name == 'deployment_status'
+        && github.event.deployment.environment == 'develop - rag-study-assistant-api-staging'
+        && contains(fromJSON('["success", "failure", "error"]'), github.event.deployment_status.state))
+      || (github.event_name == 'workflow_dispatch' && inputs.target == 'api-staging')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: api-staging
+    # Two deploys close together must not run against the one smoke account at the same time.
+    concurrency:
+      group: post-deploy-api-staging
+      cancel-in-progress: false
+    steps:
+      - name: Render reported a failed deploy
+        if: github.event_name == 'deployment_status' && github.event.deployment_status.state != 'success'
+        env:
+          STATE: ${{ github.event.deployment_status.state }}
+          SHA: ${{ github.event.deployment.sha }}
+        run: |
+          echo "::error::Render reports the staging deploy of ${SHA:0:7} as '${STATE}'. Check staging's Events and deploy log."
+          exit 1
+
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            backend/scripts
+            requirements.txt
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      # httpx only, at the lock's versions (it and its dependencies): the smoke never imports the app.
+      - name: Install httpx
+        run: |
+          python -m pip install --upgrade pip
+          pip install httpx -c requirements.txt
+
+      - name: Smoke
+        working-directory: backend
+        env:
+          API_URL: ${{ vars.API_URL }}
+          SMOKE_EMAIL: ${{ secrets.SMOKE_EMAIL }}
+          SMOKE_PASSWORD: ${{ secrets.SMOKE_PASSWORD }}
+          # Empty for a manual run: then whatever is live is checked.
+          EXPECT_COMMIT: ${{ github.event.deployment.sha }}
+        run: |
+          if [ -z "$API_URL" ]; then echo "::error::Variable API_URL is not set in environment api-staging"; exit 1; fi
+          args=(--base-url "$API_URL" --wait 180)
+          if [ -n "$EXPECT_COMMIT" ]; then args+=(--expect-commit "$EXPECT_COMMIT"); fi
+          python -m scripts.smoke "${args[@]}"
+
+  production:
+    name: production health
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'api-production'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: api-production
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            backend/scripts
+            requirements.txt
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install httpx
+        run: |
+          python -m pip install --upgrade pip
+          pip install httpx -c requirements.txt
+
+      # Any commit: this answers "is production up, and which commit is it running?". The free instance
+      # may be asleep, so a minute for the cold start.
+      - name: Health
+        working-directory: backend
+        env:
+          API_URL: ${{ vars.API_URL }}
+        run: |
+          if [ -z "$API_URL" ]; then echo "::error::Variable API_URL is not set in environment api-production"; exit 1; fi
+          python -m scripts.smoke --base-url "$API_URL" --health-only --wait 120
+
+  notify:
+    name: notify
+    needs: [staging, production]
+    if: always() && (needs.staging.result != 'skipped' || needs.production.result != 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      COMMIT: ${{ github.event.deployment.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Open, update or close the deploy-check issue
+        run: |
+          bash .github/scripts/deploy-check-issue.sh "Post-deploy check failed: api-staging" "${{ needs.staging.result }}" "$COMMIT" "$RUN_URL"
+          bash .github/scripts/deploy-check-issue.sh "Post-deploy check failed: api-production" "${{ needs.production.result }}" "$COMMIT" "$RUN_URL"

@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Post 10 sidebar filter</title>
+<link rel="stylesheet" href="brand.css">
+<style>
+  body { padding: 60px; }
+
+  /* The sidebar screenshot is narrow (858×1860), so the window is narrower than the usual 960 px.
+     Crop: the filter, the search box and the two chats (x 0–820, y 610–1650), s = 0.8. */
+  .window { width: 656px; align-self: center; }
+  .shot {
+    height: 832px;
+    background-image: url("../assets/post10-sidebar-filter.png");
+    background-repeat: no-repeat;
+    background-size: 686px 1488px;
+    background-position: 0 -488px;
+  }
+</style>
+</head>
+<body>
+  <main class="stack">
+    <section class="window after">
+      <div class="bar">
+        <div class="dots"><span></span><span></span><span></span></div>
+        <div class="title">Chats · <b>filtered by project</b></div>
+      </div>
+      <div class="shot"></div>
+    </section>
+  </main>
+</body>
+</html>

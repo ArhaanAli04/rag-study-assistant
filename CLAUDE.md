@@ -31,24 +31,27 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  b20830a (Day 21 runbook steps 2-5) on feature/day21-cd-closeout, draft PR #33 into develop, CI
-              green; Day 21's code is PR #32, merged into develop as aa70f13
+Last commit:  77ad83d (Day 22 checkpoint 4: release.yml, changelog, deploy runbook) on
+              feature/day22-release-automation, draft PR #35 into develop, CI green on all 4 commits
 Pushed:       master = v0.4.0 (annotated tag v0.4.0 on b3fe40e, release PR #31, 2026-12-05; v0.3.1 = tag on
-              24e4e4a). develop = aa70f13 (Day 21, PR #32). Production = v0.4.0: projects, project-scoped
-              chat / maps / quizzes; Supabase rag and rag_staging both at c9988b86e73e
-Deploys:      Production rag-study-assistant-api (Render free, Singapore, master, dashboard-managed): Day 22 →
-              Auto-Deploy OFF; deploys only through release.yml (after CI on master: tag → Render deploy
-              hook ?ref=<commit> → /health reports it → GitHub Release), hook in GitHub env api-production.
-              Not "After CI Checks Pass": Render waits for ALL checks on a commit, and release.yml's own run is
-              one (docs/runbooks/deploy.md). The switch happens in the Day 22 owner runbook before v0.4.1;
-              until then it is still After CI Checks Pass (set 2026-12-06, never exercised). Staging rag-study-assistant-api-staging LIVE since 2026-12-06 (render.yaml,
+              24e4e4a). develop = a468697 (Day 21 close-out, PR #33). Production = v0.4.0: projects,
+              project-scoped chat / maps / quizzes; Supabase rag and rag_staging both at c9988b86e73e
+Deploys:      Production rag-study-assistant-api (Render free, Singapore, master, dashboard-managed):
+              Auto-Deploy OFF since 2026-12-10 (Day 22 owner runbook step 3, after the Deploy Hook was confirmed
+              and stored). It deploys only through release.yml (after CI on master: tag → Render deploy hook
+              ?ref=<commit> → /health reports it → GitHub Release) or a manual dashboard deploy. Not "After CI
+              Checks Pass": Render waits for ALL checks on a commit, and release.yml's own run is one
+              (docs/runbooks/deploy.md). GitHub environments (Day 22): api-staging (secrets SMOKE_EMAIL,
+              SMOKE_PASSWORD; var API_URL), api-production (secret RENDER_DEPLOY_HOOK; var API_URL). Staging
+              rag-study-assistant-api-staging LIVE since 2026-12-06 (render.yaml,
               develop, After CI Checks Pass): https://rag-study-assistant-api-staging.onrender.com, rag_staging +
               bucket rag-staging + rag-study-redis DB 2/3 (FLUSHDB 2/3 only, never FLUSHALL), own Gemini project,
               web search off, email login only (Google values are placeholders). Vercel: Preview →
               REACT_APP_API_URL = staging; Production + Development → production (until Day 21 every preview
               called production). Render PR Previews off
-Uncommitted:  Day 21 close-out on feature/day21-cd-closeout: brief step 6 + Outcome, post 9 line, this block.
-              docs/learning/ §14 updated (gitignored)
+Uncommitted:  Day 22 close-out on feature/day22-release-automation: brief (runbook fallback, steps 1–3
+              results, Outcome), post 9 line, this block. docs/learning/ §13 + §14 updated (gitignored).
+              Local rag (dev) holds two throwaway smoke accounts (ids 37, 38; their documents and chats deleted)
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
               Settings since Day 15), the v0.2.2 and v0.3.1 production dumps in backend/data/backups/, the Day 19 demo
               PDFs + generator in backend/data/demo/day19-live-check/;
@@ -109,7 +112,24 @@ Day 21:       CI-gated deploys + staging (no tracker ID) — DONE. CI: Node 24 a
               (2026-12-06): PR #33 merge a468697, CI green 1:45:15 PM IST → staging "Deploy live" 1:46 PM,
               production no new event (recorded Day 22). Suite
               456 → 475. Dropped: staging Langfuse, Google login on staging. GitHub environments → Day 22
-Next:         Day 22 (feature/day22-release-automation, brief docs/briefs/day22.md). Render hours 2026-12-09: meter
+Day 22:       Post-deploy checks, release automation, rollback (no tracker ID) — built; owner steps 4–7 pending.
+              post-deploy.yml: Render's deployment_status (staging, success/failure/error only; Vercel's events
+              skip) → backend/scripts/smoke.py: /health reports the deployed commit → login → cleanup → upload
+              a PDF with a random codeword → streamed chat must cite it and repeat the codeword → delete; a
+              failure opens a `deploy-check` issue, a run that passed closes it. release.yml (workflow_run of CI,
+              push to master): CHANGELOG.md version → tag (refuses an already-tagged version, nothing deploys)
+              → deploy hook ?ref=<exact commit> → /health commit within 20 min → GitHub Release → issues.
+              /health → {"status", "commit"} (RENDER_GIT_COMMIT). Rollback across a migration now works from
+              v0.4.1 on: python -m app.db.upgrade (image CMD) and check_schema_at_startup accept a NEWER schema
+              with a warning; test_migration_policy.py refuses drops / renames / NOT NULL without default after
+              c9988b86e73e unless `# contract:`. CHANGELOG.md (v0.1.0 …), docs/runbooks/deploy.md. Local smoke
+              PASSED ×2 (chat 70.6 s, then 4.2 s). Suite 475 → 521. Notes in docs/briefs/day22.md
+Next:         Commit the Day 22 close-out (/pre-commit, /ship commit), then the owner runbook in the brief:
+              step 4 /ship merge PR #35 = first staging smoke (paste staging Events' newest line; check that
+              /health's commit isn't "unknown"); 5 break staging (STORAGE_BUCKET=rag-staging-broken → smoke
+              fails, issue opens); 6 restore (Save only + Manual Deploy → Deploy latest commit → issue closes);
+              7 release v0.4.1 (changelog branch → release PR → release.yml; fallback in the brief if it
+              doesn't start in ~5 min). Record 4–7 at the start of Day 23. Render hours 2026-12-09: meter
               2.15 / 750 h (Dec 6: 0), pipeline minutes 5 / 500, no per-service breakdown, resets on the 1st
               ("Monthly Included Usage"); no suspension. One last look Dec 15: above ~300 h → suspend staging
               (Settings → Suspend, not delete). Open: B15 with B11 / B12
@@ -296,7 +316,7 @@ reply → 422. The response adds `project_name` and `sources` (file + pages). Pl
 - LLM retry with backoff (non-streaming) and a circuit breaker; user-friendly error messages
 - Docker images and docker-compose (backend, frontend, Redis)
 - CI on GitHub Actions (Day 6, `.github/workflows/ci.yml`): `backend` (Python 3.11, ruff, a Postgres service — `alembic upgrade head` + `alembic check` since Day 13, the whole offline pytest suite on it since Day 14 — no secrets), `frontend` (Node 24, `npm ci`, Jest, CRA build with `CI=true`), `docker` (both images, no push); required on `master` and `develop` by branch protection
-- Alembic as the only schema path (Day 13, T2): baseline `7cb8829683ab`, migrations before uvicorn (image `CMD`, compose dev command), startup refuses a database not at head
+- Alembic as the only schema path (Day 13, T2): baseline `7cb8829683ab`, migrations before uvicorn (image `CMD`, compose dev command; `python -m app.db.upgrade` since Day 22), startup refuses a database behind head and, since Day 22, accepts a newer one with a warning (rollback)
 - Postgres everywhere (Day 14): production on Supabase `rag` from v0.2.2, local dev on the compose Postgres. Accounts, sessions, messages, feedback, concept maps and document rows survive restarts and deploys (on Render they were wiped by every deploy, restart and idle spin-down before)
 
 ### Present but partial, stubbed, or broken (IDs → `docs/improvements.md`)
@@ -314,7 +334,7 @@ reply → 422. The response adds `project_name` and `sources` (file + pages). Pl
 - Token counting and budgets (C1); token-usage logging (CO4)
 - History-aware query rewriting (C2); retrieval-based conversation memory (C3)
 - Indirect prompt-injection defenses (G5); request tracing (O1)
-- Golden eval set + CI eval gate (E3); post-deploy checks, release automation, a rollback runbook (Day 22; CI-gated deploys and staging came on Day 21)
+- Golden eval set + CI eval gate (E3). (Post-deploy checks, release automation and the rollback runbook exist since Day 22: `post-deploy.yml`, `release.yml`, `docs/runbooks/deploy.md`; first live runs after the Day 22 merge)
 - Query expansion / HyDE (R3); agentic tool use (A1). (I1 — an ANN index with the user filter inside the query — exists since Day 15; CO3 — reuse of stored embeddings by content hash — since Day 16)
 - Rate limiting, refresh tokens, quiz persistence
 - Frontend tests beyond 20 files / 154 tests (Day 20): `components/MessageList.test.js`, `components/ChatWindow.test.js` (refusal and normal stream; Day 18: project picker, `project_id` only for new chats, header scope; Day 19: preselected project, fallback note, header link; Day 20: exports get the project name), `components/AccountSettingsModal.test.js`, `AccountDeletionFlow.test.js`, `pages/LoginPage.test.js` (login + App smoke test, Day 5), `pages/DocumentsPage.test.js` (upload notices, 502 error, "Not searchable yet" badge, Day 15; Day 18: project badge, upload into a project, filter, moves), `components/CreateMapForm.test.js`, `ConceptNodeDetails.test.js`, `MapListView.test.js` (Day 17), `SessionProjectModal.test.js`, `utils/accountDeletion.test.js` (Day 18), `pages/ProjectsPage.test.js`, `pages/ProjectDetailPage.test.js`, `pages/ChatPage.test.js` (URL → open chat), `components/ProjectEditors.test.js`, `utils/serverTime.test.js` (Day 19), `pages/QuizPage.test.js` (picker, `project_id`, sources, 422), `pages/ConceptMapPage.test.js` (`?map=` / `?project=`), `components/SessionSidebar.test.js` (filter, search, empty state), `utils/exportUtils.test.js` (project line) (Day 20; `CreateMapForm`, `MapListView`, `ProjectDetailPage` tests extended). `setupTests.js` sets `TextEncoder` for React Router in every file. Run with `cd frontend; npm test -- --watchAll=false`

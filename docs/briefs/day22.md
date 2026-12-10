@@ -564,12 +564,66 @@ gh run watch <run id>
 I check from here: tag `v0.4.1` on the merge commit, `gh release view v0.4.1`, production `/health`
 `commit`, no open `deploy-check` issue.
 
+**If `release.yml` doesn't start within ~5 minutes after CI passes on `master`:**
+- Check first: `gh run list --workflow release.yml --limit 1` shows nothing new for the merge commit.
+- The likely cause: GitHub didn't fire `workflow_run`. It fires only for a workflow file on the default
+  branch, so this is the first release that has it there.
+
+Then do the release by hand, in this order:
+1. Render → `rag-study-assistant-api` → **Manual Deploy** → **Deploy a specific commit** → the release
+   merge commit (the short SHA from `gh pr view <N> --json mergeCommit --jq .mergeCommit.oid`). Wait for
+   Events to show **Deploy live** for it.
+2. Tag it (annotated, on the fetched `origin/master` = the merge commit; no checkout):
+```powershell
+git fetch origin
+git tag -a v0.4.1 origin/master -m "v0.4.1"
+git push origin v0.4.1
+```
+3. Check production by hand:
+```powershell
+gh workflow run post-deploy.yml -f target=api-production
+gh run list --workflow post-deploy.yml --limit 1
+gh run watch <run id>
+```
+   The `health` line must show the merge commit's short SHA.
+
+**Paste back:**
+- production Events' newest line (short SHA and time; it must be the release merge commit);
+- the `git push origin v0.4.1` result line (`* [new tag] v0.4.1 -> v0.4.1`);
+- `gh run watch`'s final line.
+
+The GitHub Release then doesn't exist; I'll find out why `release.yml` didn't start before the next
+release. Don't re-run `release.yml` for v0.4.1 afterwards: it would find the tag on the same commit and
+deploy that commit again. That is harmless, but it is a second production deploy.
+
 **If step 7 fails:**
 - **version and tag** failed: nothing deployed. Fix the changelog heading on `develop`, release again.
 - **deploy to production** failed: production still runs v0.4.0 unless Events shows a new live deploy.
   If it's live and broken, roll back to v0.4.0 (`docs/runbooks/deploy.md`, Rollback; same schema).
   Otherwise fix the cause and `gh run rerun <run id> --failed`.
 - **GitHub Release** failed: production is fine. `gh run rerun <run id> --failed`.
+
+### Results so far
+
+**Steps 1–3: done 2026-12-10** (owner; GitHub side checked from here on 2026-12-11).
+- **Step 1:** smoke account registered on staging and logged in once (owner).
+- **Step 2:** verified with `gh`.
+  - Environments: `api-staging` and `api-production`, next to the integration-owned `develop -
+    rag-study-assistant-api-staging`, `Preview` and `Production`.
+  - `api-staging`: secrets `SMOKE_EMAIL` (18:32:38Z) and `SMOKE_PASSWORD` (18:32:59Z); variable `API_URL`
+    = the staging URL (18:33:22Z).
+  - `api-production`: variable `API_URL` = the production URL (18:33:56Z).
+- **Step 3:**
+  - Deploy Hook present on the free service (owner, dashboard).
+  - Secret `RENDER_DEPLOY_HOOK` in `api-production` (18:36:55Z, verified with `gh`).
+  - Then production **Auto-Deploy: Off** (owner, dashboard).
+  - So production now deploys only through `release.yml`, or a manual deploy in the dashboard.
+
+**Steps 4–7: pending.**
+- Step 4: the merge, i.e. the first real staging smoke.
+- Steps 5–6: break and restore staging (the timeline's Verify).
+- Step 7: release v0.4.1.
+- They are recorded on Day 23 (a check can't be recorded inside the commit it tests).
 
 ## UI integration
 
@@ -638,3 +692,127 @@ version, and it lives on GitHub, not in the app.
   tagging.
 - **Day 21 open items unchanged**: B15 with B11 / B12; `doc_version` per user (CO5); the semantic-cache
   scope miss in the log; `manifest.json` on previews; staging's S3 key also reaches `rag-prod`.
+
+## Outcome
+
+Written 2026-12-11, before the merge. Checkpoints 1–4 are committed on `feature/day22-release-automation`
+(draft PR #35, CI green on every commit), and owner runbook steps 1–3 are done. Steps 4–7 (the first
+real staging smoke, the break / restore Verify and release v0.4.1) run after this close-out is committed.
+Their results are recorded at the start of Day 23, like Day 21's step 7.
+
+Decisions as approved: 1A, 2B, 3A, 4A, 5A, with the owner's three approval changes (names `api-staging`
+/ `api-production`, strict event filtering, a wider migration policy). Plus design A at checkpoint 4,
+with five refinements.
+
+### Timeline bullets, as delivered
+| Bullet | Result |
+|---|---|
+| `post-deploy.yml`: staging smoke after a staging deploy | **Built, verified locally, first real run at step 4.** Triggered by Render's own deploy events. Locally against a real backend (web search off): `SMOKE PASSED` twice (login → upload → chat with the codeword → cleanup). On GitHub so far only Vercel's events reached it: all jobs skipped, as designed |
+| `post-deploy.yml`: production `/health` only | **Moved into `release.yml`**: after the deploy hook it waits for `/health` to report the released commit. `post-deploy.yml` keeps a manual production check |
+| Release workflow: tag + GitHub Release with generated notes; `CHANGELOG.md` | **Built.** Order: tag → deploy → verify → Release. First run at step 7 (v0.4.1); `CHANGELOG.md` created with entries back to v0.1.0 |
+| `docs/runbooks/deploy.md`: rollback, backward-compatible migrations | **Written, and rollback made possible.** The previous image now starts on a newer schema with a warning; a test enforces expand/contract. Before Day 22, Rollback across a migration crash-looped and left the broken release live |
+| Verify: break staging → the job fails and notifies | **Pending: steps 5–6** |
+| GitHub environments (from Day 21) | **Done**: `api-staging` (smoke secrets, URL), `api-production` (deploy hook, URL) |
+
+### Changes from the plan
+- **Production deploys through `release.yml`**, with Render Auto-Deploy Off.
+  - The owner asked which checks "After CI Checks Pass" waits for. Render's docs: *all* checks on the
+    commit, and any failure blocks the deploy (render.com/docs/deploys).
+  - Every Actions run on `master`'s commit is such a check, so the planned `workflow_run` production
+    job could have waited for a deploy that was waiting for it.
+  - The deploy hook is called with `?ref=<exact commit>` (render.com/docs/deploy-hooks).
+  - Details in "Design change at checkpoint 4".
+- **The GitHub Release is published after the deploy is verified**, not before it, so a notes failure
+  never blocks a deploy (owner refinement 2).
+- **The changelog parser is a tested Python script** (`backend/scripts/changelog.py`), not shell inside
+  the workflow. It refuses a malformed release heading rather than tagging an older version.
+- **One shared issue script** (`.github/scripts/deploy-check-issue.sh`) for both workflows. It matches the
+  exact title, so the staging, production and release issues never close each other.
+- **The smoke waits by polling, not retrying.** `/health` is polled every 10 s, up to `--wait` seconds
+  (180 on staging, 1200 after a release), instead of the brief's "3 attempts with backoff".
+  - It waits for the expected commit, not just a 200, so the old release still answering can't pass.
+- **The startup check was renamed** from `assert_schema_at_head` to `check_schema_at_startup`: it no
+  longer insists on head.
+- **A runbook fallback**, added at the owner's request: if `release.yml` doesn't start within ~5 min,
+  deploy that commit by hand in Render, tag it by hand, then run the manual production check.
+
+### Files changed
+| File | Change |
+|---|---|
+| `backend/app/db/migrations.py` | `SchemaState` (at head / behind / ahead), `schema_status`, `is_known_revision` (exact id; a prefix doesn't count), `check_schema_at_startup` (behind → refuse; ahead → WARNING and start) |
+| `backend/app/db/upgrade.py` (new) | `python -m app.db.upgrade`: `alembic upgrade head`, except on a newer schema (log, exit 0) |
+| `backend/app/main.py` | the lifespan calls `check_schema_at_startup` and logs the state |
+| `backend/app/core/config.py`, `.env.example` | `RENDER_GIT_COMMIT` (set by Render, empty elsewhere) |
+| `backend/app/api/routes/health.py` | `{"status": "ok", "commit": <sha or "unknown">}` |
+| `Dockerfile`, `docker-compose.override.yml` | CMD / dev command: `python -m app.db.upgrade && exec uvicorn …` |
+| `backend/scripts/smoke.py` (new) | the post-deploy smoke: full (staging) or `--health-only` (production) |
+| `backend/scripts/changelog.py` (new) | version / previous / notes from `CHANGELOG.md`, strict |
+| `.github/workflows/post-deploy.yml` (new) | staging smoke on Render's `deployment_status`; manual checks; `notify` |
+| `.github/workflows/release.yml` (new) | tag → deploy hook (exact commit) → `/health` → GitHub Release → `notify`; `concurrency: release` |
+| `.github/scripts/deploy-check-issue.sh` (new) | open / comment / close the `deploy-check` issues |
+| `CHANGELOG.md` (new) | `[Unreleased]` (Day 22) + v0.1.0 … v0.4.0 from the tags and briefs |
+| `docs/runbooks/deploy.md` (new) | environments, staging and production paths, why `release.yml`, failing checks, rollback, expand/contract, commands |
+| `backend/tests/test_migrations.py` | + 5 tests (ahead starts with a warning, older refused, prefix not known, upgrade tool skips ahead, empty → head) |
+| `backend/tests/test_migration_policy.py` (new) | 15 tests: revisions after `c9988b86e73e` may only expand unless marked `# contract:` |
+| `backend/tests/test_smoke.py` (new) | 15 tests on a fake API (`httpx.MockTransport`) + the app's own PDF parser |
+| `backend/tests/test_changelog.py` (new) | 10 tests, including the repo's own changelog |
+| `backend/tests/test_api_smoke.py` | `/health` with and without a commit |
+| `CLAUDE.md` | Current Status (step 7 of Day 21, Render hours, Deploys, close-out), structure, Tech Stack Deploy row, git flow (release, hotfix, migrations), Key Commands, skills line, the renamed function |
+| `docs/architecture/layout.md` | the renamed function |
+| `docs/briefs/day21.md` | step 7 result (owner's note 1) |
+| `docs/briefs/day22.md` | this brief |
+| `docs/posts/09-launch-recap.md` | the Day 22 line |
+| `docs/posts/README.md`, posts 01–03, 8 templates | the owner's post-card work, carried in the first commit (owner's note 2) |
+
+### Checks
+| Check | Result |
+|---|---|
+| Backend suite (venv, `rag_test`) | **475 → 521**, all passing (+1 `/health`, +5 migrations, +15 policy, +15 smoke, +10 changelog) |
+| `ruff check .` | clean at every checkpoint |
+| CI on PR #35 | green on `6ab6e82`, `8fc0eaf`, `e223ea1`, `77ad83d` (backend 2m01s–2m25s, frontend 1m14s–1m26s, docker 30s–2m57s) |
+| Image as deployed | base compose file only: the CMD was the image's own; `app.db.upgrade: Schema at head (c9988b86e73e): nothing to migrate` → `Uvicorn running`; `/health` 200 |
+| Local smoke (venv backend, web search off) | `SMOKE PASSED` twice; chat step 70.6 s on the first run, 4.2 s on the second (below) |
+| `pip install httpx -c requirements.txt` | resolves exactly the lock's versions (httpx 0.28.1, httpcore 1.0.9, …) |
+| Tag logic, locally | the changelog still at 0.4.0 → refused ("already tagged on b3fe40e, not on e223ea1; nothing deployed"); the real v0.4.0 commit → re-run path |
+| Post-deploy on GitHub | 2 runs from Vercel preview events: all jobs `skipped`, run `skipped` (owner change 2) |
+| Owner steps 1–3 | environments, secret names and variables verified with `gh`; Deploy Hook and Auto-Deploy Off from the owner |
+
+### UI integration
+| Backend change | Frontend file | What the user sees |
+|---|---|---|
+| `/health` → `commit` | none (`/health` has no frontend caller) | nothing: read by `post-deploy.yml`, `release.yml` and Render. Backend-only by design (brief, UI integration) |
+| Rollback-tolerant startup | none | nothing; it changes only what happens on a deploy |
+| Workflows, changelog, runbook | none | the GitHub Release page per version, on GitHub |
+
+### Deferred, dropped, open
+- **Pending (recorded on Day 23):**
+  - owner steps 4–7: first staging smoke, break / restore staging (the timeline's Verify), release
+    v0.4.1;
+  - whether `RENDER_GIT_COMMIT` reaches the Docker runtime. Step 4's `health` line shows it; if it says
+    `unknown`, the fallback is a build arg → `ENV`.
+- **The 70 s chat.** The first local smoke's chat step spent 66 s with nothing logged before the
+  topic-tag line, so inside the turn's first Gemini call (semantic-cache embedding or topic tagging).
+  The second run took 4.2 s. Not investigated further. The smoke allows 120 s per request, so one such
+  stall doesn't fail staging.
+- **No branch policy on the environments** (Risks). Revisit if collaborators join.
+- **Open from Day 21, unchanged:** B15 with B11 / B12; `doc_version` per user (CO5); the semantic-cache
+  scope miss in the log; `manifest.json` on previews; staging's S3 key also reaches `rag-prod`.
+- **Next Render hours look:** Dec 15 (2.15 / 750 h on Dec 9).
+
+### Numbers for the tracker
+No tracker ID today. For the record:
+- backend suite 475 → 521;
+- Render free hours 2.15 / 750 h, pipeline minutes 5 / 500 (Dec 9);
+- local smoke chat step 70.6 s / 4.2 s (n = 2).
+
+### Lessons
+- **"After CI Checks Pass" means all checks, and your own post-merge workflows are checks.** A
+  verification job that waits for a deploy can't also be something the deploy waits for. So the
+  workflow that verifies a deploy should also be the one that triggers it.
+- **A rollback button is only as good as the old code's tolerance of the new schema.** Strict "exactly
+  head" checks are right for a forward deploy and wrong for a rollback, and Render keeps the broken
+  release live when the rollback fails to start. Expand/contract plus a test is what makes "migrations
+  stay backward compatible" true rather than hoped.
+- **A smoke must be unique per run and clean up at the start, not only at the end.** Without the codeword,
+  an identical re-upload is `unchanged` (never re-indexed) and the repeated question is a cache hit, so
+  the smoke would test nothing.

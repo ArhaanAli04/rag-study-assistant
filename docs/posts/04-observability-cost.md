@@ -31,3 +31,30 @@ that before adding tracing — and one prompt-layout change cut the bill by Y%.
 
 ## Material log
 <!-- /run-day appends one entry per day below, newest last. -->
+
+### Day 23 — 2026-12-12 — Trace every request with Langfuse Cloud (O1)
+- Takeaway: every chat message now leaves a timeline of its 18 steps, and the first one showed that more
+  than half of a 3.4-second answer is two model calls, while a third of it is the same question being
+  turned into a vector twice.
+- Numbers:
+  - first live chat turn (local, web search off, "What is Photosynthesis?"): 3,377 ms total;
+    topic tagging 998 ms + generation 930 ms = 57%; query embedding 492 ms + a second embedding of the
+    same question for the semantic cache 556 ms = 31%; vector search 72 ms, keyword search 11 ms;
+  - Langfuse units per trace (measured): 19–37 per answered turn, 7 per cache hit, 3 per refusal, 7 per
+    new upload, 9–10 per concept map; about 1,000–1,300 units/month at today's traffic vs 50,000 free
+    (shared by the dev / staging / prod projects);
+  - retrieval eval unchanged after moving fusion into its own span (Hit@5 50/55, MRR@5 0.808, 0 of 61
+    questions differ); Docker image +3.4 MB; tests 521 → 577.
+- Capture now (only what depends on today's app state and can't be recreated later):
+  - [ ] Langfuse `rag-dev` → the "What is Photosynthesis?" chat trace: tree + timeline view, with the
+        user id shown as the internal id (demo account, demo PDF only; crop out the project URL)
+  - [ ] after step E: the `rag-staging` smoke trace (web off, content on)
+- Make when writing the post (recreatable any time from git, the brief or this log):
+  - [ ] bar chart: latency per stage of the 3,377 ms turn (numbers above)
+  - [ ] diagram: the chat span tree (guardrail → … → semantic_cache.store), retrieve expanded
+  - [ ] table card: units per trace and the monthly total vs the free limit
+  - [ ] code card: `guarded()`, the one catch-all, and why tracing must fail closed
+  - [ ] terminal card: `python -m scripts.langfuse_check --last-trace` (names, types, ms; never content)
+- Lesson / quote: "The first trace found a cost nobody had measured: the question is embedded once to
+  search and again to cache the answer, half a second each."
+- Concept source: docs/briefs/day23.md#the-concept

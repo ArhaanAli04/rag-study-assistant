@@ -17,7 +17,7 @@ import datetime as dt
 import logging
 import sys
 from collections import defaultdict
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 from langfuse import Langfuse
@@ -79,6 +79,14 @@ def _millis(observation: Any) -> str:
     return f"{(observation.end_time - observation.start_time).total_seconds() * 1000:.0f} ms"
 
 
+def _start_order(observation: Any) -> Tuple[dt.datetime, dt.datetime]:
+    # Langfuse keeps times to the millisecond, so a 0 ms span (guardrail, l1_cache, decomposition) ties
+    # on start time with the sibling that starts right after it; the one that ended first came first.
+    # An open span (no end time) sorts after its finished siblings with the same start.
+    end = observation.end_time if observation.end_time is not None else dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+    return observation.start_time, end
+
+
 def tree_lines(observations: List[Any]) -> List[str]:
     """One line per span, children indented under their parent, in start order."""
     children: Dict[Optional[str], List[Any]] = defaultdict(list)
@@ -89,7 +97,7 @@ def tree_lines(observations: List[Any]) -> List[str]:
     lines: List[str] = []
 
     def walk(parent: Optional[str], depth: int) -> None:
-        for o in sorted(children[parent], key=lambda x: x.start_time):
+        for o in sorted(children[parent], key=_start_order):
             lines.append(f"{'  ' * depth}{o.name} ({o.type.lower()}) {_millis(o)}")
             walk(o.id, depth + 1)
 

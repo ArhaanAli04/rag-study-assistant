@@ -134,6 +134,29 @@ def test_no_keys_builds_nothing(monkeypatch: pytest.MonkeyPatch, caplog: pytest.
     assert code == 1 and "no keys set" in caplog.text
 
 
+def test_siblings_starting_in_the_same_millisecond_print_in_the_order_they_ran() -> None:
+    # The live Day 23 trace printed decomposition after retrieve and l1_cache after embed_query: each 0 ms
+    # span shares its start millisecond with the next sibling, and the API listed the longer one first.
+    spans = [
+        observation("r", "chat", "CHAIN", 0, 3000),
+        observation("q", "retrieve", "RETRIEVER", 5, 600, parent="r"),
+        observation("e", "embed_query", "EMBEDDING", 5, 500, parent="q"),
+        observation("l", "l1_cache", "SPAN", 5, 5, parent="q"),
+        observation("d", "decomposition", "SPAN", 5, 5, parent="r"),
+        observation("o", "open_child", "SPAN", 5, 5, parent="q"),
+    ]
+    spans[-1].end_time = None  # still open: after its finished siblings with the same start
+
+    assert langfuse_check.tree_lines(spans) == [
+        "chat (chain) 3000 ms",
+        "  decomposition (span) 0 ms",
+        "  retrieve (retriever) 595 ms",
+        "    l1_cache (span) 0 ms",
+        "    embed_query (embedding) 495 ms",
+        "    open_child (span) open",
+    ]
+
+
 def test_last_trace_prints_names_types_and_ms_and_never_asks_for_io(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

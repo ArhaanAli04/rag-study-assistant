@@ -210,9 +210,11 @@ Not in today's scope:
   - dev: local checks only, a few hundred at most;
   - production uploads and maps at today's rate add a few dozen (7–10 units each);
   - total: **about 1,000–1,300 units/month** (259 + 780 + a few hundred). Against the Hobby plan's limit
-    as I remember it (50,000 units a month, to confirm at owner step A), that's 2–3%. Worst case, 50,000 / 37 ≈ 1,350 three-part
-    chat turns a month before sampling would matter.
-  - Assumption to confirm at step A: the limit is per organization, shared by the three projects.
+    (50,000 units a month, confirmed at owner step A), that's 2–3%. Worst case, 50,000 / 37 ≈ 1,350
+    three-part chat turns a month before sampling would matter.
+  - Confirmed at step A: the limit is **per organization, shared by the three projects** (billing per
+    organization, broken down by project); billing period Dec 12 – Jan 12. Retention isn't shown on the
+    billing page.
 - High-traffic systems **sample** (trace a fraction of requests). At this app's traffic, 100% is right;
   `sample_rate` stays 1.0 and becomes a setting only if the quota ever demands it.
 
@@ -548,6 +550,12 @@ says: never a key, never a URL.
 <shared across projects | per project>, retention <N> days`.
 
 ### Step B — dev keys into `.env` (hidden prompts)
+First, the guard: `.env` must hold no `LANGFUSE_` line yet, so nothing is appended twice. It must print
+`0`; if it prints anything else, stop and tell me.
+```powershell
+(Select-String -Path .env -Pattern '^LANGFUSE_').Count
+```
+Then:
 ```powershell
 if ((Get-Content .env -Raw) -notmatch "`n$") { Add-Content .env -Encoding utf8 "" }
 $pk = Read-Host "rag-dev PUBLIC key (pk-lf-...)"
@@ -564,20 +572,45 @@ cd ..
 **Paste back:** the single `Langfuse auth: …` line. It also shows `content on` / `content off`; dev must
 say `content on`.
 
-### Step C — one local chat, the timeline's Verify
+### Step C — one local chat, the timeline's Verify (backend from the venv)
+The backend runs from the venv, not Docker. Compose passes no `WEB_SEARCH_ENABLED` to the Docker backend,
+and `.env` doesn't set it, so the container would search the web with `.env`'s real Tavily key (owner's
+correction). Postgres, Redis and the frontend stay in compose. The frontend needs `--no-deps`: it
+`depends_on` the backend, so compose would otherwise start the Docker backend on port 8000.
+
+Terminal 1, from the repo root:
 ```powershell
+docker compose up -d postgres redis
+docker compose up -d --no-deps frontend
+docker compose stop backend
+.\venv\Scripts\Activate.ps1
 $env:WEB_SEARCH_ENABLED = "false"
-.\scripts\dev.ps1 up
+cd backend
+uvicorn app.main:app --port 8000
 ```
-In the browser: log in with a demo account, open a chat with a demo PDF, ask one question, wait for the
-answer. Then:
+Wait for `Tracing to Langfuse: environment development, content on` and `Application startup complete`.
+
+In the browser (http://localhost:3000): log in with a demo account, upload a demo PDF (an upload trace),
+open a new chat, ask one question about it, wait for the answer.
+
+Terminal 2, from the repo root:
 ```powershell
+.\venv\Scripts\Activate.ps1
 cd backend
 python -m scripts.langfuse_check --last-trace
 cd ..
 ```
-**Paste back:** the printed tree (span names, types, ms; no content). Then open the trace in `rag-dev`
-and confirm in one line: `tree visible, user id + session id shown, no email seen`.
+Back in terminal 1: stop uvicorn with Ctrl+C, then:
+```powershell
+cd ..
+Remove-Item Env:WEB_SEARCH_ENABLED
+docker compose up -d backend
+```
+**Paste back:**
+- terminal 1's `Tracing to Langfuse: …` line;
+- terminal 2's printed tree (span names, types, ms; no content);
+- after opening the chat trace in `rag-dev`, one line: `tree visible, user id + session id shown, no
+  email seen`.
 
 ### Step D — staging keys on Render (before merging Day 23)
 1. Dashboard → `rag-study-assistant-api-staging` → Environment → Add: `LANGFUSE_PUBLIC_KEY` and
@@ -596,8 +629,13 @@ after `/ship merge`. Then Render → `rag-study-assistant-api-staging` → Metri
 deploy and the smoke (approval change 4: the 13 new packages and the exporter thread use memory on a
 512 MB free instance).
 
-**Paste back:** that list's newest line, then on the same line the peak memory in MB, and
-`staging trace seen: yes/no (content shown: yes/no)` from `rag-staging`.
+Then Render → `rag-study-assistant-api-staging` → Logs, search `Tracing to Langfuse`.
+
+**Paste back:**
+- that list's newest line, with the peak memory in MB on the same line;
+- whether staging's log shows `Tracing to Langfuse: environment staging, content on` (yes/no; if it
+  shows something else, paste that line, which holds no secret);
+- `staging trace seen: yes/no (content shown: yes/no)` from `rag-staging`.
 
 Production: nothing today. At v0.5.0 (Day 32): `rag-prod` keys, host, `LANGFUSE_ENVIRONMENT=production`,
 `LANGFUSE_CAPTURE_CONTENT` unset (off) until you decide (`docs/runbooks/deploy.md`).
@@ -608,16 +646,17 @@ Production: nothing today. At v0.5.0 (Day 32): `rag-prod` keys, host, `LANGFUSE_
   (a new chat creates it). The plan is `propagate_attributes` around the rest of the turn, plus the same
   attributes on the root span. If Langfuse's UI doesn't show the session on the trace, the fallback is to
   start the root after `_open_turn` and record the guardrail as an earlier span. Checked offline at
-  checkpoint 2, live at step C.
+  checkpoint 2, live at step C. **Resolved:** step C's trace in `rag-dev` shows the user id and the
+  session id; no fallback needed.
 - **SDK behaviour I've read but not yet run:** whether `mask=` also covers metadata (our wrapper masks
   first, so either way is safe); and whether a client built with an in-memory exporter makes no network
   calls (asserted in a test with sockets refused).
 - **Client disconnects mid-stream:** the root ends when the generator is closed or collected. If
   Starlette keeps a reference, that is late; the trace then shows a long `generation`. Acceptable.
 - **Quota:** measured at 19–37 units per answered turn, 7 per cache hit, 3 per refusal (The concept,
-  "Sampling and quota"). About 1,000 units/month at today's traffic, about 2% of the Hobby limit as I
-  remember it (to confirm at step A, along with whether it's per organization). Above the limit, sampling
-  becomes a setting.
+  "Sampling and quota"). About 1,000–1,300 units/month at today's traffic, 2–3% of the Hobby limit
+  (50,000/month, shared by the organization's three projects; confirmed at step A). Above the limit,
+  sampling becomes a setting.
 - **Image size:** the 13 packages add a few MB (protobuf is the largest). Measured at checkpoint 1
   (`docker image ls`).
 - **Developers' `.env` keys reach the compose backend** (`env_file`): the Docker dev stack traces into
@@ -629,3 +668,127 @@ Production: nothing today. At v0.5.0 (Day 32): `rag-prod` keys, host, `LANGFUSE_
 - **Open from Days 21–22, unchanged:** B15 with B11 / B12; `doc_version` per user (CO5); the semantic-cache
   scope miss in the log (today's `semantic_cache.lookup` span records what it needs); `manifest.json` on
   previews; staging's S3 key also reaches `rag-prod`.
+
+## Outcome
+
+Steps A–C done by the owner on 2026-12-12. Steps D and E (staging keys, merge, staging smoke and trace) come
+after `/ship commit`; their results are appended under "Staging (steps D–E)" below.
+
+### Owner steps A–C (pasted back)
+- **A:** `rag-dev`, `rag-staging`, `rag-prod` in the EU region (host `cloud.langfuse.com`). Hobby plan
+  **50,000 units/month, shared across the organization** (billed per organization, broken down by project).
+  Retention is not shown on the billing page. Billing period Dec 12 – Jan 12.
+- **B:** `Langfuse auth: ok (environment development, content on)`.
+- **C (the timeline's Verify):** the backend ran from the venv with web search off and logged
+  `Tracing to Langfuse: environment development, content on`. One demo upload, then a new chat: "What is
+  Photosynthesis?", answered citing `photosynthesis_basics.pdf` p. 1–2. In `rag-dev`: the tree is
+  visible, the user id and session id are shown, and no email appears.
+  `langfuse_check --last-trace` (shown in run order; the script's original output put `decomposition`
+  and `l1_cache` one line late, see Findings):
+  ```
+  chat (chain) 3377 ms
+    guardrail (guardrail) 0 ms
+    open_turn (span) 58 ms
+    semantic_cache.lookup (span) 35 ms
+    topic_tagging (generation) 998 ms
+    decomposition (span) 0 ms
+    retrieve (retriever) 594 ms
+      l1_cache (span) 0 ms
+      embed_query (embedding) 492 ms
+      vector_search (retriever) 72 ms
+      keyword_search (retriever) 11 ms
+      fusion (span) 17 ms
+      rerank (span) 0 ms
+    parent_expansion (span) 10 ms
+    compression (span) 106 ms
+    generation (generation) 930 ms
+    store (span) 22 ms
+    semantic_cache.store (span) 556 ms
+  ```
+
+  - **18 observations = the measured web-off first-turn count** ("Sampling and quota": 18 obs → 19 units).
+  - Where the 3.4 s went: the two model calls (`topic_tagging` + `generation`) took 1,928 ms (57%). The
+    two embeddings of the question (`embed_query` + `semantic_cache.store`) took 1,048 ms (31%). The two
+    database searches took 83 ms.
+
+### Findings
+- **CO5: the question is embedded again to store it in the semantic cache.** `semantic_cache.store`
+  (556 ms) ≈ `embed_query` (492 ms): `SemanticCache.store` calls `embed_texts([query])` itself
+  (`services/caches/semantic_cache.py:162`).
+  - `_lookup` (line 128) embeds it too, but only when the user has entries with the same `doc_version`,
+    mode and scope (line 124). In step C the upload had just bumped `doc_version`, so the lookup took
+    35 ms and embedded nothing.
+  - So a turn embeds the same question **2 times** (after a document change, or a first question) or
+    **3 times** (when entries exist and miss). That is CO5's "embeds up to 3 times" (Day 16), now
+    measured: about 0.5 s and one free-tier embedding request each.
+  - Direction for CO5 (Day 32): embed once per turn and pass the vector to the lookup, to retrieval (a
+    single sub-query is the question itself) and to the store. **No fix today.**
+- **`langfuse_check` printed siblings out of order** (`decomposition` after `retrieve`, `l1_cache` after
+  `embed_query`). The script already sorted by start time. Langfuse keeps times to the millisecond, so a
+  0 ms span ties with the sibling that starts right after it, and the API's order won. Fixed: ties break on
+  end time (`_start_order`, `scripts/langfuse_check.py`). A new test reproduces the case (API order
+  longer-first, same start millisecond) and an open span (sorted after its finished siblings).
+
+### Files changed (branch `feature/day23-langfuse-tracing`, 3 commits + this one)
+- `requirements.in`, `requirements.txt`: `langfuse==5.3.0` (+ 12 transitive pins, 13 in all, no other pin
+  moved); `langsmith` left `requirements.in` (stays in the lock via `langgraph` → `langchain-core`).
+- `backend/app/core/config.py`: five `LANGFUSE_*` settings, validation (both keys or neither, environment
+  rule, https host), `tracing_enabled`.
+- `backend/app/core/tracing.py` (new): masking, `content()` switch, `guarded()` (the one approved
+  catch-all), warn once per kind, `exit_status`, no-op and Langfuse tracers, `child_span`, `build_tracer`.
+- `backend/app/services/container.py`: builds the tracer, passes it to six services, shuts it down.
+- `backend/app/services/chat_pipeline.py`: the chat trace (root, guardrail, open_turn, cache, topic tag,
+  generation with time to first token, store); disconnect / error / refusal / replay paths end the root.
+- `backend/app/services/answer_preparation.py`, `backend/app/retrieval/context_assembly.py`: decomposition,
+  retrieve per sub-query, parent_expansion, compression spans (no-op default for the eval).
+- `backend/app/retrieval/retrieval_service.py`: l1_cache, embed_query, fusion (`_fuse_and_score`, code
+  unchanged), web_search, rerank spans.
+- `backend/app/retrieval/pg_chunk_search.py`: vector_search / keyword_search spans in the same session.
+- `backend/app/retrieval/trace_views.py` (new): chunk ids, pages, scores and lengths for spans, never text.
+- `backend/app/services/caches/semantic_cache.py`: lookup span (entries stored / compared, best
+  similarity, hit).
+- `backend/app/services/indexing_service.py`, `backend/app/api/routes/documents.py`: the upload trace.
+- `backend/app/services/concept_map_service.py`: the concept-map trace (counts only).
+- `backend/scripts/langfuse_check.py` (new): auth check and the newest trace's tree; tie-break fix today.
+- Tests: `test_tracing.py`, `test_chat_tracing.py`, `test_upload_tracing.py`, `test_langfuse_check.py`
+  (new); `test_config.py`, `conftest.py` (keys pinned empty).
+- `docker-compose.override.yml`: `backend/scripts` and `CHANGELOG.md` mounted read-only for the container
+  suite.
+- `render.yaml` (staging only), `.env.example`, `docs/runbooks/deploy.md` (Tracing, v0.5.0 checklist),
+  `CLAUDE.md` (module map, Observability row, convention, commands, env table, langsmith lines).
+- `backend/eval/results/2026-12-12-baseline-day23-fusion-span.md`: the eval check of the fusion move.
+- `docs/briefs/day22.md` (Day 22 steps 4–7 recorded), this brief.
+
+### Checks
+| Check | Result |
+|---|---|
+| Suite, venv (Postgres `rag_test`) | 521 → **577** passed |
+| Suite, container (`dev.ps1 test`, Linux / 3.11) | 576 = venv 576 at checkpoint 3 (was 515 + 4 uncollectable files) |
+| `ruff check .` | clean |
+| CI on PR #39 (3 checkpoints) | green each time: backend, frontend, docker (+ GitGuardian) |
+| Retrieval eval, baseline, cache only | identical: Hit@5 50/55, MRR@5 0.808, 0 of 61 questions differ |
+| Docker image | 535.2 → 538.6 MB (+3.4 MB); starts with "Tracing off (no Langfuse keys)" without keys |
+| Live (step C) | full tree in `rag-dev`, user + session shown, no email; 18 spans |
+| Staging (steps D–E) | after the merge |
+
+### UI integration
+| Backend change | Frontend | What the user sees |
+|---|---|---|
+| Chat, upload and concept-map traces | none | Backend-only: no endpoint, field, status or flag changed; SSE frames byte-identical (`test_api_smoke.py`). Traces are read in Langfuse by the owner. Day 24 is the first user-facing link (thumbs → scores through `MessageList.js`'s existing buttons) |
+| `scripts/langfuse_check.py` | none | Operator script, not in the image |
+
+### Timeline bullets
+- All 7 delivered (Scope 1–7). Production's Langfuse keys wait for v0.5.0 (Day 32), as planned; content
+  capture there stays off until the owner decides (`docs/runbooks/deploy.md`).
+- Deferred as planned: token usage and cost, thumbs as scores, `trace_id` on messages (Day 24); prompt
+  management, JSON logs with `trace_id` (Day 25). Quiz tracing dropped (Day 46 rebuilds quizzes).
+
+### Numbers for the tracker (O1 Notes)
+- Units per trace (measured): answered turn 19–37 (web on) / 18–34 (web off), cache hit 7, refusal 3,
+  new upload 7, unchanged re-upload 3, concept map 9–10. Today's traffic ≈ 1,000–1,300 units/month of
+  50,000 (org-wide).
+- Live first turn, local, web off: 3,377 ms; model calls 57%, two question embeddings 31% (CO5 finding).
+- Eval unchanged (50/55, MRR@5 0.808); image +3.4 MB; suite 521 → 577.
+
+### Staging (steps D–E)
+_Pending: appended after the merge._

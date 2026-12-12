@@ -328,8 +328,10 @@ tags share it), 15/min; `gemini-embedding-001` 1,000/day, counted separately. Co
 All six steps fit in one day's 500. The retrieval eval makes 0 calls (embedding cache). Embeddings for the
 live check (demo upload ~10–40 texts, ~3 per turn) stay far under 1,000. **Split rule:** if a re-run is
 needed (a failed step, a code fix after the before runs) and the day's total would pass 500, the after runs
-and the live check move to the next day (quota resets at midnight Pacific); no step is cut. The running
-total is recorded after each step in the Outcome.
+and the live check move to the next day; no step is cut. **The daily quota resets at midnight Pacific =
+1:30 PM IST** (owner's note), so "a day" here is the window from 1:30 PM IST to 1:30 PM IST the next day,
+not the calendar date: requests made before 1:30 PM count against the previous window. The running
+total, with each step's IST start time, is recorded after each step in the Outcome.
 
 **Checkpoint 5 — live checks + docs (owner-run steps, then writing)**
 - Live (Verification 4–6), `.env.example` unchanged (no new variable), `docs/runbooks/deploy.md` (cost

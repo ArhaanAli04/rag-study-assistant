@@ -1,13 +1,14 @@
 """Post-deploy smoke test (Day 22), run by .github/workflows/post-deploy.yml after every deploy.
 
     # staging: one real user path, end to end
-    python -m scripts.smoke --base-url <API URL> --expect-commit <sha>     # SMOKE_EMAIL / SMOKE_PASSWORD set
+    python -m scripts.smoke --base-url <API URL> --expect-commit <sha> --expect-tracing on   # SMOKE_EMAIL / SMOKE_PASSWORD set
     # production: /health only, waiting for the new release to answer
-    python -m scripts.smoke --base-url <API URL> --expect-commit <sha> --health-only --wait 1200
+    python -m scripts.smoke --base-url <API URL> --expect-commit <sha> --expect-tracing off --health-only --wait 1200
 
 Full mode, against an account that exists only for this (Decision 1A):
   health   /health answers and reports the expected commit (so the old release still answering
-           during a deploy can't pass for the new one)
+           during a deploy can't pass for the new one) and, with --expect-tracing, the expected
+           tracing state (Day 24: an untraced staging, or a traced production before v0.5.0, fails)
   login    POST /login
   cleanup  delete what a crashed earlier run left behind: the smoke document and the smoke chats
   upload   a one-page PDF written here, holding a fresh random codeword → at least one chunk indexed
@@ -124,17 +125,30 @@ def expect_status(step: str, response: httpx.Response, *expected: int) -> None:
         raise SmokeFailure(step, f"HTTP {response.status_code} (expected {', '.join(map(str, expected))})")
 
 
-def wait_for_health(client: httpx.Client, expect_commit: Optional[str], wait_seconds: float) -> str:
-    """Poll /health until it answers 200 with the expected commit, or `wait_seconds` pass."""
+def check_tracing(body: Dict[str, Any], expect_tracing: Optional[str]) -> str:
+    """The release's tracing state against the expected one (Day 24). Checked once the right commit
+    answers, and failed at once: a running process doesn't change its tracer, so waiting can't help."""
+    tracing = str(body.get("tracing", "missing"))
+    if expect_tracing is not None and tracing != expect_tracing:
+        raise SmokeFailure("health", f"tracing is {tracing}, expected {expect_tracing}")
+    return tracing
+
+
+def wait_for_health(
+    client: httpx.Client, expect_commit: Optional[str], wait_seconds: float, expect_tracing: Optional[str] = None
+) -> str:
+    """Poll /health until it answers 200 with the expected commit, or `wait_seconds` pass; then check
+    its tracing state if one is expected."""
     deadline = time.monotonic() + wait_seconds
     last = "no answer"
     while True:
         try:
             response = client.get("/health")
             if response.status_code == 200:
-                commit = str(response.json().get("commit", "missing"))
+                body = response.json()
+                commit = str(body.get("commit", "missing"))
                 if expect_commit is None or commit.lower() == expect_commit.lower():
-                    return f"commit {commit[:7]}"
+                    return f"commit {commit[:7]}, tracing {check_tracing(body, expect_tracing)}"
                 last = f"answers with commit {commit[:7]}, waiting for {expect_commit[:7]}"
             else:
                 last = f"HTTP {response.status_code}"
@@ -256,10 +270,17 @@ def delete_created(client: httpx.Client, state: SmokeState) -> str:
     return " and ".join(removed) + " removed" if removed else "nothing to remove"
 
 
-def run_full(client: httpx.Client, email: str, password: str, expect_commit: Optional[str], wait: float) -> None:
+def run_full(
+    client: httpx.Client,
+    email: str,
+    password: str,
+    expect_commit: Optional[str],
+    wait: float,
+    expect_tracing: Optional[str] = None,
+) -> None:
     state = SmokeState()
     codeword = new_codeword()
-    run_step("health", lambda: wait_for_health(client, expect_commit, wait))
+    run_step("health", lambda: wait_for_health(client, expect_commit, wait, expect_tracing))
     run_step("login", lambda: login(client, state, email, password))
     first_failure: Optional[SmokeFailure] = None
     try:
@@ -284,6 +305,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--expect-commit", help="full sha the service must report on /health")
     parser.add_argument("--health-only", action="store_true", help="production: /health only")
     parser.add_argument("--wait", type=float, default=90.0, help="seconds to wait for /health (default 90)")
+    parser.add_argument(
+        "--expect-tracing", choices=["on", "off"],
+        help="the tracing state /health must report (staging: on; production: off until v0.5.0)",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
@@ -301,9 +326,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         with httpx.Client(base_url=args.base_url.rstrip("/"), timeout=REQUEST_TIMEOUT_SECONDS) as client:
             if args.health_only:
-                run_step("health", lambda: wait_for_health(client, args.expect_commit, args.wait))
+                run_step("health", lambda: wait_for_health(client, args.expect_commit, args.wait, args.expect_tracing))
             else:
-                run_full(client, email, password, args.expect_commit, args.wait)
+                run_full(client, email, password, args.expect_commit, args.wait, args.expect_tracing)
     except SmokeFailure as failure:
         logger.error("SMOKE FAILED at %s: %s", failure.step, failure.detail)
         return 1

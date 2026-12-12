@@ -27,6 +27,7 @@ CODEWORD = re.compile(rb"KESTREL-[0-9A-F]{6}")
 class FakeApi:
     def __init__(self) -> None:
         self.commit = COMMIT
+        self.tracing: Optional[str] = "on"  # None = a release older than Day 24, without the field
         self.documents: Dict[int, str] = {}
         self.sessions: Dict[int, str] = {}
         self.codeword = ""
@@ -52,7 +53,10 @@ class FakeApi:
         path, method = request.url.path, request.method
         self.requests.append(f"{method} {path}")
         if path == "/health":
-            return httpx.Response(200, json={"status": "ok", "commit": self.commit})
+            body = {"status": "ok", "commit": self.commit}
+            if self.tracing is not None:
+                body["tracing"] = self.tracing
+            return httpx.Response(200, json=body)
         if path == "/login":
             ok = f"password={PASSWORD}" in request.content.decode()
             return httpx.Response(200, json={"access_token": TOKEN}) if ok else httpx.Response(401)
@@ -198,7 +202,55 @@ def test_health_waits_until_the_new_commit_answers(api: FakeApi, client: httpx.C
         return original(request)
 
     rolling = httpx.Client(base_url="https://api.test", transport=httpx.MockTransport(rolling_deploy))
-    assert wait_for_health(rolling, COMMIT, wait_seconds=60) == "commit 8fc0eaf"
+    assert wait_for_health(rolling, COMMIT, wait_seconds=60) == "commit 8fc0eaf, tracing missing"
+
+
+# --- Day 24: the tracing state on /health ---------------------------------------------------------
+
+@pytest.mark.parametrize(("reported", "expected"), [("on", "on"), ("off", "off")])
+def test_the_expected_tracing_state_passes(
+    api: FakeApi, client: httpx.Client, reported: str, expected: str
+) -> None:
+    api.tracing = reported
+
+    assert wait_for_health(client, COMMIT, wait_seconds=0, expect_tracing=expected) == f"commit 8fc0eaf, tracing {reported}"
+
+
+@pytest.mark.parametrize(
+    ("reported", "expected", "detail"),
+    [
+        ("off", "on", "tracing is off, expected on"),  # staging deployed with blank keys (Day 23)
+        ("on", "off", "tracing is on, expected off"),  # production traced before v0.5.0
+        (None, "on", "tracing is missing, expected on"),  # a release from before Day 24
+    ],
+)
+def test_the_wrong_tracing_state_fails_the_health_step_without_waiting(
+    api: FakeApi, client: httpx.Client, reported: Optional[str], expected: str, detail: str
+) -> None:
+    api.tracing = reported
+
+    with pytest.raises(SmokeFailure, match=detail) as failure:
+        # A long wait: the failure must come at once, because a running process never changes its tracer.
+        wait_for_health(client, COMMIT, wait_seconds=600, expect_tracing=expected)
+
+    assert failure.value.step == "health"
+    assert api.requests == ["GET /health"]
+
+
+def test_an_untraced_staging_fails_the_full_smoke_before_logging_in(api: FakeApi, client: httpx.Client) -> None:
+    api.tracing = "off"
+
+    with pytest.raises(SmokeFailure, match="tracing is off, expected on"):
+        run_full(client, "smoke@example.test", PASSWORD, COMMIT, wait=0, expect_tracing="on")
+
+    assert api.requests == ["GET /health"]
+
+
+def test_without_an_expectation_any_tracing_state_passes(api: FakeApi, client: httpx.Client) -> None:
+    # The manual production check (post-deploy.yml) passes no --expect-tracing until v0.5.0.
+    api.tracing = None
+
+    assert wait_for_health(client, COMMIT, wait_seconds=0) == "commit 8fc0eaf, tracing missing"
 
 
 def test_main_without_credentials_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -241,3 +293,23 @@ def test_main_health_only_needs_no_credentials(
 
     assert code == 0 and "SMOKE PASSED" in caplog.text
     assert api.requests == ["GET /health"]
+
+
+def test_main_health_only_refuses_a_traced_production(
+    api: FakeApi, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # release.yml: --expect-tracing off until v0.5.0.
+    api.tracing = "on"
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        smoke.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(api.handle), **kwargs)
+    )
+
+    with caplog.at_level(logging.INFO, logger="smoke"):
+        code = smoke.main([
+            "--base-url", "https://api.test", "--expect-commit", COMMIT, "--expect-tracing", "off",
+            "--health-only", "--wait", "0",
+        ])
+
+    assert code == 1
+    assert "SMOKE FAILED at health: tracing is on, expected off" in caplog.text

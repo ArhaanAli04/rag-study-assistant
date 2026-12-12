@@ -198,6 +198,9 @@ class Span(Protocol):
 
 class Tracer(Protocol):
     capture_content: bool
+    # True only for a working Langfuse tracer: a failed build falls back to the no-op, which reports off.
+    # /health shows it (Day 24), so the staging smoke can tell traced from silently untraced.
+    enabled: bool
 
     def content(self, value: Any) -> Any: ...
 
@@ -268,6 +271,7 @@ class NoopTracer:
     """Tracing off: every call does nothing and costs next to nothing."""
 
     capture_content = False
+    enabled = False
 
     def content(self, value: Any) -> Any:
         return value
@@ -395,6 +399,8 @@ class _LangfuseSpan:
 
 
 class LangfuseTracer:
+    enabled = True
+
     def __init__(self, client: Langfuse, capture_content: bool) -> None:
         self._client = client
         self.capture_content = capture_content

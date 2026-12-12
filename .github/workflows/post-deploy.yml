@@ -83,9 +83,11 @@ jobs:
           SMOKE_PASSWORD: ${{ secrets.SMOKE_PASSWORD }}
           # Empty for a manual run: then whatever is live is checked.
           EXPECT_COMMIT: ${{ github.event.deployment.sha }}
+        # --expect-tracing on (Day 24): Day 23's first two staging deploys ran untraced with green smokes
+        # (the Blueprint sync had blanked the keys); /health now says which tracer the process runs.
         run: |
           if [ -z "$API_URL" ]; then echo "::error::Variable API_URL is not set in environment api-staging"; exit 1; fi
-          args=(--base-url "$API_URL" --wait 180)
+          args=(--base-url "$API_URL" --wait 180 --expect-tracing on)
           if [ -n "$EXPECT_COMMIT" ]; then args+=(--expect-commit "$EXPECT_COMMIT"); fi
           python -m scripts.smoke "${args[@]}"
 
@@ -113,7 +115,8 @@ jobs:
           pip install httpx -c requirements.txt
 
       # Any commit: this answers "is production up, and which commit is it running?". The free instance
-      # may be asleep, so a minute for the cold start.
+      # may be asleep, so a minute for the cold start. No --expect-tracing yet: production runs v0.4.1,
+      # whose /health has no "tracing" field. The v0.5.0 release (Day 32) adds `--expect-tracing on` here.
       - name: Health
         working-directory: backend
         env:

@@ -23,7 +23,7 @@ GitHub environment names are case-insensitive. Vercel owns `Preview` and `Produc
 2. CI runs on `develop`'s new commit. Render deploys staging once **every** check on that commit has passed.
 3. Render reports the deploy to GitHub as a Deployment. On `success`, `post-deploy.yml` runs the smoke
    (`backend/scripts/smoke.py`):
-   - `/health` must report the deployed commit;
+   - `/health` must report the deployed commit and `"tracing": "on"` (Day 24, `--expect-tracing on`);
    - log in as the smoke account;
    - remove leftovers of an earlier run;
    - upload a one-page PDF holding a random codeword;
@@ -47,7 +47,8 @@ Every step prints one line (`upload ok 830 ms status new, 1 chunk(s)` or `SMOKE 
       tagged on another commit, it stops here and **nothing deploys** (fix: bump the changelog, merge
       again). A re-run on the same commit continues.
    2. **deploy to production**: calls Render's deploy hook with `?ref=<that commit>` (Render deploys that
-      exact commit, not "the latest on master"), then waits up to 20 minutes for `/health` to report it.
+      exact commit, not "the latest on master"), then waits up to 20 minutes for `/health` to report it,
+      with `"tracing": "off"` until v0.5.0 (Day 24, `--expect-tracing off`; see Tracing below).
    3. **GitHub Release**: the changelog section plus GitHub's list of merged PRs since the previous tag.
       Published only after the deploy is verified, so a notes problem never blocks a deploy.
    4. **notify**: issues "Post-deploy check failed: api-production" (deploy) and "Release failed:
@@ -95,6 +96,9 @@ deploy, so nothing it waits for depends on it.
    `chat` or `delete`.
 2. Typical causes:
    - `health`: the deploy didn't finish, or the old commit is still answering;
+   - `health` "tracing is off, expected on": staging runs without its Langfuse keys (blank after a
+     Blueprint sync, or the client failed to build: search the log for `Tracing`). Re-enter the keys,
+     Save and deploy (Tracing, below);
    - `login`: the smoke account or its secrets changed;
    - `upload` 503: storage; `upload` 502: Gemini embeddings;
    - `chat`: an error frame, the PDF not cited, or the codeword missing (retrieval or generation).
@@ -227,8 +231,17 @@ v0.5.0 checklist:
       content off`. Production isn't in `render.yaml`, so no Blueprint sync can blank its variables (see
       Staging above), but a value that didn't save fails just as silently: both keys empty means
       tracing off, and startup succeeds.
+- [ ] **In the release PR, flip the tracing check** (Day 24): `release.yml` `--expect-tracing off` → `on`,
+      and add `--expect-tracing on` to `post-deploy.yml`'s `production health` job. Otherwise the release
+      fails its own `/health` check the moment production is traced.
 - [ ] Then `gh workflow run post-deploy.yml -f target=api-production`, one chat on production, and its
       trace in `rag-prod`.
+
+**`/health` reports the tracer** (Day 24): `{"status", "commit", "tracing": "on"|"off"}`. `on` means the
+process runs a working Langfuse client, not just that the keys are set: keys whose client failed to build
+report `off`. Checked by the smoke's `--expect-tracing`: staging `on` (`post-deploy.yml`), production
+`off` until v0.5.0 (`release.yml`). Production's manual check (`post-deploy.yml`, `production health`)
+passes no expectation until then, because v0.4.1's `/health` has no `tracing` field.
 
 Check the keys of the environment you're in, without printing them:
 `cd backend; python -m scripts.langfuse_check` (add `--last-trace` for the newest trace's span tree).

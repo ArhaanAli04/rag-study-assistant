@@ -85,7 +85,10 @@ services:
         sync: false
       - key: SUPABASE_S3_SECRET_ACCESS_KEY
         sync: false
-      # rag-staging's key pair, typed into the dashboard (Day 23 owner step D); never in this file.
+      # rag-staging's key pair, typed into the dashboard; never in this file.
+      # A NEW sync: false variable arrives EMPTY on this existing service at the Blueprint sync, and
+      # that overwrites a value typed in before the merge (Day 23). Set it AFTER the sync deploy, Save and
+      # deploy, then check the log line (docs/runbooks/deploy.md, Tracing).
       - key: LANGFUSE_PUBLIC_KEY
         sync: false
       - key: LANGFUSE_SECRET_KEY

@@ -192,6 +192,19 @@ to Langfuse".
 **Staging** (since Day 23): `render.yaml` sets `LANGFUSE_HOST`, `LANGFUSE_ENVIRONMENT=staging` and
 `LANGFUSE_CAPTURE_CONTENT=true`. The two keys are `sync: false`, typed into the dashboard.
 
+**A new `sync: false` variable arrives EMPTY on an existing service** (seen on Day 23). When a merge adds
+one to `render.yaml`, the Blueprint sync creates it on the running service with an empty value, and that
+overwrites a value typed in beforehand. Day 23's keys, entered before the merge, were blank after the
+sync deploy. Staging started with "Tracing off (no Langfuse keys)", and the smoke still passed, because
+both keys empty is a valid "off". So, for any new `sync: false` variable:
+1. Merge, and let the sync deploy finish.
+2. Dashboard → the service → Environment: the variable is listed but empty. Type its value, then **Save
+   and deploy**.
+3. Check the startup log line that proves the value arrived. For Langfuse:
+   `Tracing to Langfuse: environment staging, content on`.
+
+Never set the value before the sync and assume it survived.
+
 **Production: add these at the v0.5.0 release (Day 32)**, before the release PR is merged.
 Dashboard → `rag-study-assistant-api` → Environment, then **Save only**: no deploy, because Auto-Deploy
 is Off and `release.yml` deploys the release.
@@ -210,8 +223,12 @@ v0.5.0 checklist:
 - [ ] **Decide content capture for production.** `false` sends ids, scores, counts and timings only.
       `true` adds the question, the passages, the prompt and the answer (masked, bounded). Record the
       decision in the v0.5.0 brief.
-- [ ] After the release: `gh workflow run post-deploy.yml -f target=api-production`, then one chat on
-      production and its trace in `rag-prod`.
+- [ ] After the release: production's startup log shows `Tracing to Langfuse: environment production,
+      content off`. Production isn't in `render.yaml`, so no Blueprint sync can blank its variables (see
+      Staging above), but a value that didn't save fails just as silently: both keys empty means
+      tracing off, and startup succeeds.
+- [ ] Then `gh workflow run post-deploy.yml -f target=api-production`, one chat on production, and its
+      trace in `rag-prod`.
 
 Check the keys of the environment you're in, without printing them:
 `cd backend; python -m scripts.langfuse_check` (add `--last-trace` for the newest trace's span tree).

@@ -31,10 +31,9 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  067d83d (merge of PR #37, changelog v0.4.1) on develop; Day 23 runs on
-              feature/day23-langfuse-tracing
+Last commit:  d58b6e3 (merge of PR #39, Day 23 Langfuse tracing) on develop
 Pushed:       master = v0.4.1 (tag v0.4.1 on f4bab39, release PR #38, 2026-12-10 UTC — the first release
-              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = 067d83d. Production =
+              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = d58b6e3. Production =
               v0.4.1 (Day 22's release automation + rollback-tolerant startup on top of v0.4.0's projects);
               Supabase rag and rag_staging both at c9988b86e73e
 Deploys:      Production rag-study-assistant-api (Render free, Singapore, master, dashboard-managed):
@@ -50,7 +49,9 @@ Deploys:      Production rag-study-assistant-api (Render free, Singapore, master
               web search off, email login only (Google values are placeholders). Vercel: Preview →
               REACT_APP_API_URL = staging; Production + Development → production (until Day 21 every preview
               called production). Render PR Previews off
-Uncommitted:  Day 23 start: Day 22 steps 4–7 recorded in docs/briefs/day22.md + this block; docs/briefs/day23.md.
+Uncommitted:  on develop, for Day 24's first commit (owner's choice): docs/briefs/day23.md (Outcome → Staging
+              steps D–E), docs/runbooks/deploy.md + render.yaml (the sync: false rule),
+              docs/posts/04-observability-cost.md, docs/improvement-tracker.md (O1), this file.
               Local rag (dev) holds two throwaway smoke accounts (ids 37, 38; their documents and chats deleted)
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
               Settings since Day 15), the v0.2.2 and v0.3.1 production dumps in backend/data/backups/, the Day 19 demo
@@ -128,7 +129,22 @@ Day 22:       Post-deploy checks, release automation, rollback (no tracker ID) �
               with a warning; test_migration_policy.py refuses drops / renames / NOT NULL without default after
               c9988b86e73e unless `# contract:`. CHANGELOG.md (v0.1.0 …), docs/runbooks/deploy.md. Local smoke
               PASSED ×2 (chat 70.6 s, then 4.2 s). Suite 475 → 521. Notes in docs/briefs/day22.md
-Next:         Day 23 — Langfuse tracing (O1), brief docs/briefs/day23.md. Render hours 2026-12-09: meter
+Day 23:       Langfuse tracing (O1) — DONE, PR #39 merged as d58b6e3 (2026-12-12). langfuse 5.3.0 (+13 pins (langfuse + 12 dependencies);
+              langsmith left requirements.in), Langfuse Cloud EU, projects rag-dev / rag-staging / rag-prod (Hobby
+              50K units/month shared by the org). core/tracing.py: injected Tracer (no keys → no-op), masking,
+              tracer.content() (LANGFUSE_CAPTURE_CONTENT, default off; on in .env and on staging), guarded() = the one
+              approved catch-all (fails closed, warns once per kind), disconnect = "client disconnected". Traces: chat
+              (guardrail → … → generation → semantic_cache.store), upload (no document text), concept map (counts
+              only). Live (owner step C): 18 spans, 3,377 ms first turn, web off; user + session shown, no email.
+              Staging: the Blueprint sync created the new sync: false keys EMPTY over step D's values → 2 deploys
+              untraced with green smokes; re-entered → "Tracing to Langfuse: environment staging, content on", smoke
+              48996642487 PASSED, content shown; no OOM event (free plan has no Metrics). CO5 finding: the question is
+              embedded 2–3× per turn. Retrieval eval unchanged (50/55, MRR@5 0.808). Image +3.4 MB. Suite 521 → 577.
+              Production untraced until v0.5.0 (Day 32: rag-prod keys, content capture decision). Notes in
+              docs/briefs/day23.md
+Next:         Day 24 — starts with the carry-over: the uncommitted files above go into its first commit, and its
+              brief includes /health "tracing": "on"|"off" (staging smoke fails unless on; production expects off
+              until v0.5.0; Option A, owner-approved). **Render hours check Mon 2026-12-15.** Render hours 2026-12-09: meter
               2.15 / 750 h (Dec 6: 0), pipeline minutes 5 / 500, no per-service breakdown, resets on the 1st
               ("Monthly Included Usage"); no suspension. One last look Dec 15: above ~300 h → suspend staging
               (Settings → Suspend, not delete). Open: B15 with B11 / B12
@@ -319,6 +335,7 @@ reply → 422. The response adds `project_name` and `sources` (file + pages). Pl
 - CI on GitHub Actions (Day 6, `.github/workflows/ci.yml`): `backend` (Python 3.11, ruff, a Postgres service — `alembic upgrade head` + `alembic check` since Day 13, the whole offline pytest suite on it since Day 14 — no secrets), `frontend` (Node 24, `npm ci`, Jest, CRA build with `CI=true`), `docker` (both images, no push); required on `master` and `develop` by branch protection
 - Alembic as the only schema path (Day 13, T2): baseline `7cb8829683ab`, migrations before uvicorn (image `CMD`, compose dev command; `python -m app.db.upgrade` since Day 22), startup refuses a database behind head and, since Day 22, accepts a newer one with a warning (rollback)
 - Postgres everywhere (Day 14): production on Supabase `rag` from v0.2.2, local dev on the compose Postgres. Accounts, sessions, messages, feedback, concept maps and document rows survive restarts and deploys (on Render they were wiped by every deploy, restart and idle spin-down before)
+- Request tracing (O1, Day 23): Langfuse Cloud traces every chat turn (a span per stage, with per-stage latency), upload and concept map, on dev (`rag-dev`) and staging (`rag-staging`); production from v0.5.0 (Day 32). Content capture is on in dev and staging only; tracing fails closed. Backend-only: nothing in the app shows traces (Day 24 links thumbs to them)
 
 ### Present but partial, stubbed, or broken (IDs → `docs/improvements.md`)
 - Reranker only re-sorts by the existing score (R1); query decomposition is regex (R2); fusion is min-max + fixed weights (R4)
@@ -334,7 +351,7 @@ reply → 422. The response adds `project_name` and `sources` (file + pages). Pl
 ### Not present
 - Token counting and budgets (C1); token-usage logging (CO4)
 - History-aware query rewriting (C2); retrieval-based conversation memory (C3)
-- Indirect prompt-injection defenses (G5); request tracing (O1)
+- Indirect prompt-injection defenses (G5)
 - Golden eval set + CI eval gate (E3). (Post-deploy checks, release automation and the rollback runbook exist since Day 22: `post-deploy.yml`, `release.yml`, `docs/runbooks/deploy.md`; first live runs after the Day 22 merge)
 - Query expansion / HyDE (R3); agentic tool use (A1). (I1 — an ANN index with the user filter inside the query — exists since Day 15; CO3 — reuse of stored embeddings by content hash — since Day 16)
 - Rate limiting, refresh tokens, quiz persistence

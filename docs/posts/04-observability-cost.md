@@ -46,9 +46,17 @@ that before adding tracing — and one prompt-layout change cut the bill by Y%.
   - retrieval eval unchanged after moving fusion into its own span (Hit@5 50/55, MRR@5 0.808, 0 of 61
     questions differ); Docker image +3.4 MB; tests 521 → 577.
 - Capture now (only what depends on today's app state and can't be recreated later):
-  - [ ] Langfuse `rag-dev` → the "What is Photosynthesis?" chat trace: tree + timeline view, with the
+  - [x] Langfuse `rag-dev` → the "What is Photosynthesis?" chat trace: tree + timeline view, with the
         user id shown as the internal id (demo account, demo PDF only; crop out the project URL)
-  - [ ] after step E: the `rag-staging` smoke trace (web off, content on)
+        → `docs/posts/assets/post04-langfuse-chat-trace-dev.png`
+  - [x] after step E: the `rag-staging` smoke trace (web off, content on)
+        → `docs/posts/assets/post04-langfuse-smoke-trace-staging.png`
+- Staging (step E): 3 post-deploy smokes passed, but the first two deploys ran untraced. Render's
+  Blueprint sync created the new secret variables empty and overwrote the keys typed in before the
+  merge; both keys empty is a valid "tracing off", so nothing failed. Re-entered → deploy 3 logged
+  "Tracing to Langfuse: environment staging, content on" (upload 3.7 s, chat 3.2 s).
+  - Lesson: "a check that stays green while the feature is off is only checking the app, not the
+    feature."
 - Make when writing the post (recreatable any time from git, the brief or this log):
   - [ ] bar chart: latency per stage of the 3,377 ms turn (numbers above)
   - [ ] diagram: the chat span tree (guardrail → … → semantic_cache.store), retrieve expanded

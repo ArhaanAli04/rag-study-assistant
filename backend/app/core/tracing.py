@@ -152,13 +152,19 @@ CLIENT_DISCONNECTED = "client disconnected"
 
 
 def exit_status(exc: BaseException) -> Tuple[Level, str]:
-    """How a span records an exception: its class at ERROR, except a closed stream.
+    """How a span records an exception: its class at ERROR, with two exceptions.
 
-    GeneratorExit means the user closed the stream (navigated away, stopped the answer): the request
-    didn't fail, so it is a normal level with "client disconnected", never ERROR.
+    - GeneratorExit means the user closed the stream (navigated away, stopped the answer): the request
+      didn't fail, so it is a normal level with "client disconnected", never ERROR.
+    - An HTTP error (anything with an int ``status_code``, FastAPI's HTTPException included, read
+      without importing the web layer into core) is "HTTP 409": WARNING for a 4xx refusal (the
+      request was wrong, not the app), ERROR for a 5xx.
     """
     if isinstance(exc, GeneratorExit):
         return "DEFAULT", CLIENT_DISCONNECTED
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return ("WARNING" if status_code < 500 else "ERROR"), f"HTTP {status_code}"
     return "ERROR", type(exc).__name__
 
 
@@ -341,6 +347,9 @@ class _LangfuseSpan:
 
     def __init__(self, observation: Any) -> None:
         self._observation = observation
+        # Set once code gives the span a level itself ("no passages found" → WARNING): that judgement
+        # is more precise than the exception class record_exception would write over it on the way out.
+        self._explicit_level = False
 
     def update(
         self,
@@ -353,6 +362,8 @@ class _LangfuseSpan:
         completion_start_time: Optional[datetime] = None,
         model: Optional[str] = None,
     ) -> None:
+        if level is not None:
+            self._explicit_level = True
         guarded("span update", lambda: self._observation.update(**_only_set(
             input=mask_payload(input), output=mask_payload(output), metadata=mask_payload(metadata),
             level=level, status_message=status_message,
@@ -373,6 +384,9 @@ class _LangfuseSpan:
         ))), NOOP_SPAN)
 
     def record_exception(self, exc: BaseException) -> None:
+        """Record how the block exited, unless the code already set the level (a disconnect always wins)."""
+        if self._explicit_level and not isinstance(exc, GeneratorExit):
+            return
         level, message = exit_status(exc)
         self.update(level=level, status_message=message)
 

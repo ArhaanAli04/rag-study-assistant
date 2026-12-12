@@ -12,6 +12,7 @@ from app.api.routes.projects import (
     file_name_clash_error,
     require_project_target,
 )
+from app.core.tracing import Span
 from app.db.models import User
 from app.db.repositories import chunks as chunks_repo
 from app.db.repositories import documents as documents_repo
@@ -68,17 +69,48 @@ def upload_file(
 ) -> Dict[str, Any]:
     # Plain values: index_document ends the session's transaction, which expires current_user.
     user_id, doc_version = current_user.id, current_user.doc_version
+    # One trace per upload (Day 23): sizes, counts and timings, never the document's text.
+    tracer = services.tracer
+    with tracer.span("upload", as_type="chain", metadata={"project_id": project_id}) as root:
+        with tracer.trace_attributes(user_id=str(user_id), tags=["upload"]):
+            result = _upload(file, project_id, user_id, doc_version, db, services, root)
+            root.update(output={
+                "status": result["status"], "document_id": result["document_id"],
+                "version": result["version"], "chunks_indexed": result["chunks_indexed"],
+            })
+            return result
+
+
+def _upload(
+    file: UploadFile,
+    project_id: Optional[int],
+    user_id: int,
+    doc_version: int,
+    db: Session,
+    services: Services,
+    root: Span,
+) -> Dict[str, Any]:
     # Before reading the body: a refused project stores and indexes nothing.
     require_project_target(db, user_id, project_id)
     content = read_validated_upload(file)
     original_name = display_name(file.filename)
-    try:
-        registered = register_upload(
-            user_id, content, original_name, services.file_storage, project_id=project_id
-        )
-    except (StorageError, UnsafeUploadPath):
-        logger.error("Could not store an upload of user %s", user_id, exc_info=True)
-        raise HTTPException(status_code=503, detail="Could not store the file right now. Please try again.")
+    root.update(input={
+        "file": services.tracer.content(original_name),
+        "extension": os.path.splitext(original_name)[1].lower(),
+        "bytes": len(content),
+    })
+    with services.tracer.span("store") as store_span:
+        try:
+            registered = register_upload(
+                user_id, content, original_name, services.file_storage, project_id=project_id
+            )
+        except (StorageError, UnsafeUploadPath):
+            logger.error("Could not store an upload of user %s", user_id, exc_info=True)
+            raise HTTPException(status_code=503, detail="Could not store the file right now. Please try again.")
+        store_span.update(metadata={
+            "status": registered.status, "document_id": registered.document.id,
+            "version": registered.document.version, "needs_indexing": registered.needs_indexing,
+        })
     doc = registered.document
     logger.info("Upload %s by user %s: %s, stored as %s", original_name, user_id, registered.status, doc.file_path)
     if not registered.needs_indexing:

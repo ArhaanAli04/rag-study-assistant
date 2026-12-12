@@ -40,8 +40,9 @@ def install(client: Any, monkeypatch: pytest.MonkeyPatch, tracer: Tracer) -> Non
     """Swap the running app's tracer everywhere the container passed it."""
     services = client.app.state.services
     for owner in (
+        services,  # the upload route reads services.tracer itself
         services.chat_pipeline, services.retrieval_service, services.retrieval_service.chunk_search,
-        services.semantic_cache,
+        services.semantic_cache, services.indexing_service, services.concept_map_service,
     ):
         monkeypatch.setattr(owner, "tracer", tracer)
 
@@ -245,6 +246,8 @@ def test_the_container_hands_one_tracer_to_every_traced_service(monkeypatch: pyt
         assert services.retrieval_service.tracer is marker
         assert services.retrieval_service.chunk_search.tracer is marker
         assert services.semantic_cache.tracer is marker
+        assert services.indexing_service.tracer is marker
+        assert services.concept_map_service.tracer is marker
     finally:
         services.close()
 

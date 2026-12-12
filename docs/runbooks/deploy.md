@@ -182,6 +182,40 @@ Done in `docs/briefs/day22.md`, "Owner runbook".
 - Production's deploy hook secret.
 - Production Auto-Deploy → Off, set **after** the hook secret exists.
 
+## Tracing (Langfuse, Day 23)
+
+One Langfuse Cloud project per environment (EU region), each with its own key pair: `rag-dev` (the
+repo-root `.env`), `rag-staging` and `rag-prod` (Render). Without keys the app doesn't trace at all.
+What a trace contains, and how secrets and user data are kept out: `docs/briefs/day23.md`, "What goes
+to Langfuse".
+
+**Staging** (since Day 23): `render.yaml` sets `LANGFUSE_HOST`, `LANGFUSE_ENVIRONMENT=staging` and
+`LANGFUSE_CAPTURE_CONTENT=true`. The two keys are `sync: false`, typed into the dashboard.
+
+**Production: add these at the v0.5.0 release (Day 32)**, before the release PR is merged.
+Dashboard → `rag-study-assistant-api` → Environment, then **Save only**: no deploy, because Auto-Deploy
+is Off and `release.yml` deploys the release.
+
+| Variable | Value |
+|---|---|
+| `LANGFUSE_PUBLIC_KEY` | `rag-prod`'s public key, typed into the form |
+| `LANGFUSE_SECRET_KEY` | `rag-prod`'s secret key, typed into the form |
+| `LANGFUSE_HOST` | `https://cloud.langfuse.com` |
+| `LANGFUSE_ENVIRONMENT` | `production` |
+| `LANGFUSE_CAPTURE_CONTENT` | `false`, written explicitly (also the code's default) until the owner decides otherwise |
+
+v0.5.0 checklist:
+- [ ] `rag-prod`'s API keys created (Langfuse → `rag-prod` → Settings → API Keys).
+- [ ] The five variables above set on production, Save only.
+- [ ] **Decide content capture for production.** `false` sends ids, scores, counts and timings only.
+      `true` adds the question, the passages, the prompt and the answer (masked, bounded). Record the
+      decision in the v0.5.0 brief.
+- [ ] After the release: `gh workflow run post-deploy.yml -f target=api-production`, then one chat on
+      production and its trace in `rag-prod`.
+
+Check the keys of the environment you're in, without printing them:
+`cd backend; python -m scripts.langfuse_check` (add `--last-trace` for the newest trace's span tree).
+
 ## Commands
 
 ```powershell
@@ -193,4 +227,5 @@ gh workflow run post-deploy.yml -f target=api-staging     # smoke what staging r
 gh workflow run post-deploy.yml -f target=api-production  # /health of production now (any commit)
 gh issue list --label deploy-check                    # open deploy problems
 gh release list --limit 5
+cd backend; python -m scripts.langfuse_check --last-trace   # Langfuse keys + newest trace (names, types, ms only)
 ```

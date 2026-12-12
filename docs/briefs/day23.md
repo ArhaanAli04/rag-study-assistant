@@ -187,7 +187,18 @@ Not in today's scope:
     `vector_search`, `keyword_search`, `fusion`, `web_search`, `rerank`, `parent_expansion`.
   - An L1 hit returns before embedding, so that sub-query costs 3 (`retrieve`, `l1_cache`,
     `parent_expansion`). Not measured, read from the code.
-  - Upload and concept-map traces come at checkpoint 3 and are counted then.
+- **Upload and concept-map traces, measured at checkpoint 3** (same method):
+
+  | Operation | Observations | Units |
+  |---|---|---|
+  | new or changed upload (`upload` → `store`, `parse_chunk`, `reuse_lookup`, `embed`, `write_chunks`) | 6 | **7** |
+  | upload whose vectors are all reused (no `embed` span) | 5 | **6** (read from the code) |
+  | unchanged re-upload (`upload` → `store`) | 2 | **3** |
+  | concept map, documents only (`concept_map` → retrieval spans + `extract_concepts`) | 8 | **9** |
+  | concept map with web search | 9 | **10** |
+
+  The new-upload and unchanged counts are asserted exactly in `test_upload_tracing.py`, so a change that
+  adds spans shows up there.
 - **Today's traffic, from production's database** (aggregate counts only, 2026-12-12):
   - 7 user chat turns in the last 30 days, which is also all-time (`rag` starts 2026-11-13);
   - 3 active days, peak 4 turns in a day, 2 in the last 7 days;
@@ -195,10 +206,11 @@ Not in today's scope:
 - **Monthly units at that traffic:**
   - production: 7 turns × 37 (worst case, 3 sub-queries) = **259**; typical (1 sub-query, ~20) ≈ 140;
   - staging: one smoke chat per deploy (first turn, web off: 19). Even at 30 deploys a month that's
-    **570**, plus the smoke's upload traces (checkpoint 3);
+    **570**, plus the smoke's upload (7 units) = **780** at 30 deploys;
   - dev: local checks only, a few hundred at most;
-  - total: **about 1,000 units/month**. Against the Hobby plan's limit as I remember it (50,000 units a
-    month, to confirm at owner step A), that's about 2%. Worst case, 50,000 / 37 ≈ 1,350 three-part
+  - production uploads and maps at today's rate add a few dozen (7–10 units each);
+  - total: **about 1,000–1,300 units/month** (259 + 780 + a few hundred). Against the Hobby plan's limit
+    as I remember it (50,000 units a month, to confirm at owner step A), that's 2–3%. Worst case, 50,000 / 37 ≈ 1,350 three-part
     chat turns a month before sampling would matter.
   - Assumption to confirm at step A: the limit is per organization, shared by the three projects.
 - High-traffic systems **sample** (trace a fraction of requests). At this app's traffic, 100% is right;
@@ -353,6 +365,31 @@ The sections below are updated for these changes.
 6. **CLAUDE.md:** `langsmith` left `requirements.in` on Day 23 and stays in the lock only via
    `langgraph` → `langchain-core` (the "Kept but not imported" list and the Dependencies decision).
 
+### Checkpoint 3 additions (owner, 2026-12-12)
+1. **`render.yaml`** (staging only, still): `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` as
+   `sync: false`, set in the dashboard at step D; `LANGFUSE_HOST`, `LANGFUSE_ENVIRONMENT=staging` and
+   `LANGFUSE_CAPTURE_CONTENT="true"` as plain values.
+2. **`docs/runbooks/deploy.md`, "Tracing":** production's five variables for v0.5.0, with
+   `LANGFUSE_CAPTURE_CONTENT=false` written explicitly, and the checklist line "Decide content capture
+   for production".
+3. **`backend/scripts/langfuse_check.py`** prints only:
+   - "auth ok" or the failure's exception class;
+   - the environment name and content on/off. These are switches, not secrets, and step B's paste-back
+     needs them;
+   - span names, types and milliseconds.
+
+   It never prints a key, the host, a URL, or a span's input / output / metadata. Those are not even
+   requested from the API (`fields="core,basic"`). httpx / langfuse log lines are silenced, because they
+   can name the host. `test_langfuse_check.py` checks all of this (6 tests).
+4. **Owner step A** also confirms the free-plan unit limit and whether it is shared across the three
+   projects.
+
+Two tracer refinements the upload and map traces needed:
+- **An HTTP refusal is "HTTP 404" at WARNING (4xx) or ERROR (5xx)**, not ERROR "HTTPException". It is
+  read from the exception's `status_code`, so core doesn't import FastAPI.
+- **A level set by the code wins** over the exception class written on the way out. Example: "off topic"
+  → WARNING stays WARNING when `NoConceptContext` propagates. A disconnect is always recorded.
+
 **Fusion moved into `RetrievalService._fuse_and_score`** so the `fusion` span measures exactly that step,
 with the code unchanged. Checked with the retrieval eval (owner's request): baseline config, cache only (a
 deliberately non-working placeholder key, so any live call would have failed loudly instead of spending
@@ -498,14 +535,17 @@ Run steps B–D from the repo root in PowerShell. One command per line. Paste ba
 says: never a key, never a URL.
 
 ### Step A — Langfuse account and three projects (browser)
-1. Sign up at Langfuse Cloud in the region chosen in Decision 4. Read the Hobby plan's limits on the
-   pricing page.
+1. Sign up at Langfuse Cloud in the EU region (Decision 4A).
 2. Create an organization, then three projects: `rag-dev`, `rag-staging`, `rag-prod`.
 3. In `rag-dev` and `rag-staging`: Settings → API Keys → Create new API keys. Leave each page open until
    steps B and D; the secret key is shown once. `rag-prod`'s keys wait for the v0.5.0 release (Day 32).
+4. On the pricing page, or the organization's Billing / Usage page, read the free (Hobby) plan's:
+   - monthly unit limit;
+   - whether that limit is per organization (**shared by the three projects**) or per project;
+   - data retention.
 
-**Paste back:** `A done: rag-dev, rag-staging, rag-prod in <EU|US>` plus the Hobby limits you read
-(units / month, retention).
+**Paste back** (one line, no URLs): `A done: rag-dev, rag-staging, rag-prod in EU; Hobby <N> units/month,
+<shared across projects | per project>, retention <N> days`.
 
 ### Step B — dev keys into `.env` (hidden prompts)
 ```powershell

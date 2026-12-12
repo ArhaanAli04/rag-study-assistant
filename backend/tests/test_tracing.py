@@ -284,6 +284,14 @@ def test_exit_status_maps_classes() -> None:
     assert tracing.exit_status(GeneratorExit()) == ("DEFAULT", "client disconnected")
     assert tracing.exit_status(RuntimeError("Gemini said: secret prompt")) == ("ERROR", "RuntimeError")
 
+    class HttpError(Exception):
+        def __init__(self, status_code: int) -> None:
+            super().__init__("detail that may echo the request")
+            self.status_code = status_code
+
+    assert tracing.exit_status(HttpError(409)) == ("WARNING", "HTTP 409")  # the request was wrong
+    assert tracing.exit_status(HttpError(503)) == ("ERROR", "HTTP 503")  # the app failed
+
 
 def test_only_langfuse_spans_are_exported(make_tracer: Any) -> None:
     tracer, exporter = make_tracer()

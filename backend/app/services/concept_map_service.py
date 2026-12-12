@@ -10,6 +10,7 @@ from typing import List, Dict, Optional, Any
 from datetime import datetime,timezone
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
+from app.core.tracing import NOOP_TRACER, Span, Tracer
 from app.db.models import Project
 from app.db.models.concept_map import ConceptMap, ConceptMapNode
 from app.db.scope import DocumentScope
@@ -68,9 +69,13 @@ class ConceptMapService:
     Orchestrates retrieval, extraction, and database operations
     """
 
-    def __init__(self, retriever: ConceptMapRetriever, extractor: ConceptExtractor) -> None:
+    def __init__(
+        self, retriever: ConceptMapRetriever, extractor: ConceptExtractor, tracer: Tracer = NOOP_TRACER,
+    ) -> None:
         self.retriever = retriever
         self.extractor = extractor
+        # Day 23: one trace per generated map; the retrieval spans nest under it on their own.
+        self.tracer = tracer
 
     def generate_concept_map(
         self,
@@ -96,6 +101,29 @@ class ConceptMapService:
         "French Revolution" map was built from photosynthesis notes), and ConceptExtractionFailed when
         no concept comes out — in every case nothing is saved, instead of a 0-concept or wrong map.
         """
+        with self.tracer.span(
+            "concept_map", as_type="chain", input=self.tracer.content(topic),
+            metadata={"use_documents": use_documents, "use_web": use_web,
+                      "project_id": project.id if project is not None else None},
+        ) as root:
+            with self.tracer.trace_attributes(user_id=str(user_id), tags=["concept_map"]):
+                return self._generate(
+                    root, topic, user_id, doc_version, db, use_documents, use_web, max_concepts, max_edges, project,
+                )
+
+    def _generate(
+        self,
+        root: Span,
+        topic: str,
+        user_id: int,
+        doc_version: int,
+        db: Session,
+        use_documents: bool,
+        use_web: bool,
+        max_concepts: int,
+        max_edges: int,
+        project: Optional[Project],
+    ) -> Dict[str, Any]:
         logger.info("Generating concept map for user %s", user_id)
         retrieval_result = self.retriever.retrieve_for_concept_map(
             topic=topic,
@@ -106,18 +134,34 @@ class ConceptMapService:
             use_web=use_web,
             max_results=12,
         )
-        if retrieval_result["sources"]["total"] == 0:
+        sources = retrieval_result["sources"]
+        root.update(metadata={"documents_found": sources["documents"], "web_found": sources["web"]})
+        if sources["total"] == 0:
+            # A refusal the user sees as a message (422), not an app failure.
+            root.update(level="WARNING", status_message="no passages found")
             raise NoConceptContext(no_context_message(use_documents, use_web))
 
-        concept_map_data = self.extractor.extract_concepts_from_hybrid_sources(
-            topic=topic,
-            retrieval_result=retrieval_result,
-            max_concepts=max_concepts,
-            max_edges=max_edges,
-        )
+        with self.tracer.span(
+            "extract_concepts", as_type="generation", model=self.extractor.model_name,
+            metadata={"passages": sources["total"], "max_concepts": max_concepts},
+        ) as span:
+            concept_map_data = self.extractor.extract_concepts_from_hybrid_sources(
+                topic=topic,
+                retrieval_result=retrieval_result,
+                max_concepts=max_concepts,
+                max_edges=max_edges,
+            )
+            # Counts only: the prompt and the model's JSON hold document text (brief, "What goes to Langfuse").
+            span.update(output={
+                "nodes": len(concept_map_data.get("nodes") or []),
+                "edges": len(concept_map_data.get("edges") or []),
+                "off_topic": concept_map_data.get("off_topic") is True,
+            })
         if concept_map_data.get("off_topic") is True:
+            root.update(level="WARNING", status_message="off topic")
             raise NoConceptContext(off_topic_message(topic, use_documents, use_web))
         if not concept_map_data.get("nodes"):
+            root.update(level="WARNING", status_message="no concepts extracted")
             raise ConceptExtractionFailed(
                 "Couldn't build a concept map from the passages found. Try again or rephrase the topic."
             )

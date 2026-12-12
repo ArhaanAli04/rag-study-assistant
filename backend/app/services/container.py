@@ -107,7 +107,7 @@ def build_services() -> Services:
         file_storage=build_file_storage(),
         embedding_service=embedding_service,
         query_embedding_service=query_embedding_service,
-        indexing_service=IndexingService(embedding_service),
+        indexing_service=IndexingService(embedding_service, tracer=tracer),
         retrieval_service=retrieval_service,
         llm_client=llm_client,
         semantic_cache=semantic_cache,
@@ -121,7 +121,7 @@ def build_services() -> Services:
             tracer=tracer,
         ),
         concept_map_service=ConceptMapService(
-            ConceptMapRetriever(retrieval_service), ConceptExtractor(gemini_client, generation_model)
+            ConceptMapRetriever(retrieval_service), ConceptExtractor(gemini_client, generation_model), tracer=tracer,
         ),
         tracer=tracer,
     )

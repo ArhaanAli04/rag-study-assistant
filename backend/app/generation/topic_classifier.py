@@ -3,8 +3,10 @@ LLM-based topic classifier for dynamic academic subject detection
 Uses the same Google GenAI SDK as llm_client.py
 """
 import logging
-from typing import Dict
+from typing import Dict, Optional
 from google import genai
+
+from app.core.tracing import UsageSink, record_usage
 
 logger = logging.getLogger("rag_assistant")
 
@@ -13,13 +15,14 @@ class TopicClassifier:
         self.client = client
         self.model_name = model_name
 
-    def classify_topic(self, text: str) -> Dict:
+    def classify_topic(self, text: str, usage: Optional[UsageSink] = None) -> Dict:
         """
         Extract the primary academic subject/topic from user query
-        
+
         Args:
             text: User query text
-            
+            usage: receives the call's token counts (Day 24); stays None if the call failed
+
         Returns:
             dict with 'topic', 'confidence', and 'method' keys
         """
@@ -64,7 +67,8 @@ Topic:"""
                 model=self.model_name,
                 contents=prompt,
             )
-            
+            record_usage("topic_tagging", self.model_name, response, usage)
+
             # Extract text from response
             topic = response.text.strip() if hasattr(response, 'text') else str(response).strip()
             

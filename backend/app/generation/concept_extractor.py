@@ -12,6 +12,8 @@ import httpx
 from google import genai  # [web:91][web:94]
 from google.genai import errors as genai_errors
 
+from app.core.tracing import UsageSink, record_usage
+
 logger = logging.getLogger(__name__)
 
 MAX_DOCUMENT_BLOCKS = 10
@@ -308,9 +310,13 @@ Now extract the concept map:"""
         topic: str,
         retrieval_result: Dict,
         max_concepts: int = 15,
-        max_edges: int = 20
+        max_edges: int = 20,
+        usage: Optional[UsageSink] = None,
     ) -> Dict:
-        """Build the numbered context from a ConceptMapRetriever result and extract the map from it."""
+        """Build the numbered context from a ConceptMapRetriever result and extract the map from it.
+
+        ``usage`` receives the extraction call's token counts (Day 24); it stays None when no call is
+        made (too little context) or the call fails."""
         context, evidence = self.build_context(retrieval_result)
         logger.info("Extracting concepts (context %d characters)", len(context))
 
@@ -325,6 +331,7 @@ Now extract the concept map:"""
         except (genai_errors.APIError, httpx.HTTPError):
             logger.exception("Concept extraction call failed")
             return self._create_empty_concept_map(topic, "Extraction call failed")
+        record_usage("concept_extraction", self.model_name, response, usage)
 
         concept_map = self._parse_llm_response(response.text or "")
         if not concept_map:

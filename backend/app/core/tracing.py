@@ -23,6 +23,7 @@ import logging
 import threading
 import re
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Callable, ContextManager, Dict, Iterator, List, Literal, Optional, Protocol, Set, Tuple, TypeVar
 
@@ -146,6 +147,102 @@ def guarded(operation: str, call: Callable[[], T], fallback: T) -> T:
         return fallback
 
 
+# --- token usage (Day 24) --------------------------------------------------------------------------
+
+usage_logger = logging.getLogger("rag_assistant.usage")
+
+USAGE_UNKNOWN = "unknown"
+USAGE_REPORTED = "reported"
+
+
+@dataclass(frozen=True)
+class TokenUsage:
+    """One Gemini call's token counts, from its response's ``usage_metadata``.
+
+    Gemini's counts overlap: ``cached`` is part of ``prompt`` (the discounted share of it), and
+    ``thoughts`` (thinking tokens, billed as output) is not part of ``candidates``.
+    """
+
+    prompt: int
+    cached: int
+    candidates: int
+    thoughts: int
+
+    def as_langfuse_usage(self) -> Dict[str, int]:
+        """Langfuse's usage buckets are exclusive: ``input`` must not contain ``input_cached_tokens``, or
+        the cached share is counted (and priced) twice. Langfuse derives ``total`` as the sum. The keys
+        are the ones the custom model definition prices (docs/runbooks/deploy.md, Tracing)."""
+        return {
+            "input": max(self.prompt - self.cached, 0),
+            "input_cached_tokens": self.cached,
+            "output": self.candidates,
+            "output_reasoning_tokens": self.thoughts,
+        }
+
+    def as_metadata(self) -> Dict[str, Any]:
+        return {
+            "usage": USAGE_REPORTED, "prompt_tokens": self.prompt, "cached_tokens": self.cached,
+            "output_tokens": self.candidates, "thinking_tokens": self.thoughts,
+        }
+
+
+@dataclass
+class UsageSink:
+    """Where a Gemini call leaves its usage for the caller's span. ``usage`` stays None ("unknown") when
+    the response carried none, or the call never finished: an error, a stream that stopped early, a
+    client that disconnected. Unknown is never reported as zeros, which would read as a free call."""
+
+    usage: Optional[TokenUsage] = None
+
+
+def _count(metadata: Any, name: str) -> int:
+    value = getattr(metadata, name, None)
+    return 0 if value is None else int(value)
+
+
+def _read_usage(response: Any) -> Optional[TokenUsage]:
+    metadata = getattr(response, "usage_metadata", None)
+    if metadata is None or getattr(metadata, "prompt_token_count", None) is None:
+        return None
+    return TokenUsage(
+        prompt=_count(metadata, "prompt_token_count"),
+        cached=_count(metadata, "cached_content_token_count"),
+        candidates=_count(metadata, "candidates_token_count"),
+        thoughts=_count(metadata, "thoughts_token_count"),
+    )
+
+
+def read_usage(response: Any) -> Optional[TokenUsage]:
+    """The usage of a Gemini response (for a stream, its final chunk), or None.
+
+    Through ``guarded``: usage is bookkeeping, so a response of an unexpected shape costs its usage,
+    never the answer the user receives.
+    """
+    return guarded("reading token usage", lambda: _read_usage(response), None)
+
+
+def record_usage(call: str, model: str, response: Any, sink: Optional[UsageSink]) -> Optional[TokenUsage]:
+    """Read the response's usage, log it (counts only, never content) and leave it in ``sink``."""
+    usage = read_usage(response)
+    if sink is not None:
+        sink.usage = usage
+    if usage is None:
+        usage_logger.info("Gemini usage %s (%s): unknown", call, model)
+    else:
+        usage_logger.info(
+            "Gemini usage %s (%s): prompt %d (cached %d), output %d, thinking %d",
+            call, model, usage.prompt, usage.cached, usage.candidates, usage.thoughts,
+        )
+    return usage
+
+
+def usage_span_fields(sink: UsageSink) -> Dict[str, Any]:
+    """The span update for a finished call: Langfuse usage when known, else only ``usage: unknown``."""
+    if sink.usage is None:
+        return {"metadata": {"usage": USAGE_UNKNOWN}}
+    return {"usage_details": sink.usage.as_langfuse_usage(), "metadata": sink.usage.as_metadata()}
+
+
 # --- spans -----------------------------------------------------------------------------------------
 
 CLIENT_DISCONNECTED = "client disconnected"
@@ -179,6 +276,7 @@ class Span(Protocol):
         status_message: Optional[str] = None,
         completion_start_time: Optional[datetime] = None,
         model: Optional[str] = None,
+        usage_details: Optional[Dict[str, int]] = None,
     ) -> None: ...
 
     def child(
@@ -243,6 +341,7 @@ class NoopSpan:
         status_message: Optional[str] = None,
         completion_start_time: Optional[datetime] = None,
         model: Optional[str] = None,
+        usage_details: Optional[Dict[str, int]] = None,
     ) -> None:
         return None
 
@@ -365,6 +464,7 @@ class _LangfuseSpan:
         status_message: Optional[str] = None,
         completion_start_time: Optional[datetime] = None,
         model: Optional[str] = None,
+        usage_details: Optional[Dict[str, int]] = None,
     ) -> None:
         if level is not None:
             self._explicit_level = True
@@ -372,6 +472,8 @@ class _LangfuseSpan:
             input=mask_payload(input), output=mask_payload(output), metadata=mask_payload(metadata),
             level=level, status_message=status_message,
             completion_start_time=completion_start_time, model=model,
+            # Counts only (TokenUsage builds it): ints, never content, so nothing to mask.
+            usage_details=usage_details,
         )), None)
 
     def child(

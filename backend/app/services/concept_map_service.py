@@ -10,7 +10,7 @@ from typing import List, Dict, Optional, Any
 from datetime import datetime,timezone
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
-from app.core.tracing import NOOP_TRACER, Span, Tracer
+from app.core.tracing import NOOP_TRACER, Span, Tracer, UsageSink, usage_span_fields
 from app.db.models import Project
 from app.db.models.concept_map import ConceptMap, ConceptMapNode
 from app.db.scope import DocumentScope
@@ -145,12 +145,15 @@ class ConceptMapService:
             "extract_concepts", as_type="generation", model=self.extractor.model_name,
             metadata={"passages": sources["total"], "max_concepts": max_concepts},
         ) as span:
+            usage = UsageSink()
             concept_map_data = self.extractor.extract_concepts_from_hybrid_sources(
                 topic=topic,
                 retrieval_result=retrieval_result,
                 max_concepts=max_concepts,
                 max_edges=max_edges,
+                usage=usage,
             )
+            span.update(**usage_span_fields(usage))
             # Counts only: the prompt and the model's JSON hold document text (brief, "What goes to Langfuse").
             span.update(output={
                 "nodes": len(concept_map_data.get("nodes") or []),

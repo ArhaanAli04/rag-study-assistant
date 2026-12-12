@@ -1,8 +1,10 @@
-from typing import List, Dict, Optional
+from typing import Any, Dict, Iterator, List, Optional
 from google import genai
 from google.genai import types as genai_types
 import time
 import random
+
+from app.core.tracing import UsageSink, record_usage
 
 INSTRUCTIONS_OPEN = "<<<PROJECT_INSTRUCTIONS"
 INSTRUCTIONS_CLOSE = "PROJECT_INSTRUCTIONS>>>"
@@ -210,7 +212,9 @@ class LLMClient:
         )
         return prior_contents, config
 
-    def _call_gemini_with_retry(self, prompt_payload: Dict, max_retries: int = 3) -> str:
+    def _call_gemini_with_retry(
+        self, prompt_payload: Dict, max_retries: int = 3, usage: Optional[UsageSink] = None, call: str = "generate",
+    ) -> str:
         self._check_circuit()
         last_exc: Exception | None = None
 
@@ -224,6 +228,8 @@ class LLMClient:
                     config=config,
                 )
                 self._record_success()
+                # Only the attempt that answered: a failed attempt has no response to read.
+                record_usage(call, self.model_name, resp, usage)
                 return resp.text or ""
             except Exception as e:
                 last_exc = e
@@ -236,8 +242,10 @@ class LLMClient:
 
         raise RuntimeError(f"LLM call failed after retries: {last_exc}")
 
-    def generate_answer(self, prompt_payload: Dict) -> str:
-        return self._call_gemini_with_retry(prompt_payload)
+    def generate_answer(self, prompt_payload: Dict, usage: Optional[UsageSink] = None, call: str = "generate") -> str:
+        """One non-streaming answer. ``usage`` receives its token counts (None if the response had none);
+        every call also logs them, so callers without a span (the quiz) are still counted."""
+        return self._call_gemini_with_retry(prompt_payload, usage=usage, call=call)
     
     def generate_followups(self, question: str, answer: str, mode: str = "detailed") -> List[str]:
         followup_text = (
@@ -283,9 +291,13 @@ class LLMClient:
         }
         return self._call_gemini_with_retry(payload)
 
-    def stream_answer(self, prompt_payload: Dict):
+    def stream_answer(self, prompt_payload: Dict, usage: Optional[UsageSink] = None) -> Iterator[str]:
         """
         Stream tokens from Gemini using the multi-turn contents format.
+
+        ``usage`` (Day 24) receives the token counts once the stream has ended normally: Gemini sends
+        them on the final chunk. A stream that fails, or that the consumer closes early (the user
+        disconnected), never reaches that point, so ``usage.usage`` stays None ("unknown"), not zeros.
         """
         self._check_circuit()
 
@@ -298,10 +310,13 @@ class LLMClient:
                 config=config,
             )
             self._record_success()
+            last_chunk: Any = None
             for chunk in response:
+                last_chunk = chunk
                 text = getattr(chunk, "text", None)
                 if text:
                     yield text
         except Exception as e:
             self._record_failure()
             raise RuntimeError(f"Streaming LLM call failed: {e}")
+        record_usage("chat_answer", self.model_name, last_chunk, usage)

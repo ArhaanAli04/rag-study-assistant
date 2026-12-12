@@ -231,11 +231,26 @@ v0.5.0 checklist:
       content off`. Production isn't in `render.yaml`, so no Blueprint sync can blank its variables (see
       Staging above), but a value that didn't save fails just as silently: both keys empty means
       tracing off, and startup succeeds.
-- [ ] **In the release PR, flip the tracing check** (Day 24): `release.yml` `--expect-tracing off` → `on`,
-      and add `--expect-tracing on` to `post-deploy.yml`'s `production health` job. Otherwise the release
-      fails its own `/health` check the moment production is traced.
+- [ ] **In the release PR, flip the tracing check** (Day 24). The expected value lives only in the two
+      workflow files; `backend/scripts/smoke.py` has no rule of its own (it compares `/health` with whatever
+      `--expect-tracing` it is given, and without the flag it checks nothing). Every place to change:
+      1. `.github/workflows/release.yml`, step "Wait for the release on /health": `--expect-tracing off` → `on`;
+      2. `.github/workflows/post-deploy.yml`, job `production health`: add `--expect-tracing on`;
+      3. both files' comments that say "until v0.5.0".
+      Otherwise the release fails its own `/health` check the moment production is traced.
+      (`grep -rn "expect-tracing" .github backend/scripts` lists them; the tests in `test_smoke.py` pass
+      either value explicitly and need no change.)
 - [ ] Then `gh workflow run post-deploy.yml -f target=api-production`, one chat on production, and its
       trace in `rag-prod`.
+
+**Token usage** (Day 24): every generation span (the chat answer, topic tagging, concept extraction)
+carries Gemini's token counts as Langfuse usage, in exclusive buckets: `input` (prompt minus cached),
+`input_cached_tokens`, `output`, `output_reasoning_tokens` (thinking). Langfuse sums them into `total`. A
+call whose usage never arrived (a stream that failed or was closed by a disconnect, a response without
+counts) has no usage and metadata `usage: unknown`, never zeros. Quizzes aren't traced: their counts are
+only in the log (`Gemini usage quiz (…)`, logger `rag_assistant.usage`, counts only). Cost needs a model
+definition in each Langfuse project that prices exactly these four keys (Decision 3A, docs/briefs/day24.md);
+costs are notional (the free tier costs $0).
 
 **`/health` reports the tracer** (Day 24): `{"status", "commit", "tracing": "on"|"off"}`. `on` means the
 process runs a working Langfuse client, not just that the keys are set: keys whose client failed to build

@@ -85,8 +85,23 @@ class _EmbedResponse:
 
 
 @dataclass
+class FakeUsageMetadata:
+    """Gemini's usage_metadata field names (Day 24); counts are a rough 4 characters per token."""
+
+    prompt_token_count: Optional[int]
+    candidates_token_count: Optional[int]
+    cached_content_token_count: Optional[int] = None
+    thoughts_token_count: Optional[int] = None
+
+
+@dataclass
 class _TextResponse:
     text: str
+    usage_metadata: Optional[FakeUsageMetadata] = None
+
+
+def _tokens(text: Any) -> int:
+    return max(1, len(str(text)) // 4)
 
 
 @dataclass
@@ -107,6 +122,10 @@ class FakeGemini:
     fail_embedding_at: Optional[int] = None
     # Every embed call fails (an embedding outage or exhausted daily quota) until reset.
     embeddings_down: bool = False
+    # Day 24: usage on every generate_content reply and on a stream's final chunk, like Gemini.
+    send_usage: bool = True
+    cached_tokens: int = 0
+    thinking_tokens: int = 0
 
     def reset(self) -> None:
         self.replies.clear()
@@ -116,6 +135,20 @@ class FakeGemini:
         self.stream_calls = 0
         self.fail_embedding_at = None
         self.embeddings_down = False
+        self.send_usage = True
+        self.cached_tokens = 0
+        self.thinking_tokens = 0
+
+    def usage_for(self, contents: Any, answer: str) -> Optional[FakeUsageMetadata]:
+        if not self.send_usage:
+            return None
+        prompt = _tokens(contents)
+        return FakeUsageMetadata(
+            prompt_token_count=prompt,
+            candidates_token_count=_tokens(answer),
+            cached_content_token_count=min(self.cached_tokens, prompt),
+            thoughts_token_count=self.thinking_tokens,
+        )
 
 
 class _FakeModels:
@@ -139,13 +172,17 @@ class _FakeModels:
     def generate_content(self, model: str, contents: Any, **kwargs: Any) -> _TextResponse:
         self._gemini.prompts.append(contents)
         reply = self._gemini.replies.popleft() if self._gemini.replies else self._gemini.default_reply
-        return _TextResponse(reply)
+        return _TextResponse(reply, self._gemini.usage_for(contents, reply))
 
     def generate_content_stream(self, model: str, contents: Any, **kwargs: Any) -> Iterator[_TextResponse]:
         self._gemini.prompts.append(contents)
         self._gemini.stream_calls += 1
-        pieces =self._gemini.streams.popleft() if self._gemini.streams else self._gemini.default_stream
-        return iter([_TextResponse(p) for p in pieces])
+        pieces = self._gemini.streams.popleft() if self._gemini.streams else self._gemini.default_stream
+        chunks = [_TextResponse(p) for p in pieces]
+        if chunks:
+            # Gemini sends the counts with the last chunk only.
+            chunks[-1].usage_metadata = self._gemini.usage_for(contents, "".join(pieces))
+        return iter(chunks)
 
 
 class FakeEmbedder:

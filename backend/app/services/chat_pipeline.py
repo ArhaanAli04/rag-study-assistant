@@ -26,7 +26,7 @@ from app.db.models import FailedQuery, Project, User
 from app.db.repositories import sessions as sessions_repo
 from app.db.scope import DocumentScope
 from app.core.errors import UserFriendlyError
-from app.core.tracing import Span, Tracer, child_span, omit_content
+from app.core.tracing import USAGE_UNKNOWN, Span, Tracer, UsageSink, child_span, omit_content, usage_span_fields
 from app.generation.llm_client import LLMClient
 from app.generation.topic_classifier import TopicClassifier
 from app.retrieval.confidence import LOW_CONFIDENCE_BELOW
@@ -281,13 +281,15 @@ class ChatPipeline:
             "topic_tagging", as_type="generation", model=self.topic_classifier.model_name,
             input=self.tracer.content(query),
         ) as span:
+            usage = UsageSink()
             try:
-                topic_result = self.topic_classifier.classify_topic(query)
+                topic_result = self.topic_classifier.classify_topic(query, usage=usage)
             # A topic tag is cosmetic: whatever goes wrong, the answer must still be sent.
             except Exception as e:
                 logger.error(f"Topic classification error{' (cached)' if cached else ''}: {e}")
-                span.update(level="WARNING", status_message=type(e).__name__)
+                span.update(level="WARNING", status_message=type(e).__name__, metadata={"usage": USAGE_UNKNOWN})
                 return None
+            span.update(**usage_span_fields(usage))
             span.update(output={
                 "topic": self.tracer.content(topic_result["topic"]),
                 "confidence": topic_result["confidence"],
@@ -412,16 +414,19 @@ class ChatPipeline:
                 ))
 
             full_answer = ""
+            usage = UsageSink()
             with child_span(
                 root, "generation", as_type="generation", model=self.llm_client.model_name,
                 input=self.tracer.content(prompt),
                 metadata={
                     "history_messages": len(prompt.get("contents", [])),
                     "prompt_chars": len(prompt.get("system_instruction", "")) + len(prompt.get("current_user_text", "")),
+                    # Replaced once the stream ends normally; an error or a disconnect leaves "unknown".
+                    "usage": USAGE_UNKNOWN,
                 },
             ) as generation:
                 first_token = True
-                for token in self.llm_client.stream_answer(prompt):
+                for token in self.llm_client.stream_answer(prompt, usage=usage):
                     if first_token:
                         # Time to first token, shown by Langfuse as the generation's latency split.
                         generation.update(completion_start_time=datetime.datetime.now(datetime.timezone.utc))
@@ -429,6 +434,7 @@ class ChatPipeline:
                     full_answer += token
                     yield _sse({"type": "token", "data": token})
                 generation.update(output=self.tracer.content(full_answer), metadata={"answer_chars": len(full_answer)})
+                generation.update(**usage_span_fields(usage))
 
             with child_span(root, "store"):
                 assistant_msg_id = self._close_turn(

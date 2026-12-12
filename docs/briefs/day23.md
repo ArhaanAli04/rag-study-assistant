@@ -1,0 +1,519 @@
+# Day 23 — Trace every request with Langfuse Cloud (O1)
+Date: 2026-12-12 · Phase 8 — Observability with Langfuse · Items: O1
+Branch: feature/day23-langfuse-tracing
+
+> **Reminder (owner's note 4): Render hours check is due Monday 2026-12-15.** Dashboard → Billing →
+> "Monthly Included Usage". Paste back only the hours number (e.g. `12.4 / 750 h`). Above ~300 h →
+> suspend staging (Settings → Suspend, not delete). Last reading: 2.15 / 750 h on 2026-12-09.
+
+## Already done today (owner's note 1)
+
+- Day 22's owner steps 4–7 are recorded in `docs/briefs/day22.md` ("Results so far", the bullets table,
+  "Deferred, dropped, open") and in CLAUDE.md's Current Status (Last commit, Pushed: master = v0.4.1,
+  Production = v0.4.1, the Day 22 line, Next).
+- The memory note `day22-steps4-7-pending-record.md` is deleted, along with its line in `MEMORY.md`.
+- These two files go into today's first commit.
+
+## Scope
+
+The timeline's bullets as deliverables:
+
+1. **Langfuse Cloud projects for dev, staging and prod.** New settings `LANGFUSE_PUBLIC_KEY` /
+   `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST`, in `.env`, on Render and in CLAUDE.md's env table. I add
+   `LANGFUSE_ENVIRONMENT` and `LANGFUSE_CAPTURE_CONTENT` (Decision 2). The owner creates the projects and
+   keys (owner runbook below). Production's keys are set at the v0.5.0 release (Day 32): production won't
+   run this code until then.
+2. **The `langfuse` Python SDK, a new dependency.** Needs your approval (Decision 1, with what it pulls in).
+3. **One trace per chat request**, with spans for:
+   - the safety check, the semantic-cache lookup, topic tagging, decomposition;
+   - retrieval per sub-query: vector, keyword, fusion, web; then rerank and compression;
+   - generation (streamed) and the cache store.
+4. **Trace metadata:** internal `user_id` (never the email), `session_id`, `doc_version`, answer mode,
+   grounding level, confidence. Also the project scope and the deployed commit, as the release.
+5. **Also trace `/upload` indexing and concept-map generation.**
+6. **Privacy:** mask JWTs and emails. Document that retrieved chunk text is sent to Langfuse (section
+   "What goes to Langfuse").
+7. **Verify:** one chat shows a full span tree with per-stage latency in the Langfuse UI.
+
+Not in today's scope:
+- **Token usage and cost:** Day 24 (CO4).
+- **Thumbs as Langfuse scores, and `trace_id` on `Message`:** Day 24.
+- **Prompt management and JSON logs with `trace_id`:** Day 25.
+- **Quiz generation:** not in the timeline's list. Day 46 rebuilds quizzes; tracing it would be thrown
+  away.
+- Nothing in the code already covers a bullet: no `LANGFUSE_*` setting, env-table row or tracing code
+  exists yet.
+
+## Current behavior
+
+- **No tracing at all** (O1, `docs/improvements.md:97`). Per-stage visibility today comes from log lines
+  only:
+  - the semantic cache's `CACHE HIT` / `CACHE MISS` lines (`services/caches/semantic_cache.py:113-117`);
+  - the topic tag line (`services/chat_pipeline.py:221`);
+  - `Document N: x chunks, y reused…` (`services/indexing_service.py:146`);
+  - `REQ GET /chat/stream 200 9234ms` (`main.py:53`). That one is misleading for SSE: the middleware times
+    until the response *starts*, not until the stream ends.
+- **The chat path** (`services/chat_pipeline.py:110-162`):
+  - guards (lines 131-137) → `_open_turn` (one commit, line 141) → `semantic_cache.lookup` (143);
+  - `_classify_topic` (149) → `prepare_answer` (151) → `assemble_context`
+    (`retrieval/context_assembly.py:27`): `decompose`, then per sub-query `hybrid_retrieve` +
+    `expand_to_parent_context`, then `compress`;
+  - inside `hybrid_retrieve` (`retrieval/retrieval_service.py:237-482`): L1 lookup → embed the query →
+    `PgChunkSearch.search` (vector then keyword statement in one session, `pg_chunk_search.py:70-75`) →
+    min-max + fusion → confidence heuristic → web chunks → "rerank" → L1 store;
+  - `_generate` (279) streams from `LLMClient.stream_answer` (`generation/llm_client.py:286`), then
+    `_close_turn` and `semantic_cache.store`.
+- **Threading:** `answer()` runs in FastAPI's threadpool. The returned sync generator is then iterated by
+  Starlette, one `next()` per threadpool call (`chat.py:33-37`, docstring). Each call runs in a *copy* of
+  the context, so a context variable set during one `next()` is gone at the next. This decides how
+  streamed spans must be built (The concept → "Context across a stream").
+- **Upload:** `api/routes/documents.py:61-133`: project check → `register_upload` (store the file) →
+  `local_copy` → `IndexingService.index_document` (parse + chunk → reuse lookup → embed → delete + insert)
+  → `doc_version` bump + commit. No service orchestrates it; the route does.
+- **Concept map:** `ConceptMapService.generate_concept_map` (`services/concept_map_service.py:75`):
+  `ConceptMapRetriever` (the shared `RetrievalService`) → `ConceptExtractor` (one Gemini call,
+  `generation/concept_extractor.py:324`) → save.
+- **Secrets in the request:** the chat's JWT travels in `?token=` (`chat.py:26-27`). Logs strip it
+  (`core/logging.py`: `redact_secrets`, `StripQueryStringFilter`). Nothing reads `User.email` on the chat,
+  upload or map paths.
+- **`langsmith` is installed and unused** (`requirements.in:60`, "O1 tracing candidate"). Choosing
+  Langfuse ends that candidacy (Plan, checkpoint 1).
+
+## Why it matters
+
+- **"Why was this answer slow?"** Today: `REQ /chat/stream 200 9234ms` covers the pre-stream part only.
+  Was it Tavily, the query embedding, the topic tag, or the Supabase round trips? Day 22's local smoke
+  had a 66 s stall "inside the turn's first Gemini call", and nobody could say which call (Day 22 brief,
+  Deferred). A trace shows every stage with its duration.
+- **"Why did it cite that page?"** A wrong citation can come from many places: keyword search outranking
+  vector search, a web chunk winning the fake rerank, or parent expansion pulling in a neighbour. Today
+  the intermediate rankings exist only in memory for a few milliseconds. Spans keep the candidates, their
+  scores and what survived each step.
+- **"Did the cache replay something stale?"** CO5's open item ("the silent scope miss in the
+  semantic-cache log") needs to see, per turn, how many entries were compared and the best similarity. A
+  span records both.
+- **Uploads:** a 143 s HPC upload (Day 16) was attributed by hand, with timers added and removed. A trace
+  per upload makes that permanent.
+- **Days 24–27 build on this:**
+  - token cost (Day 24) is reported on the generation spans built today;
+  - feedback scores attach to today's trace ids;
+  - the eval at scale (Day 26) compares traces;
+  - without O1, every later "improvement" is measured by eye (`improvements.md` O1: "This makes every
+    other improvement in this document hard to verify").
+
+## The concept
+
+### Traces, spans, observations
+- A **trace** is the record of one unit of work: here one chat turn, one upload, one concept map.
+- It is a tree of **spans**. Each span has a name, a start and an end (so a duration), a parent, and
+  attributes (input, output, metadata, a level such as ERROR).
+- The tree answers two questions at once: *what happened in what order* (structure) and *where the time
+  went* (durations). Child spans that run one after another add up, roughly, to their parent's duration.
+  The gap between them is untraced work.
+- **Langfuse calls spans observations** and gives them types, so its UI can treat them differently:
+  - `span`: generic work;
+  - `generation`: an LLM call (model, prompt, completion, token usage, time to first token);
+  - `embedding`: an embedding call;
+  - `retriever`: a search step;
+  - `guardrail`: a safety check;
+  - `event`: a point in time, no duration.
+- **Trace-level attributes** let you slice traces in the UI: `user_id` (the Users view), `session_id`
+  (the Sessions view, which replays a multi-turn chat as one conversation), `tags`, `environment`,
+  `release`.
+
+### OpenTelemetry underneath
+- Since v3, the Langfuse SDK is a thin layer over **OpenTelemetry (OTel)**, the industry standard for
+  traces. Spans are OTel spans with `langfuse.*` attributes.
+- They are queued in memory and sent in batches by a background thread, over OTLP/HTTP, to Langfuse's
+  ingestion endpoint.
+- Consequences:
+  - **No network on the request path:** creating a span costs microseconds. If Langfuse is down, the
+    exporter drops batches and logs a warning; the chat is unaffected.
+  - **Buffered data can be lost on exit:** the queue must be flushed at shutdown. Render's free instance
+    sleeps after idle, and its SIGTERM runs our lifespan's shutdown, where `flush()` goes.
+  - **Any library with OTel instrumentation could add its spans to our traces,** and with them its data.
+    Today: an export filter that sends Langfuse's own spans only (`should_export_span=is_langfuse_span`).
+- **The "current span" is a context variable.** `with start_as_current_observation(...)` makes the new
+  span the parent of anything started inside the block, even deep in another module, with no argument
+  passing. That's why instrumentation can be added without threading a `span` parameter through every
+  function.
+
+### Context across a stream (this repo's main pitfall)
+- **A context variable doesn't survive a hop between threads unless it is copied.** Starlette iterates a
+  sync SSE generator with one threadpool call per `next()`, each in a fresh copy of the context.
+- So inside the generator, `with start_as_current_observation(...)` across a `yield` breaks:
+  - the span is attached in one context and detached in another (OTel logs "Failed to detach context");
+  - spans started after the `yield` don't find their parent and become new, orphan traces.
+- **The fix is explicit parents for anything that lives across a stream:**
+  - the root span is created as a plain object (not "current") and ended by the generator's `finally`;
+  - the pre-stream work (one threadpool call) runs with the root activated as current;
+  - the generation span is an explicit child of the root, ended explicitly.
+- `finally` also runs when the client disconnects: the generator is closed or garbage-collected, and
+  `GeneratorExit` lands in it. The root still ends, marked as cancelled.
+
+### What a trace may contain: privacy
+- An LLM trace is only useful with content: the question, the retrieved passages, the prompt, the answer.
+  That content is user data, and sending it to a third party is a data-processing decision, not a
+  logging detail.
+- How production systems handle it:
+  - **masking functions** applied to every payload before export (secrets, emails, phone numbers);
+  - **opaque identifiers** instead of identities (internal user id, never the email);
+  - **a capture switch** per environment, for content-free production tracing where required;
+  - **retention limits** on the vendor side;
+  - **separate projects per environment,** so a staging key can't read production traces.
+- **Pitfalls:**
+  - secrets riding along in places nobody thinks of: URLs with `?token=`, exception messages, request
+    headers;
+  - high-cardinality or unbounded payloads (whole documents) that blow the quota and the UI;
+  - masking applied to the trace input but not to span metadata.
+
+### Sampling and quota
+- Langfuse Cloud bills by **units**: each trace, observation and score is a unit. A chat turn is 1 trace
+  plus about 15–25 observations (more with several sub-queries or web search). That's an estimate from
+  the span plan, to be measured on the first real traces.
+- High-traffic systems **sample** (trace a fraction of requests). At this app's traffic, 100% is right;
+  `sample_rate` stays 1.0 and becomes a setting only if the quota ever demands it.
+
+### Common pitfalls, summarised
+- **Orphan spans** from lost context (threads, async, generators).
+- **Spans never ended** (an exception path skips `end()`) → traces "in progress" forever. Context managers
+  and `finally` prevent this.
+- **Exporting on the request path** (a synchronous flush per request) → added latency. Flush only at
+  shutdown and in scripts.
+- **Tracing in tests** → noise in the dev project. Tests must have tracing off.
+- **Timing the wrong thing:** the `REQ` log line above measures time to first byte of an SSE response, not
+  the stream.
+
+## What goes to Langfuse (owner's note 3)
+
+Region and retention: Decision 4. Projects: `rag-dev`, `rag-staging`, `rag-prod`, one key pair each.
+
+| Trace | Sent | Never sent |
+|---|---|---|
+| **Chat** | the question; sub-queries; the semantic-cache result (hit/miss, entries compared, best similarity); topic tag + confidence; per sub-query: candidate ids, file name, page, source type, URL (web), vector / keyword / hybrid scores, chunk counts; **the compressed context's text (≤ 6 chunks × 800 characters)**; the generation's input (system instruction, prior turns of this chat, final user turn = project instructions + context + question) and output (the answer); model name; time to first token. Metadata: internal user id (`"42"`), chat session id, `doc_version`, mode, grounding level, confidence, scope (`all` / `unassigned` / `p:<id>`), environment, release (commit) | email, name, password, JWT, request URL / headers / query string, API keys, database / Redis URLs, storage keys (`uploads/{user}/{uuid}`), raw chunk text in retrieval spans (ids and scores only there), embeddings |
+| **Upload** | file name, size, extension, upload status (`new` / `changed` / …), document id, version, project id; chunk / reused / embedded / blank counts; durations of store, parse + chunk, reuse lookup, embed, write | **any document text**, the file itself, the storage key |
+| **Concept map** | topic; retrieval spans as in chat (nested automatically); extraction: model, number of passages, node / edge counts, off-topic flag | the extraction prompt and raw JSON (they contain document text and are large; add only if debugging needs them) |
+| **Refused chat** | a guardrail span with the reason (`injection` / `unsafe`); the question is replaced by its length | the question text |
+
+How secrets and user data are kept out:
+1. **No automatic HTTP instrumentation.** Spans are created only by our code, so the `?token=` URL and
+   headers never enter a trace. An export filter drops any span that isn't one of ours (a library with
+   OTel instrumentation, now or later).
+2. **One masking function on every payload** (input, output, metadata), applied by our wrapper *before*
+   handing values to the SDK, and passed to the SDK's `mask=` as a backstop. It runs the logs'
+   `redact_secrets` (JWTs, `*token=` parameters), plus email addresses → `[email redacted]` and key-shaped
+   strings (`AIza…`, `sk-lf-…`, `pk-lf-…`, `tvly-…`) → `[key redacted]`. Emails inside a lecture PDF are
+   masked too, which is the point.
+3. **Identity by internal id only.** The pipeline never reads `User.email` today; a test asserts that no
+   exported attribute contains an `@` from the test user's email.
+4. **Bounded payloads:** strings are cut at 4,000 characters and lists at 20 items, so a huge upload or a
+   long chat can't blow the quota.
+5. **Content is off unless turned on.** `LANGFUSE_CAPTURE_CONTENT` defaults to `false` in `Settings`
+   (approval change 2): every content field (question, passages, prompt, answer, topic) is replaced by
+   its length, keeping ids, scores and timings. It is set to `true` explicitly in `.env` (dev) and on
+   staging (Render). Production gets its keys at v0.5.0 with content **off** until the owner decides then.
+   So the "Sent" column above describes dev and staging; on production the chat row carries only ids,
+   scores, counts, lengths and timings.
+6. **Tracing never breaks a request** (approval change 3). Every tracer call fails closed: an exception
+   inside the tracer, the masking or the SDK is caught in `core/tracing.py`, logged once as a WARNING, and
+   the request carries on untraced. A test makes the tracer raise and checks the chat stream still
+   completes with the normal frame order.
+7. **Tracing off without keys.** Tests (conftest pins the keys empty, so `.env`'s dev keys never reach
+   them), CI, the eval harness and any environment without keys use a no-op tracer that sends nothing.
+8. **Keys:** `LANGFUSE_SECRET_KEY` is a `SecretStr`. The public key is a `str`: it identifies the project
+   and can't read anything without the secret key. Keys reach `.env` through `Read-Host -AsSecureString`
+   and Render through its dashboard form, never through chat. No key in tracked files (`render.yaml` gets
+   `sync: false` entries).
+
+## Decisions
+
+### 1. The tracing dependency (owner's note 2: needs approval)
+- **A — `langfuse==5.3.0`** (latest, resolved against today's lock in `python:3.11-slim`). It adds
+  **13 new pins**: `langfuse`, `opentelemetry-api`, `opentelemetry-sdk`, `opentelemetry-semantic-conventions`,
+  `opentelemetry-proto`, `opentelemetry-exporter-otlp-proto-http`, `opentelemetry-exporter-otlp-proto-common`,
+  `opentelemetry-exporter-http-transport`, `opentelemetry-exporter-otlp-common`, `protobuf` (7.37.0),
+  `googleapis-common-protos`, `backoff`, `wrapt`. Everything else it needs is already locked at the same
+  versions: `httpx` 0.28.1, `pydantic` 2.12.4, `requests`, `packaging`, `typing-extensions`. No existing pin
+  moves. It gives Langfuse's data model (generations, sessions, users, environments) on the standard OTel
+  pipeline, and Days 24–25 (usage, scores, prompt management) use the same SDK.
+- **B — Plain OpenTelemetry SDK + OTLP exporter straight to Langfuse's OTLP endpoint.** 12 of the same 13
+  pins (no `langfuse`). We'd set Langfuse's attribute names by hand (`langfuse.observation.type`, …), and
+  Days 24–25 would hand-roll scores and prompt fetching over HTTP.
+- **Recommendation: A.** B saves one package but makes us maintain a private copy of the SDK's attribute
+  contract. Also, `langsmith` loses its "O1 tracing candidate" reason in `requirements.in`. It stays
+  locked, because `langchain-core` (via `langgraph`, A1) requires it; I'll check that and, if true, remove
+  the direct line (the lock is unchanged).
+
+### 2. How much content traces carry
+- **A — Content on, masked and bounded, with a switch.** As in "What goes to Langfuse": question, final
+  context text, prompt and answer in chat traces; retrieval spans carry ids and scores only; upload traces
+  carry no text. `LANGFUSE_CAPTURE_CONTENT` switches content per environment (approved with change 2:
+  default `false`; `true` on dev and staging only).
+- **B — Metadata only, everywhere.** Ids, scores, counts, timings; no question, passages, prompt or answer.
+  Safest, but a trace can't explain a bad answer, which is O1's main use.
+- **Recommendation: A**, `true` on dev and staging (demo and throwaway accounts). For production you
+  decide at the v0.5.0 release (Day 32); I'd say `true` too, since you are the main user and prod traces
+  are where real failures show up, but it's one env var either way.
+
+### 3. Instrumentation style
+- **A — An app-owned tracer, injected.** `app/core/tracing.py` wraps the SDK behind a small interface
+  (`start_trace`, `span`, explicit `child`, `update`, `end`), plus a no-op twin. One instance is built in
+  `services/container.py` and passed to `ChatPipeline`, `RetrievalService`, `PgChunkSearch`,
+  `SemanticCache`, `IndexingService` and `ConceptMapService` by constructor. The SSE generator uses
+  explicit parents. Matches the repo's rules (no module-level clients; long-lived objects only from
+  `container.py`), and masking happens in one place.
+- **B — The SDK's `@observe` decorators and its global `get_client()`.** Fewer lines per function, but:
+  - a module-level client that reads `LANGFUSE_*` from `os.environ` behind `Settings`' back;
+  - decorators capture all arguments by default (the `db` session, the `User` object) unless each is
+    configured;
+  - they rely on the current context, which breaks across the SSE generator.
+- **Recommendation: A.**
+
+### 4. Langfuse Cloud region (can't be changed later without new projects)
+- **A — EU (`https://cloud.langfuse.com`).** The SDK's default. Data stored in the EU under GDPR-grade
+  processing terms. Export is asynchronous, so the distance from Render Singapore adds no request latency.
+- **B — US (`https://us.cloud.langfuse.com`).** Same product; data stored in the US.
+- **Recommendation: A.** Neither is closer to Singapore or Mumbai in a way that matters, and the EU terms
+  are the stricter ones. Check the free (Hobby) plan's current limits when you sign up: monthly units,
+  retention, seats. I describe them from memory only and won't put numbers in docs until you've seen
+  them.
+
+### 5. One project per environment, or one project with environments
+- **A — Three projects (`rag-dev`, `rag-staging`, `rag-prod`), as the timeline says.** Each has its own
+  keys, so a leaked staging or dev key can't read production traces; the same reasoning as staging's own
+  Gemini project and JWT secret (Day 21). Each trace also carries `environment` and `release`.
+- **B — One project, traces tagged by `environment`.** One dashboard, one key pair everywhere, but any key
+  reads everything.
+- **Recommendation: A.**
+
+## Approval (2026-12-12)
+
+Approved: 1A (yes to `langfuse==5.3.0` and the 13 pins as listed), 2A, 3A, 4A (EU), 5A, with four changes:
+1. Remove `langsmith` from `requirements.in` in the same lock regeneration; report the lock diff (added /
+   removed pins, nothing else moved).
+2. `LANGFUSE_CAPTURE_CONTENT` defaults to `false` in `Settings`; `true` explicitly in `.env` (dev) and on
+   staging. Production gets keys at v0.5.0 with content off until the owner decides then.
+3. A test that a tracer which raises (e.g. in masking) never breaks a chat: the stream completes with the
+   normal frame order. All tracer calls fail closed (log a warning, carry on).
+4. After the staging deploy, the owner reads Render → staging → Metrics → Memory and pastes the peak MB
+   next to the smoke result.
+
+The sections below are updated for these changes.
+
+## Plan
+
+### Checkpoint 1 — dependency, settings, tracer core (≈ 9 files)
+- `requirements.in`: `langfuse==5.3.0` with its reason; the `langsmith` line removed in the same lock
+  regeneration (approval change 1). The lock diff is reported: added / removed pins, nothing else moved.
+- `requirements.txt`: regenerated in `python:3.11-slim` with the old lock as constraints (header command).
+  The diff must be exactly the 13 additions.
+- `backend/app/core/config.py`:
+  - new fields `LANGFUSE_PUBLIC_KEY: str = ""`, `LANGFUSE_SECRET_KEY: SecretStr = ""`,
+    `LANGFUSE_HOST: str = "https://cloud.langfuse.com"`, `LANGFUSE_ENVIRONMENT: str = "development"`,
+    `LANGFUSE_CAPTURE_CONTENT: bool = False` (approval change 2: on only where set explicitly);
+  - validation: both keys or neither; the environment must match Langfuse's rule (lowercase
+    `[a-z0-9-_]`, not starting with `langfuse`); the host must be `https://` (or `http://localhost` for a
+    self-hosted dev instance).
+- `.env.example`: the five variables with placeholders and comments.
+- `backend/app/core/tracing.py` (new):
+  - `Tracer` (Langfuse-backed) and `NoopTracer`, with the same methods;
+  - `mask_payload()` (`redact_secrets` + emails + key shapes + bounds);
+  - `content()` (the capture switch);
+  - `build_tracer(settings)` → `NoopTracer` without keys, else a `Langfuse` client with `mask=`,
+    `should_export_span=is_langfuse_span`, `environment`, `release=RENDER_GIT_COMMIT or "local"`;
+  - `flush()` / `shutdown()`.
+- `backend/app/services/container.py`: build the tracer, add `tracer` to `Services`; `close()` flushes it.
+- `backend/tests/conftest.py`: pin `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` empty, like
+  `STORAGE_BACKEND`.
+- `backend/tests/test_tracing.py` (new):
+  - masking (JWT, `token=`, email, keys, truncation);
+  - no keys → no-op; one key only → startup error;
+  - a real `Langfuse` client with an in-memory OTel exporter (offline, nothing sent): spans, parents,
+    masked attributes, the export filter.
+- `backend/tests/test_config.py`: the new validation.
+
+### Checkpoint 2 — the chat trace (≈ 9 files)
+- `services/chat_pipeline.py`:
+  - the root `chat` trace, activated for the pre-stream work, with spans `guardrail`, `open_turn`,
+    `topic_tagging` (generation), `store`;
+  - trace attributes (`user_id`, `session_id` once known, metadata) through the SDK's
+    `propagate_attributes`;
+  - an explicit `generation` child in `_generate` (model, prompt, answer, `completion_start_time` at the
+    first token), ended in `finally` with the root;
+  - refusals and cache replays end the root too; errors set level ERROR.
+- `services/answer_preparation.py`, `retrieval/context_assembly.py`: a `tracer` keyword argument with the
+  no-op default, so the eval stays untouched. Spans `decomposition`, `retrieve` (one per sub-query, type
+  `retriever`), `parent_expansion`, `compression` (the context text, under the content switch).
+- `retrieval/retrieval_service.py`: `tracer` in the constructor (no-op default for the eval). Spans
+  `l1_cache` (hit / miss), `embed_query` (type `embedding`), `fusion` (counts, top scores),
+  `web_search` (cache hit, URLs, count), `rerank`.
+- `retrieval/pg_chunk_search.py`: `vector_search` and `keyword_search` spans around the two statements,
+  still in one session (no extra round trip).
+- `services/caches/semantic_cache.py`: `semantic_cache.lookup` span (entries compared, best similarity,
+  hit) and `semantic_cache.store`.
+- `services/container.py`: pass the tracer to each.
+- `backend/tests/test_chat_tracing.py` (new), through the real `/chat/stream` with the suite's fakes and a
+  recording tracer:
+  - the span tree for a normal answer, a cache replay, a refusal and a mid-stream LLM error;
+  - the root ends in every case;
+  - metadata keys present, no email anywhere;
+  - SSE frames byte-identical to today (`test_api_smoke.py` keeps guarding the contract);
+  - **a tracer that raises on every call** (approval change 3, e.g. in masking): the chat stream still
+    completes with `metadata` → `token`… → `message_id` → `[DONE]`, the answer is stored, and a WARNING is
+    logged. The same for a refusal and a cache replay.
+
+### Checkpoint 3 — upload, concept maps, ops files (≈ 9 files)
+- `api/routes/documents.py`: the root `upload` trace (the route orchestrates uploads; no service to
+  move it to), span `store`.
+- `services/indexing_service.py`: `tracer` in the constructor; spans `parse_chunk`, `reuse_lookup`,
+  `embed` (type `embedding`, count of texts), `write_chunks`.
+- `services/concept_map_service.py`: `tracer` in the constructor; the root `concept_map` trace
+  (retrieval spans nest by themselves) and an `extract_concepts` generation span (counts, no prompt).
+- `backend/scripts/langfuse_check.py` (new): `python -m scripts.langfuse_check` prints
+  `Langfuse auth: ok (environment <env>)` or the failure reason, never a key.
+  `--last-trace` prints the newest trace's span tree: names, types and milliseconds only, no content.
+  That's what you paste back.
+- `backend/tests/test_upload_tracing.py` (new): the upload and concept-map trees, and no document text in
+  the upload trace.
+- `render.yaml`: staging gets `LANGFUSE_HOST`, `LANGFUSE_ENVIRONMENT=staging` and
+  `LANGFUSE_CAPTURE_CONTENT="true"` (public values), and `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` as
+  `sync: false`.
+- `CLAUDE.md`: the env table (5 rows), Tech Stack (an Observability row), module map (`core/tracing.py`),
+  a convention line ("spans through the injected tracer; content only through `content()`"), Key
+  Commands (`langfuse_check`). Current Status stays yours.
+- `docs/runbooks/deploy.md`: production's Langfuse variables for the v0.5.0 release (keys, host,
+  `LANGFUSE_ENVIRONMENT=production`; `LANGFUSE_CAPTURE_CONTENT` left unset = off until the owner decides).
+
+### Checkpoint 4 — owner runbook steps A–E, then the Outcome, post material, learning notes
+
+### Dependencies
+- `langfuse==5.3.0` + 12 transitive pins: **approved** (Decision 1A); `langsmith` removed from
+  `requirements.in`. No other new dependency.
+
+## UI integration
+
+**Backend-only: no user-visible change.**
+- Tracing adds no endpoint, response field, status or flag. The SSE frames are unchanged (a test asserts
+  it).
+- The traces are read by you in Langfuse's UI. Nothing in the app shows them.
+- Day 24 stores `trace_id` on messages and turns thumbs into scores. That is where a user action first
+  touches a trace, through the existing thumbs buttons in `MessageList.js`.
+
+## Verification
+
+- **Each checkpoint:**
+  - `python -m py_compile` on changed files;
+  - `ruff check .`;
+  - the new tests, then the whole suite on `rag_test` (521 → about 545);
+  - `test_round_trips.py` must keep its counts (spans add no SQL);
+  - `test_event_loop.py` and `test_app_factory.py` must stay green (importing `app.main` builds no
+    Langfuse client).
+- **Checkpoint 1:**
+  - the lock diff is exactly the 13 new pins plus whatever removing `langsmith` drops (reported pin by
+    pin; no version of any other pin moves);
+  - `docker compose build backend` succeeds;
+  - the container starts with and without keys.
+- **Checkpoint 4 (the timeline's Verify)**, owner steps C–E below:
+  - a local chat appears in `rag-dev` with the full span tree and per-stage durations;
+  - `--last-trace` prints the same tree;
+  - a staging smoke chat appears in `rag-staging`.
+- **Latency:** spans are in-memory and exported in the background. Before/after `/chat/stream` timings
+  from the local smoke (`chat ok … ms`) are recorded only as a sanity check, not a benchmark.
+- **No retrieval, prompt or cache *behaviour* changes,** so no eval run. The eval harness runs untraced
+  (no-op default).
+
+## Owner runbook (checkpoint 4)
+
+Run steps B–D from the repo root in PowerShell. One command per line. Paste back only what each step
+says: never a key, never a URL.
+
+### Step A — Langfuse account and three projects (browser)
+1. Sign up at Langfuse Cloud in the region chosen in Decision 4. Read the Hobby plan's limits on the
+   pricing page.
+2. Create an organization, then three projects: `rag-dev`, `rag-staging`, `rag-prod`.
+3. In `rag-dev` and `rag-staging`: Settings → API Keys → Create new API keys. Leave each page open until
+   steps B and D; the secret key is shown once. `rag-prod`'s keys wait for the v0.5.0 release (Day 32).
+
+**Paste back:** `A done: rag-dev, rag-staging, rag-prod in <EU|US>` plus the Hobby limits you read
+(units / month, retention).
+
+### Step B — dev keys into `.env` (hidden prompts)
+```powershell
+if ((Get-Content .env -Raw) -notmatch "`n$") { Add-Content .env -Encoding utf8 "" }
+$pk = Read-Host "rag-dev PUBLIC key (pk-lf-...)"
+$sk = Read-Host "rag-dev SECRET key (sk-lf-...)" -AsSecureString
+Add-Content .env -Encoding utf8 "LANGFUSE_PUBLIC_KEY=$pk"
+Add-Content .env -Encoding utf8 ("LANGFUSE_SECRET_KEY=" + [System.Net.NetworkCredential]::new("", $sk).Password)
+Add-Content .env -Encoding utf8 "LANGFUSE_HOST=https://cloud.langfuse.com"
+Add-Content .env -Encoding utf8 "LANGFUSE_CAPTURE_CONTENT=true"
+Remove-Variable pk, sk
+cd backend
+python -m scripts.langfuse_check
+cd ..
+```
+**Paste back:** the single `Langfuse auth: …` line. It also shows `content on` / `content off`; dev must
+say `content on`.
+
+### Step C — one local chat, the timeline's Verify
+```powershell
+$env:WEB_SEARCH_ENABLED = "false"
+.\scripts\dev.ps1 up
+```
+In the browser: log in with a demo account, open a chat with a demo PDF, ask one question, wait for the
+answer. Then:
+```powershell
+cd backend
+python -m scripts.langfuse_check --last-trace
+cd ..
+```
+**Paste back:** the printed tree (span names, types, ms; no content). Then open the trace in `rag-dev`
+and confirm in one line: `tree visible, user id + session id shown, no email seen`.
+
+### Step D — staging keys on Render (before merging Day 23)
+1. Dashboard → `rag-study-assistant-api-staging` → Environment → Add: `LANGFUSE_PUBLIC_KEY` and
+   `LANGFUSE_SECRET_KEY` from `rag-staging`, typed into Render's form.
+2. **Save only**, no deploy. `LANGFUSE_HOST`, `LANGFUSE_ENVIRONMENT=staging` and
+   `LANGFUSE_CAPTURE_CONTENT=true` come from `render.yaml` when the Blueprint syncs after the merge. If
+   they don't show up afterwards, add them by hand (host as in step B).
+
+**Paste back:** `D done: staging has LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY` (names only).
+
+### Step E — merge → staging smoke → staging trace
+```powershell
+gh run list --workflow post-deploy.yml --limit 3
+```
+after `/ship merge`. Then Render → `rag-study-assistant-api-staging` → Metrics → Memory, over the
+deploy and the smoke (approval change 4: the 13 new packages and the exporter thread use memory on a
+512 MB free instance).
+
+**Paste back:** that list's newest line, then on the same line the peak memory in MB, and
+`staging trace seen: yes/no (content shown: yes/no)` from `rag-staging`.
+
+Production: nothing today. At v0.5.0 (Day 32): `rag-prod` keys, host, `LANGFUSE_ENVIRONMENT=production`,
+`LANGFUSE_CAPTURE_CONTENT` unset (off) until you decide (`docs/runbooks/deploy.md`).
+
+## Risks & open questions
+
+- **Trace attributes set after the root starts.** The chat session id is known only after `_open_turn`
+  (a new chat creates it). The plan is `propagate_attributes` around the rest of the turn, plus the same
+  attributes on the root span. If Langfuse's UI doesn't show the session on the trace, the fallback is to
+  start the root after `_open_turn` and record the guardrail as an earlier span. Checked offline at
+  checkpoint 2, live at step C.
+- **SDK behaviour I've read but not yet run:** whether `mask=` also covers metadata (our wrapper masks
+  first, so either way is safe); and whether a client built with an in-memory exporter makes no network
+  calls (asserted in a test with sockets refused).
+- **Client disconnects mid-stream:** the root ends when the generator is closed or collected. If
+  Starlette keeps a reference, that is late; the trace then shows a long `generation`. Acceptable.
+- **Quota:** about 15–25 units per chat turn (estimate). The staging smoke adds one trace per staging
+  deploy. Measured on day one in Langfuse's usage page; above the Hobby limit, sampling becomes a setting.
+- **Image size:** the 13 packages add a few MB (protobuf is the largest). Measured at checkpoint 1
+  (`docker image ls`).
+- **Developers' `.env` keys reach the compose backend** (`env_file`): the Docker dev stack traces into
+  `rag-dev`, which is intended. Tests can't (conftest pins the keys empty). `python -m eval.cache_tuner`
+  builds the real services and would trace into `rag-dev`; harmless, noted.
+- **Production keeps running v0.4.1 untraced until v0.5.0 (Day 32).** Its Langfuse variables are added in
+  that release's runbook (`docs/runbooks/deploy.md`). Remind at Day 32.
+- **Day 21's "Dropped: staging Langfuse"** meant only "not on Day 21"; today brings it back.
+- **Open from Days 21–22, unchanged:** B15 with B11 / B12; `doc_version` per user (CO5); the semantic-cache
+  scope miss in the log (today's `semantic_cache.lookup` span records what it needs); `manifest.json` on
+  previews; staging's S3 key also reaches `rag-prod`.

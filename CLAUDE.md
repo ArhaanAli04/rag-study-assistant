@@ -31,11 +31,12 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  77ad83d (Day 22 checkpoint 4: release.yml, changelog, deploy runbook) on
-              feature/day22-release-automation, draft PR #35 into develop, CI green on all 4 commits
-Pushed:       master = v0.4.0 (annotated tag v0.4.0 on b3fe40e, release PR #31, 2026-12-05; v0.3.1 = tag on
-              24e4e4a). develop = a468697 (Day 21 close-out, PR #33). Production = v0.4.0: projects,
-              project-scoped chat / maps / quizzes; Supabase rag and rag_staging both at c9988b86e73e
+Last commit:  067d83d (merge of PR #37, changelog v0.4.1) on develop; Day 23 runs on
+              feature/day23-langfuse-tracing
+Pushed:       master = v0.4.1 (tag v0.4.1 on f4bab39, release PR #38, 2026-12-10 UTC — the first release
+              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = 067d83d. Production =
+              v0.4.1 (Day 22's release automation + rollback-tolerant startup on top of v0.4.0's projects);
+              Supabase rag and rag_staging both at c9988b86e73e
 Deploys:      Production rag-study-assistant-api (Render free, Singapore, master, dashboard-managed):
               Auto-Deploy OFF since 2026-12-10 (Day 22 owner runbook step 3, after the Deploy Hook was confirmed
               and stored). It deploys only through release.yml (after CI on master: tag → Render deploy hook
@@ -49,8 +50,7 @@ Deploys:      Production rag-study-assistant-api (Render free, Singapore, master
               web search off, email login only (Google values are placeholders). Vercel: Preview →
               REACT_APP_API_URL = staging; Production + Development → production (until Day 21 every preview
               called production). Render PR Previews off
-Uncommitted:  Day 22 close-out on feature/day22-release-automation: brief (runbook fallback, steps 1–3
-              results, Outcome), post 9 line, this block. docs/learning/ §13 + §14 updated (gitignored).
+Uncommitted:  Day 23 start: Day 22 steps 4–7 recorded in docs/briefs/day22.md + this block; docs/briefs/day23.md.
               Local rag (dev) holds two throwaway smoke accounts (ids 37, 38; their documents and chats deleted)
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
               Settings since Day 15), the v0.2.2 and v0.3.1 production dumps in backend/data/backups/, the Day 19 demo
@@ -112,7 +112,11 @@ Day 21:       CI-gated deploys + staging (no tracker ID) — DONE. CI: Node 24 a
               (2026-12-06): PR #33 merge a468697, CI green 1:45:15 PM IST → staging "Deploy live" 1:46 PM,
               production no new event (recorded Day 22). Suite
               456 → 475. Dropped: staging Langfuse, Google login on staging. GitHub environments → Day 22
-Day 22:       Post-deploy checks, release automation, rollback (no tracker ID) — built; owner steps 4–7 pending.
+Day 22:       Post-deploy checks, release automation, rollback (no tracker ID) — DONE; owner steps 4–7 passed
+              2026-12-10 UTC (recorded Day 23, docs/briefs/day22.md "Results so far"): first staging smoke
+              PASSED for 7c151ae (/health commit present, upload 3.1 s, chat 11.0 s); broken bucket → smoke
+              failed at upload (503), issue #36 opened, restore → green, #36 closed; v0.4.1 tagged, deployed
+              through the hook and published by release.yml run 48633118635 (no fallback needed).
               post-deploy.yml: Render's deployment_status (staging, success/failure/error only; Vercel's events
               skip) → backend/scripts/smoke.py: /health reports the deployed commit → login → cleanup → upload
               a PDF with a random codeword → streamed chat must cite it and repeat the codeword → delete; a
@@ -124,12 +128,7 @@ Day 22:       Post-deploy checks, release automation, rollback (no tracker ID) �
               with a warning; test_migration_policy.py refuses drops / renames / NOT NULL without default after
               c9988b86e73e unless `# contract:`. CHANGELOG.md (v0.1.0 …), docs/runbooks/deploy.md. Local smoke
               PASSED ×2 (chat 70.6 s, then 4.2 s). Suite 475 → 521. Notes in docs/briefs/day22.md
-Next:         Commit the Day 22 close-out (/pre-commit, /ship commit), then the owner runbook in the brief:
-              step 4 /ship merge PR #35 = first staging smoke (paste staging Events' newest line; check that
-              /health's commit isn't "unknown"); 5 break staging (STORAGE_BUCKET=rag-staging-broken → smoke
-              fails, issue opens); 6 restore (Save only + Manual Deploy → Deploy latest commit → issue closes);
-              7 release v0.4.1 (changelog branch → release PR → release.yml; fallback in the brief if it
-              doesn't start in ~5 min). Record 4–7 at the start of Day 23. Render hours 2026-12-09: meter
+Next:         Day 23 — Langfuse tracing (O1), brief docs/briefs/day23.md. Render hours 2026-12-09: meter
               2.15 / 750 h (Dec 6: 0), pipeline minutes 5 / 500, no per-service breakdown, resets on the 1st
               ("Monthly Included Usage"); no suspension. One last look Dec 15: above ~300 h → suspend staging
               (Settings → Suspend, not delete). Open: B15 with B11 / B12

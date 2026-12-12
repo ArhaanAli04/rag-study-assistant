@@ -619,11 +619,34 @@ deploy that commit again. That is harmless, but it is a second production deploy
   - Then production **Auto-Deploy: Off** (owner, dashboard).
   - So production now deploys only through `release.yml`, or a manual deploy in the dashboard.
 
-**Steps 4–7: pending.**
-- Step 4: the merge, i.e. the first real staging smoke.
-- Steps 5–6: break and restore staging (the timeline's Verify).
-- Step 7: release v0.4.1.
-- They are recorded on Day 23 (a check can't be recorded inside the commit it tests).
+**Steps 4–7: done 2026-12-10 UTC (2026-12-11 IST), recorded at the start of Day 23** (a check can't be
+recorded inside the commit it tests). Verified on GitHub with `gh` unless marked owner.
+- **Step 4 — first staging smoke: PASSED.**
+  - PR #35 merged into `develop` as `7c151ae`. CI green → Render staging deploy `in_progress` 18:56:22Z →
+    `success` 18:57:38Z.
+  - `post-deploy.yml` run 48622418025 (`deployment_status`): success. `health ok commit 7c151ae`, so
+    `RENDER_GIT_COMMIT` does reach the Docker runtime (no build-arg fallback needed). Then login, cleanup,
+    `upload ok 3061 ms status new, 1 chunk(s)`, `chat ok 10989 ms 194 chars, 2 source(s), codeword found`,
+    delete, `SMOKE PASSED`.
+  - Vercel's and the `in_progress` events produced skipped runs, as designed.
+  - Owner: staging Events "Deploy live for 7c151ae", 12:33 AM IST.
+- **Step 5 — break staging (the timeline's Verify): PASSED.**
+  - `STORAGE_BUCKET=rag-staging-broken` → run at 19:03:48Z failed at `upload` with HTTP 503 (owner).
+  - Issue #36 "Post-deploy check failed: api-staging" opened; the owner got the email "Run failed:
+    Post-deploy - develop (7c151ae)".
+- **Step 6 — restore: PASSED.**
+  - Save only + Manual Deploy → run at 19:13:21Z success; #36 closed with "Passed for commit 7c151ae".
+  - Owner: staging Events "Deploy live for 7c151ae", 12:43 AM IST.
+- **Step 7 — release v0.4.1: PASSED, the first release through `release.yml`.**
+  - PR #37 (changelog `[0.4.1] - 2026-12-11`) merged into `develop` as `067d83d`; its staging smoke was
+    green (owner).
+  - Release PR #38 `develop` → `master`, merge commit `f4bab39`. CI on `master` green → `release.yml` run
+    48633118635, all 4 jobs success: "Tagged f4bab39 as v0.4.1"; "Render deploy dep-dcdg5m7b9u1s73bblf80
+    started for f4bab39"; production `/health` reported `f4bab39` (re-checked live: full sha
+    `f4bab39a1c4a…`); GitHub Release v0.4.1 published 19:53:41Z, not a draft.
+  - 0 open `deploy-check` issues afterwards. The runbook fallback was not needed: `workflow_run` fired on
+    `release.yml`'s first run on `master`.
+- So production = **v0.4.1**, deployed by the deploy hook (Auto-Deploy Off since 2026-12-10).
 
 ## UI integration
 
@@ -707,11 +730,11 @@ with five refinements.
 ### Timeline bullets, as delivered
 | Bullet | Result |
 |---|---|
-| `post-deploy.yml`: staging smoke after a staging deploy | **Built, verified locally, first real run at step 4.** Triggered by Render's own deploy events. Locally against a real backend (web search off): `SMOKE PASSED` twice (login → upload → chat with the codeword → cleanup). On GitHub so far only Vercel's events reached it: all jobs skipped, as designed |
+| `post-deploy.yml`: staging smoke after a staging deploy | **Done.** Triggered by Render's own deploy events. Locally against a real backend (web search off): `SMOKE PASSED` twice (login → upload → chat with the codeword → cleanup). First real run at step 4 (recorded Day 23): `SMOKE PASSED` on staging for `7c151ae` (upload 3.1 s, chat 11.0 s) |
 | `post-deploy.yml`: production `/health` only | **Moved into `release.yml`**: after the deploy hook it waits for `/health` to report the released commit. `post-deploy.yml` keeps a manual production check |
 | Release workflow: tag + GitHub Release with generated notes; `CHANGELOG.md` | **Built.** Order: tag → deploy → verify → Release. First run at step 7 (v0.4.1); `CHANGELOG.md` created with entries back to v0.1.0 |
 | `docs/runbooks/deploy.md`: rollback, backward-compatible migrations | **Written, and rollback made possible.** The previous image now starts on a newer schema with a warning; a test enforces expand/contract. Before Day 22, Rollback across a migration crash-looped and left the broken release live |
-| Verify: break staging → the job fails and notifies | **Pending: steps 5–6** |
+| Verify: break staging → the job fails and notifies | **Done (steps 5–6, recorded Day 23):** broken bucket → smoke failed at `upload` (503), issue #36 opened + email; restored → green, #36 closed |
 | GitHub environments (from Day 21) | **Done**: `api-staging` (smoke secrets, URL), `api-production` (deploy hook, URL) |
 
 ### Changes from the plan
@@ -785,11 +808,11 @@ with five refinements.
 | Workflows, changelog, runbook | none | the GitHub Release page per version, on GitHub |
 
 ### Deferred, dropped, open
-- **Pending (recorded on Day 23):**
-  - owner steps 4–7: first staging smoke, break / restore staging (the timeline's Verify), release
-    v0.4.1;
-  - whether `RENDER_GIT_COMMIT` reaches the Docker runtime. Step 4's `health` line shows it; if it says
-    `unknown`, the fallback is a build arg → `ENV`.
+- **Recorded on Day 23 (were pending):**
+  - owner steps 4–7 all passed: first staging smoke, break / restore staging (the timeline's Verify),
+    release v0.4.1 through `release.yml` (details in "Results so far");
+  - `RENDER_GIT_COMMIT` reaches the Docker runtime (step 4's `health ok commit 7c151ae`), so the build-arg
+    fallback isn't needed.
 - **The 70 s chat.** The first local smoke's chat step spent 66 s with nothing logged before the
   topic-tag line, so inside the turn's first Gemini call (semantic-cache embedding or topic tagging).
   The second run took 4.2 s. Not investigated further. The smoke allows 120 s per request, so one such

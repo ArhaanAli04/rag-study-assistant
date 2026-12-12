@@ -27,6 +27,10 @@ DEFAULT_ALLOWED_ORIGINS = (
 )
 # A pattern this broad would allow every site on the web, so a pattern that matches it is refused.
 UNRELATED_ORIGIN_PROBE = "https://example.com"
+# Langfuse Cloud's EU region (Day 23, Decision 4A).
+DEFAULT_LANGFUSE_HOST = "https://cloud.langfuse.com"
+# Langfuse's own rule for environment names; it rejects others when traces arrive, silently for us.
+LANGFUSE_ENVIRONMENT_PATTERN = re.compile(r"^(?!langfuse)[a-z0-9_-]{1,40}$")
 
 
 class Settings(BaseSettings):
@@ -71,6 +75,18 @@ class Settings(BaseSettings):
     # reports it, so the post-deploy check can tell the new release from the old one still
     # answering (Day 22). Public, not a secret; empty everywhere else.
     RENDER_GIT_COMMIT: str = ""
+
+    # Langfuse Cloud tracing (O1, Day 23). One project per environment (rag-dev / rag-staging /
+    # rag-prod), so a leaked dev or staging key can't read production traces. Both keys empty = tracing
+    # off (tests, CI, the eval): nothing is built and nothing is sent.
+    LANGFUSE_PUBLIC_KEY: str = ""
+    LANGFUSE_SECRET_KEY: SecretStr = SecretStr("")
+    LANGFUSE_HOST: str = DEFAULT_LANGFUSE_HOST
+    LANGFUSE_ENVIRONMENT: str = "development"
+    # Off unless set: the question, retrieved passages, prompt and answer are user data, so only
+    # environments that opt in send them (dev and staging, owner's approval). Off, traces keep ids,
+    # scores, counts and timings, and each content field becomes its length.
+    LANGFUSE_CAPTURE_CONTENT: bool = False
 
     # Windows installs tesseract outside PATH, so the host .env points at the .exe. Unset,
     # pytesseract finds `tesseract` on PATH; the Docker image sets /usr/bin/tesseract anyway.
@@ -141,6 +157,29 @@ class Settings(BaseSettings):
         if compiled.fullmatch(UNRELATED_ORIGIN_PROBE):
             raise ValueError(f"ALLOWED_ORIGIN_REGEX is too broad: it matches {UNRELATED_ORIGIN_PROBE}")
         return self
+
+    @model_validator(mode="after")
+    def _check_langfuse_settings(self) -> "Settings":
+        has_public = bool(self.LANGFUSE_PUBLIC_KEY)
+        has_secret = bool(self.LANGFUSE_SECRET_KEY.get_secret_value())
+        # One key alone is a half-finished setup: tracing would silently stay off (or every export
+        # would fail with 401), and nobody would notice until a trace was needed.
+        if has_public != has_secret:
+            raise ValueError("LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY must be set together (or neither)")
+        if not LANGFUSE_ENVIRONMENT_PATTERN.fullmatch(self.LANGFUSE_ENVIRONMENT):
+            raise ValueError(
+                "LANGFUSE_ENVIRONMENT must be 1-40 characters of a-z, 0-9, '-' or '_', not starting with 'langfuse'"
+            )
+        host = self.LANGFUSE_HOST
+        # The secret key travels in every export's Authorization header: never over plain HTTP,
+        # except to a self-hosted Langfuse on this machine.
+        if not (host.startswith("https://") or host.startswith(("http://localhost", "http://127.0.0.1"))):
+            raise ValueError("LANGFUSE_HOST must be an https:// URL (http:// only for localhost)")
+        return self
+
+    @property
+    def tracing_enabled(self) -> bool:
+        return bool(self.LANGFUSE_PUBLIC_KEY)
 
     @property
     def database_scheme(self) -> str:

@@ -1,0 +1,453 @@
+"""Request tracing with Langfuse Cloud (O1, Day 23): the app's only door to the Langfuse SDK.
+
+One `Tracer` is built per process in services/container.py and handed to the services that trace
+(constructor injection, like every other long-lived object). Without Langfuse keys it is a
+`NoopTracer`: tests, CI and the eval send nothing.
+
+Rules this module enforces, so callers can't forget them:
+- **Masking.** Every input, output and metadata value goes through `mask_payload` before the SDK
+  sees it (JWTs, `*token=` parameters, emails and key-shaped strings redacted; long strings and lists
+  cut). The SDK's own `mask=` hook runs the same function again as a backstop.
+- **Content opt-in.** Callers wrap user content (question, passages, prompt, answer) in
+  `tracer.content(...)`; with LANGFUSE_CAPTURE_CONTENT off it becomes its length.
+- **Fail closed.** A tracing failure (the SDK, the masking, a bad value) is logged as a WARNING and
+  the request carries on untraced. Tracing must never turn a working chat into a failed one.
+- **Our spans only.** The client gets its own TracerProvider instead of becoming the process-wide
+  OpenTelemetry provider, and exports only Langfuse spans: a library with OpenTelemetry
+  instrumentation can't add its spans (and their data) to our traces.
+- **No exception text.** A failed span records the exception's class, never its message (which can
+  hold SQL, prompts or user text) and never a stack trace.
+"""
+import logging
+import re
+from contextlib import ExitStack, contextmanager
+from datetime import date, datetime
+from typing import Any, ContextManager, Dict, Iterator, List, Literal, Optional, Protocol
+
+from langfuse import Langfuse, is_langfuse_span, propagate_attributes
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SpanExporter
+
+from app.core.config import Settings
+from app.core.logging import redact_secrets
+
+logger = logging.getLogger("rag_assistant.tracing")
+
+ObservationType = Literal["span", "generation", "embedding", "retriever", "guardrail", "chain"]
+Level = Literal["DEBUG", "DEFAULT", "WARNING", "ERROR"]
+
+MAX_STRING_CHARS = 4000
+MAX_LIST_ITEMS = 20
+MAX_DICT_KEYS = 50
+MAX_DEPTH = 8
+# Langfuse drops a propagated trace attribute longer than this, with only a log line of its own.
+MAX_TRACE_ATTRIBUTE_CHARS = 200
+
+EMAIL_REDACTED = "[email redacted]"
+KEY_REDACTED = "[key redacted]"
+TOO_DEEP = "[nested too deep]"
+ARRAY_OMITTED = "[array omitted]"
+
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+# Gemini, Langfuse and Tavily key shapes: the keys this app holds.
+_KEY = re.compile(
+    r"\b(?:AIza[0-9A-Za-z_-]{20,}|sk-lf-[0-9A-Za-z-]{8,}|pk-lf-[0-9A-Za-z-]{8,}|tvly-[0-9A-Za-z_-]{8,})"
+)
+
+
+def mask_text(text: str) -> str:
+    masked = _EMAIL.sub(EMAIL_REDACTED, _KEY.sub(KEY_REDACTED, redact_secrets(text)))
+    if len(masked) > MAX_STRING_CHARS:
+        return f"{masked[:MAX_STRING_CHARS]}… [+{len(masked) - MAX_STRING_CHARS} chars]"
+    return masked
+
+
+def mask_payload(value: Any, depth: int = 0) -> Any:
+    """A JSON-safe copy of ``value`` with secrets and emails redacted and its size bounded."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return mask_text(value)
+    if depth >= MAX_DEPTH:
+        return TOO_DEEP
+    if isinstance(value, dict):
+        items = list(value.items())
+        masked = {mask_text(str(k))[:100]: mask_payload(v, depth + 1) for k, v in items[:MAX_DICT_KEYS]}
+        if len(items) > MAX_DICT_KEYS:
+            masked["…"] = f"[+{len(items) - MAX_DICT_KEYS} more keys]"
+        return masked
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = list(value)
+        masked_items: List[Any] = [mask_payload(v, depth + 1) for v in items[:MAX_LIST_ITEMS]]
+        if len(items) > MAX_LIST_ITEMS:
+            masked_items.append(f"[+{len(items) - MAX_LIST_ITEMS} more]")
+        return masked_items
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    # numpy without importing it: a scalar becomes its Python value; an array (an embedding) is
+    # never sent — it is large and meaningless in a trace.
+    if hasattr(value, "dtype") and hasattr(value, "item"):
+        return mask_payload(value.item(), depth) if getattr(value, "ndim", 1) == 0 else ARRAY_OMITTED
+    return mask_text(str(value))
+
+
+def omit_content(value: Any) -> str:
+    """What a content field becomes with LANGFUSE_CAPTURE_CONTENT off: its size only."""
+    if isinstance(value, str):
+        return f"[content off: {len(value)} chars]"
+    if isinstance(value, (list, tuple, dict)):
+        return f"[content off: {len(value)} items]"
+    return "[content off]"
+
+
+def _sdk_mask(*, data: Any, **_: Any) -> Any:
+    return mask_payload(data)
+
+
+def _warn(operation: str, exc: Exception) -> None:
+    # The class only: the message could carry the payload that failed.
+    logger.warning("Tracing: %s failed (%s); continuing without it", operation, type(exc).__name__)
+
+
+class Span(Protocol):
+    def update(
+        self,
+        *,
+        input: Any = None,
+        output: Any = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        level: Optional[Level] = None,
+        status_message: Optional[str] = None,
+        completion_start_time: Optional[datetime] = None,
+        model: Optional[str] = None,
+    ) -> None: ...
+
+    def child(
+        self,
+        name: str,
+        *,
+        as_type: ObservationType = "span",
+        input: Any = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        model: Optional[str] = None,
+    ) -> "Span": ...
+
+    def fail(self, exc: BaseException) -> None: ...
+
+    def end(self) -> None: ...
+
+
+class Tracer(Protocol):
+    capture_content: bool
+
+    def content(self, value: Any) -> Any: ...
+
+    def span(
+        self,
+        name: str,
+        *,
+        as_type: ObservationType = "span",
+        input: Any = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        model: Optional[str] = None,
+    ) -> ContextManager["Span"]: ...
+
+    def open_trace(
+        self, name: str, *, input: Any = None, metadata: Optional[Dict[str, Any]] = None
+    ) -> ContextManager["Span"]: ...
+
+    def trace_attributes(
+        self,
+        *,
+        user_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        tags: Optional[List[str]] = None,
+    ) -> ContextManager[None]: ...
+
+    def flush(self) -> None: ...
+
+    def shutdown(self) -> None: ...
+
+
+
+
+class NoopSpan:
+    def update(
+        self,
+        *,
+        input: Any = None,
+        output: Any = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        level: Optional[Level] = None,
+        status_message: Optional[str] = None,
+        completion_start_time: Optional[datetime] = None,
+        model: Optional[str] = None,
+    ) -> None:
+        return None
+
+    def child(
+        self,
+        name: str,
+        *,
+        as_type: ObservationType = "span",
+        input: Any = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        model: Optional[str] = None,
+    ) -> "NoopSpan":
+        return self
+
+    def fail(self, exc: BaseException) -> None:
+        return None
+
+    def end(self) -> None:
+        return None
+
+
+NOOP_SPAN = NoopSpan()
+
+
+class NoopTracer:
+    """Tracing off: every call does nothing and costs next to nothing."""
+
+    capture_content = False
+
+    def content(self, value: Any) -> Any:
+        return value
+
+    @contextmanager
+    def span(
+        self,
+        name: str,
+        *,
+        as_type: ObservationType = "span",
+        input: Any = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        model: Optional[str] = None,
+    ) -> Iterator[NoopSpan]:
+        yield NOOP_SPAN
+
+    @contextmanager
+    def open_trace(
+        self, name: str, *, input: Any = None, metadata: Optional[Dict[str, Any]] = None
+    ) -> Iterator[NoopSpan]:
+        yield NOOP_SPAN
+
+    @contextmanager
+    def trace_attributes(
+        self,
+        *,
+        user_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        tags: Optional[List[str]] = None,
+    ) -> Iterator[None]:
+        yield None
+
+    def flush(self) -> None:
+        return None
+
+    def shutdown(self) -> None:
+        return None
+
+
+# Stateless, so one shared instance is safe: the default for code built outside the container
+# (the retrieval and generation evals), which must never trace.
+NOOP_TRACER = NoopTracer()
+
+
+def _only_set(**fields: Any) -> Dict[str, Any]:
+    return {k: v for k, v in fields.items() if v is not None}
+
+
+class _LangfuseSpan:
+    """One Langfuse observation; every call fails closed."""
+
+    def __init__(self, observation: Any) -> None:
+        self._observation = observation
+
+    def update(
+        self,
+        *,
+        input: Any = None,
+        output: Any = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        level: Optional[Level] = None,
+        status_message: Optional[str] = None,
+        completion_start_time: Optional[datetime] = None,
+        model: Optional[str] = None,
+    ) -> None:
+        try:
+            self._observation.update(**_only_set(
+                input=mask_payload(input), output=mask_payload(output), metadata=mask_payload(metadata),
+                level=level, status_message=status_message,
+                completion_start_time=completion_start_time, model=model,
+            ))
+        except Exception as exc:  # fail closed: see the module docstring
+            _warn("span update", exc)
+
+    def child(
+        self,
+        name: str,
+        *,
+        as_type: ObservationType = "span",
+        input: Any = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        model: Optional[str] = None,
+    ) -> "Span":
+        try:
+            return _LangfuseSpan(self._observation.start_observation(**_only_set(
+                name=name, as_type=as_type, input=mask_payload(input), metadata=mask_payload(metadata), model=model,
+            )))
+        except Exception as exc:  # fail closed
+            _warn(f"starting span {name!r}", exc)
+            return NOOP_SPAN
+
+    def fail(self, exc: BaseException) -> None:
+        self.update(level="ERROR", status_message=type(exc).__name__)
+
+    def end(self) -> None:
+        try:
+            self._observation.end()
+        except Exception as exc:  # fail closed
+            _warn("span end", exc)
+
+
+class LangfuseTracer:
+    def __init__(self, client: Langfuse, capture_content: bool) -> None:
+        self._client = client
+        self.capture_content = capture_content
+
+    def content(self, value: Any) -> Any:
+        return value if self.capture_content else omit_content(value)
+
+    @contextmanager
+    def _current(
+        self,
+        name: str,
+        as_type: ObservationType,
+        input: Any,
+        metadata: Optional[Dict[str, Any]],
+        model: Optional[str],
+        end_on_exit: bool,
+    ) -> Iterator["Span"]:
+        """The span is the current one inside the block, so spans started there nest under it."""
+        stack = ExitStack()
+        handle: Span = NOOP_SPAN
+        try:
+            observation = stack.enter_context(self._client.start_as_current_observation(**_only_set(
+                name=name, as_type=as_type, input=mask_payload(input), metadata=mask_payload(metadata),
+                model=model, end_on_exit=end_on_exit,
+            )))
+            handle = _LangfuseSpan(observation)
+        except Exception as exc:  # fail closed
+            _warn(f"starting span {name!r}", exc)
+        try:
+            yield handle
+        except BaseException as exc:
+            handle.fail(exc)
+            raise
+        finally:
+            # Always exited as if the block succeeded: OpenTelemetry would otherwise record the
+            # exception's message and stack trace on the span, unmasked. fail() kept its class.
+            try:
+                stack.close()
+            except Exception as exc:  # fail closed
+                _warn(f"closing span {name!r}", exc)
+
+    def span(
+        self,
+        name: str,
+        *,
+        as_type: ObservationType = "span",
+        input: Any = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        model: Optional[str] = None,
+    ) -> ContextManager["Span"]:
+        """A span that ends with the block; with no current span it starts a new trace."""
+        return self._current(name, as_type, input, metadata, model, end_on_exit=True)
+
+    def open_trace(
+        self, name: str, *, input: Any = None, metadata: Optional[Dict[str, Any]] = None
+    ) -> ContextManager["Span"]:
+        """A trace root that stays open after the block: an SSE stream ends it later, from other
+        threadpool calls, with ``end()``. Current only inside the block (context doesn't survive the
+        stream's thread hops), so the stream's own spans are explicit ``child()``ren."""
+        return self._current(name, "chain", input, metadata, None, end_on_exit=False)
+
+    @contextmanager
+    def trace_attributes(
+        self,
+        *,
+        user_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        tags: Optional[List[str]] = None,
+    ) -> Iterator[None]:
+        """Trace-level attributes (Users / Sessions views, filters) on the current span and every span
+        started inside the block. Values are strings of at most 200 characters (Langfuse's limit)."""
+        stack = ExitStack()
+        try:
+            propagated = None
+            if metadata:
+                # Numbers and booleans keep their type (Langfuse decodes v5 metadata values); anything
+                # else becomes masked text.
+                propagated = {
+                    k: v if isinstance(v, (bool, int, float)) else mask_text(str(v))[:MAX_TRACE_ATTRIBUTE_CHARS]
+                    for k, v in metadata.items() if v is not None
+                }
+            stack.enter_context(propagate_attributes(**_only_set(
+                user_id=user_id, session_id=session_id, metadata=propagated, tags=tags,
+            )))
+        except Exception as exc:  # fail closed
+            _warn("setting trace attributes", exc)
+        try:
+            yield None
+        finally:
+            try:
+                stack.close()
+            except Exception as exc:  # fail closed
+                _warn("leaving trace attributes", exc)
+
+    def flush(self) -> None:
+        try:
+            self._client.flush()
+        except Exception as exc:  # fail closed
+            _warn("flush", exc)
+
+    def shutdown(self) -> None:
+        try:
+            self._client.shutdown()
+        except Exception as exc:  # fail closed
+            _warn("shutdown", exc)
+
+
+def build_tracer(settings: Settings, span_exporter: Optional[SpanExporter] = None) -> Tracer:
+    """The process's tracer: Langfuse when both keys are set, otherwise a no-op.
+
+    Building the client opens no connection (spans are exported by a background thread in batches).
+    ``span_exporter`` replaces the OTLP exporter; tests pass an in-memory one.
+    """
+    if not settings.tracing_enabled:
+        logger.info("Tracing off (no Langfuse keys)")
+        return NOOP_TRACER
+    try:
+        client = Langfuse(
+            public_key=settings.LANGFUSE_PUBLIC_KEY,
+            secret_key=settings.LANGFUSE_SECRET_KEY.get_secret_value(),
+            base_url=settings.LANGFUSE_HOST,
+            environment=settings.LANGFUSE_ENVIRONMENT,
+            release=settings.RENDER_GIT_COMMIT or "local",
+            mask=_sdk_mask,
+            should_export_span=is_langfuse_span,
+            tracer_provider=TracerProvider(),
+            span_exporter=span_exporter,
+        )
+    except Exception as exc:  # fail closed: a tracing problem must not stop the app from starting
+        _warn("building the Langfuse client", exc)
+        return NOOP_TRACER
+    logger.info(
+        "Tracing to Langfuse: environment %s, content %s",
+        settings.LANGFUSE_ENVIRONMENT, "on" if settings.LANGFUSE_CAPTURE_CONTENT else "off",
+    )
+    return LangfuseTracer(client, capture_content=settings.LANGFUSE_CAPTURE_CONTENT)

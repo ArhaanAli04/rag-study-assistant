@@ -11,9 +11,11 @@ from typing import Any, Dict, List
 import numpy as np
 from sqlalchemy.orm import sessionmaker
 
+from app.core.tracing import NOOP_TRACER, Tracer
 from app.db.repositories import chunks as chunks_repo
 from app.db.repositories.chunks import ChunkHit
 from app.db.scope import DocumentScope
+from app.retrieval.trace_views import chunk_views
 
 # Keys of document_chunks.metadata that are top-level fields of a search result; the rest of the
 # parser's metadata (slide_title, style, …) goes back into extra_metadata, where it came from.
@@ -50,8 +52,10 @@ def result_dict(hit: ChunkHit, user_id: int) -> Dict[str, Any]:
 
 
 class PgChunkSearch:
-    def __init__(self, session_factory: sessionmaker) -> None:
+    def __init__(self, session_factory: sessionmaker, tracer: Tracer = NOOP_TRACER) -> None:
         self.session_factory = session_factory
+        # The eval and tests build this without a tracer (no-op); the app's comes from the container.
+        self.tracer = tracer
 
     def search(
         self,
@@ -67,16 +71,23 @@ class PgChunkSearch:
         ``query_embedding=None`` (the embedding call failed) runs the keyword half alone.
         """
         owner = int(user_id)
+        # Two spans, still one session: tracing adds no round trip (test_round_trips.py).
         with self.session_factory() as db:
-            vector = (
-                [] if query_embedding is None
-                else chunks_repo.vector_search(db, owner, query_embedding, top_k, scope)
-            )
-            keyword = chunks_repo.keyword_search(db, owner, keyword_query, top_k, scope)
-        return Candidates(
-            vector=[result_dict(h, owner) for h in vector],
-            keyword=[result_dict(h, owner) for h in keyword],
-        )
+            with self.tracer.span("vector_search", as_type="retriever", metadata={"top_k": top_k}) as span:
+                vector = (
+                    [] if query_embedding is None
+                    else [result_dict(h, owner) for h in chunks_repo.vector_search(db, owner, query_embedding, top_k, scope)]
+                )
+                span.update(
+                    output=chunk_views(vector, self.tracer),
+                    metadata={"hits": len(vector), "skipped": query_embedding is None},
+                )
+            with self.tracer.span("keyword_search", as_type="retriever", metadata={"top_k": top_k}) as span:
+                keyword = [
+                    result_dict(h, owner) for h in chunks_repo.keyword_search(db, owner, keyword_query, top_k, scope)
+                ]
+                span.update(output=chunk_views(keyword, self.tracer), metadata={"hits": len(keyword)})
+        return Candidates(vector=vector, keyword=keyword)
 
     def vector_only(
         self, query_embedding: np.ndarray, user_id: str, top_k: int, metadata_filter: Dict[str, Any] | None = None

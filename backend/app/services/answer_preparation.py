@@ -8,6 +8,7 @@ retrieval/context_assembly.py).
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from app.core.tracing import NOOP_TRACER, Tracer
 from app.db.scope import DocumentScope
 from app.generation.llm_client import LLMClient
 from app.retrieval.confidence import grounding_level as grounding_for
@@ -37,12 +38,14 @@ def prepare_answer(
     recent_messages: List[Dict[str, str]],
     scope: DocumentScope,
     project_instructions: Optional[str],
+    tracer: Tracer = NOOP_TRACER,
 ) -> PreparedAnswer:
     """``scope`` and ``project_instructions`` come from the chat's project (Day 18); the generation
-    eval passes DocumentScope.all() and None, which leaves its prompts byte-identical to before."""
+    eval passes DocumentScope.all() and None, which leaves its prompts byte-identical to before.
+    ``tracer`` (Day 23): the chat's; the eval keeps the no-op default."""
     context = assemble_context(
         retrieval_service, query_decomposer, compressor,
-        query=query, user_id=user_id, doc_version=doc_version, top_k=top_k, scope=scope,
+        query=query, user_id=user_id, doc_version=doc_version, top_k=top_k, scope=scope, tracer=tracer,
     )
     grounding = grounding_for(context.confidence)
     prompt = llm_client.build_prompt(

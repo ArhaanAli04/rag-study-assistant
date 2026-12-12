@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional, Protocol, Tuple
 
 import numpy as np
 
+from app.core.tracing import NOOP_TRACER, Tracer
 from app.db.scope import DocumentScope
 from app.retrieval import confidence as conf
 from app.retrieval.embeddings import EmbeddingError
@@ -16,6 +17,7 @@ from app.retrieval.reranker import CrossEncoderReranker
 from app.retrieval.web.search_client import WebSearchClient
 from app.retrieval.web.scraper import fetch_and_extract_text
 from app.retrieval.context_compressor import SimpleContextCompressor
+from app.retrieval.trace_views import chunk_views
 
 # A child of the app logger reuses its handlers; calling setup_logging() again would duplicate every line.
 logger = logging.getLogger("rag_assistant.retrieval")
@@ -65,6 +67,7 @@ class RetrievalService:
         l1_cache_enabled: bool = True,
         vector_weight: float = 0.6,
         keyword_weight: float = 0.4,
+        tracer: Tracer = NOOP_TRACER,
     ) -> None:
         self.embedding_service = embedding_service
         self.chunk_search = chunk_search
@@ -77,6 +80,8 @@ class RetrievalService:
         self.l1_cache_enabled = l1_cache_enabled
         self.vector_weight = vector_weight
         self.keyword_weight = keyword_weight
+        # Day 23 (O1). The eval builds this without one: its runs are never traced.
+        self.tracer = tracer
         # web search client (lazy init)
         self.web_client: Optional[WebSearchClient] = None
         self.compressor = SimpleContextCompressor()
@@ -263,9 +268,11 @@ class RetrievalService:
         """
 
         # 1. L1 exact-match cache
-        cached = (
-            self.l1_cache_lookup(user_id, query, doc_version, scope, include_web) if self.l1_cache_enabled else None
-        )
+        with self.tracer.span("l1_cache") as l1_span:
+            cached = (
+                self.l1_cache_lookup(user_id, query, doc_version, scope, include_web) if self.l1_cache_enabled else None
+            )
+            l1_span.update(output={"hit": cached is not None, "enabled": self.l1_cache_enabled})
         if cached is not None:
             return {**cached, "from_l1_cache": True}
 
@@ -277,15 +284,133 @@ class RetrievalService:
         # and both filtered to this user inside the query (I1), in one database session (CO6).
         # A failed query embedding (a Gemini outage or quota) degrades to keyword-only search for this
         # query instead of failing the chat; the answer is still grounded in what keyword search finds.
-        try:
-            query_embedding: Optional[np.ndarray] = self._embed_texts([vec_query])[0]
-        except EmbeddingError:
-            logger.warning("Query embedding failed; keyword-only retrieval for this query", exc_info=True)
-            query_embedding = None
+        with self.tracer.span("embed_query", as_type="embedding") as embed_span:
+            try:
+                query_embedding: Optional[np.ndarray] = self._embed_texts([vec_query])[0]
+            except EmbeddingError:
+                logger.warning("Query embedding failed; keyword-only retrieval for this query", exc_info=True)
+                query_embedding = None
+                embed_span.update(level="WARNING", status_message="embedding failed: keyword-only search")
         candidates = self.chunk_search.search(query_embedding, kw_query, user_id, top_k, scope)
         vector_results = candidates.vector
         keyword_results = candidates.keyword
 
+        # 5–8. Fusion and confidence (in their own method so the span covers exactly them).
+        with self.tracer.span(
+            "fusion", metadata={"vector_weight": self.vector_weight, "keyword_weight": self.keyword_weight},
+        ) as fusion_span:
+            combined_list, confidence, fallback_used = self._fuse_and_score(
+                query, vector_results, keyword_results, top_k,
+            )
+            fusion_span.update(
+                output=chunk_views(combined_list, self.tracer),
+                metadata={
+                    "vector_candidates": len(vector_results),
+                    "keyword_candidates": len(keyword_results),
+                    "fused": len(combined_list),
+                    "confidence": round(confidence, 2),
+                    "web_fallback": fallback_used,
+                },
+            )
+
+        # 9. Build candidates from local results
+        candidates: List[Dict[str, Any]] = []
+        for c in combined_list:
+            candidates.append(
+                {
+                    "text": c["text"],
+                    "metadata": c["metadata"],
+                    "score": c["hybrid_score"],
+                }
+            )
+
+        # 9.5. Add web chunks (if fallback or always-on)
+        web_chunks: List[Dict[str, Any]] = []
+        if self.web_search_enabled and include_web:
+            with self.tracer.span("web_search", as_type="retriever") as web_span:
+                requested = 3 if fallback_used else 2
+                try:
+                    if fallback_used:
+                        web_chunks = self.get_web_chunks(query, max_results=3)
+                    else:
+                        # optional: still enrich with a couple of web chunks
+                        web_chunks = self.get_web_chunks(query, max_results=2)
+                except Exception:
+                    web_chunks = []
+                    web_span.update(level="WARNING", status_message="web search failed")
+                web_span.update(
+                    output=chunk_views(web_chunks, self.tracer),
+                    metadata={"requested_results": requested, "chunks": len(web_chunks)},
+                )
+
+        for wc in web_chunks:
+            meta = wc["metadata"]
+            meta["source_type"] = "web"
+            candidates.append(
+                {
+                    "text": wc["text"],
+                    "metadata": meta,
+                    "score": 0.5,  # neutral base score; cross-encoder will refine
+                }
+            )
+
+        # 10. Rerank using cross-encoder across local + web
+        with self.tracer.span("rerank") as rerank_span:
+            reranked = self.reranker.rerank(query, candidates, top_k=rerank_top_k)
+            rerank_span.update(
+                output=chunk_views(reranked, self.tracer),
+                metadata={"candidates": len(candidates), "kept": len(reranked)},
+            )
+
+        # 10.5 Recalculate confidence based on FINAL reranked results
+        final_confidence = confidence  # Start with hybrid confidence
+
+        if reranked and len(reranked) > 0:
+            # Check if we have web results in top results
+            web_count = sum(1 for r in reranked if r["metadata"].get("source_type") == "web")
+            
+            if web_count > 0 and final_confidence < conf.WEB_RESCORE_BELOW:
+                # We relied on web fallback - set moderate confidence
+                # Based on: number of results + reranker scores
+                top_scores = [r.get("score", 0) for r in reranked[:3]]
+                avg_score = sum(top_scores) / len(top_scores) if top_scores else 0
+
+                web_confidence = min(
+                    conf.WEB_CONFIDENCE_CEILING,
+                    conf.WEB_CONFIDENCE_FLOOR + (len(reranked) * 5) + (avg_score * 20),
+                )
+                final_confidence = max(final_confidence, web_confidence)
+                logger.debug("Web fallback confidence: %.1f (avg rerank score: %.3f)", web_confidence, avg_score)
+
+        result_payload: Dict[str, Any] = {
+            "query": query,
+            "results": reranked,
+            "all_candidates": candidates,  # before compression / parent
+            "confidence": final_confidence,
+            "fallback_used": fallback_used,
+            "web_results": [
+                r for r in reranked if r["metadata"].get("source_type") == "web"
+            ],
+            
+        }
+
+        # A degraded (keyword-only) result isn't cached: the same question should get full retrieval
+        # once embeddings work again, not a replay of the degraded ranking until the next upload.
+        if self.l1_cache_enabled and query_embedding is not None:
+            self.l1_cache_store(user_id, query, doc_version, scope, result_payload, include_web)
+
+        return result_payload
+    
+    def _fuse_and_score(
+        self,
+        query: str,
+        vector_results: List[Dict[str, Any]],
+        keyword_results: List[Dict[str, Any]],
+        top_k: int,
+    ) -> Tuple[List[Dict[str, Any]], float, bool]:
+        """Min-max normalize both lists, fuse them with the fixed weights, score confidence and decide
+        on web fallback. Returns (fused top-k, confidence 0–100, fallback_used). Moved here unchanged
+        from hybrid_retrieve on Day 23, so the fusion span measures exactly this."""
         # 5. Score normalization (min-max per list)
         def normalize_scores(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             if not results:
@@ -404,83 +529,8 @@ class RetrievalService:
         # 8. Fallback decision (now uses adjusted confidence)
         fallback_used = confidence < conf.WEB_FALLBACK_BELOW
 
+        return combined_list, confidence, fallback_used
 
-        # 9. Build candidates from local results
-        candidates: List[Dict[str, Any]] = []
-        for c in combined_list:
-            candidates.append(
-                {
-                    "text": c["text"],
-                    "metadata": c["metadata"],
-                    "score": c["hybrid_score"],
-                }
-            )
-
-        # 9.5. Add web chunks (if fallback or always-on)
-        web_chunks: List[Dict[str, Any]] = []
-        if self.web_search_enabled and include_web:
-            try:
-                if fallback_used:
-                    web_chunks = self.get_web_chunks(query, max_results=3)
-                else:
-                    # optional: still enrich with a couple of web chunks
-                    web_chunks = self.get_web_chunks(query, max_results=2)
-            except Exception:
-                web_chunks = []
-
-        for wc in web_chunks:
-            meta = wc["metadata"]
-            meta["source_type"] = "web"
-            candidates.append(
-                {
-                    "text": wc["text"],
-                    "metadata": meta,
-                    "score": 0.5,  # neutral base score; cross-encoder will refine
-                }
-            )
-
-        # 10. Rerank using cross-encoder across local + web
-        reranked = self.reranker.rerank(query, candidates, top_k=rerank_top_k)
-
-        # 10.5 Recalculate confidence based on FINAL reranked results
-        final_confidence = confidence  # Start with hybrid confidence
-
-        if reranked and len(reranked) > 0:
-            # Check if we have web results in top results
-            web_count = sum(1 for r in reranked if r["metadata"].get("source_type") == "web")
-            
-            if web_count > 0 and final_confidence < conf.WEB_RESCORE_BELOW:
-                # We relied on web fallback - set moderate confidence
-                # Based on: number of results + reranker scores
-                top_scores = [r.get("score", 0) for r in reranked[:3]]
-                avg_score = sum(top_scores) / len(top_scores) if top_scores else 0
-
-                web_confidence = min(
-                    conf.WEB_CONFIDENCE_CEILING,
-                    conf.WEB_CONFIDENCE_FLOOR + (len(reranked) * 5) + (avg_score * 20),
-                )
-                final_confidence = max(final_confidence, web_confidence)
-                logger.debug("Web fallback confidence: %.1f (avg rerank score: %.3f)", web_confidence, avg_score)
-
-        result_payload: Dict[str, Any] = {
-            "query": query,
-            "results": reranked,
-            "all_candidates": candidates,  # before compression / parent
-            "confidence": final_confidence,
-            "fallback_used": fallback_used,
-            "web_results": [
-                r for r in reranked if r["metadata"].get("source_type") == "web"
-            ],
-            
-        }
-
-        # A degraded (keyword-only) result isn't cached: the same question should get full retrieval
-        # once embeddings work again, not a replay of the degraded ranking until the next upload.
-        if self.l1_cache_enabled and query_embedding is not None:
-            self.l1_cache_store(user_id, query, doc_version, scope, result_payload, include_web)
-
-        return result_payload
-    
     def expand_to_parent_context(
         self,
         top_results: List[Dict[str, Any]],

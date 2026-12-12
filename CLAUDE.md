@@ -31,11 +31,12 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  77ad83d (Day 22 checkpoint 4: release.yml, changelog, deploy runbook) on
-              feature/day22-release-automation, draft PR #35 into develop, CI green on all 4 commits
-Pushed:       master = v0.4.0 (annotated tag v0.4.0 on b3fe40e, release PR #31, 2026-12-05; v0.3.1 = tag on
-              24e4e4a). develop = a468697 (Day 21 close-out, PR #33). Production = v0.4.0: projects,
-              project-scoped chat / maps / quizzes; Supabase rag and rag_staging both at c9988b86e73e
+Last commit:  067d83d (merge of PR #37, changelog v0.4.1) on develop; Day 23 runs on
+              feature/day23-langfuse-tracing
+Pushed:       master = v0.4.1 (tag v0.4.1 on f4bab39, release PR #38, 2026-12-10 UTC — the first release
+              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = 067d83d. Production =
+              v0.4.1 (Day 22's release automation + rollback-tolerant startup on top of v0.4.0's projects);
+              Supabase rag and rag_staging both at c9988b86e73e
 Deploys:      Production rag-study-assistant-api (Render free, Singapore, master, dashboard-managed):
               Auto-Deploy OFF since 2026-12-10 (Day 22 owner runbook step 3, after the Deploy Hook was confirmed
               and stored). It deploys only through release.yml (after CI on master: tag → Render deploy hook
@@ -49,8 +50,7 @@ Deploys:      Production rag-study-assistant-api (Render free, Singapore, master
               web search off, email login only (Google values are placeholders). Vercel: Preview →
               REACT_APP_API_URL = staging; Production + Development → production (until Day 21 every preview
               called production). Render PR Previews off
-Uncommitted:  Day 22 close-out on feature/day22-release-automation: brief (runbook fallback, steps 1–3
-              results, Outcome), post 9 line, this block. docs/learning/ §13 + §14 updated (gitignored).
+Uncommitted:  Day 23 start: Day 22 steps 4–7 recorded in docs/briefs/day22.md + this block; docs/briefs/day23.md.
               Local rag (dev) holds two throwaway smoke accounts (ids 37, 38; their documents and chats deleted)
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
               Settings since Day 15), the v0.2.2 and v0.3.1 production dumps in backend/data/backups/, the Day 19 demo
@@ -112,7 +112,11 @@ Day 21:       CI-gated deploys + staging (no tracker ID) — DONE. CI: Node 24 a
               (2026-12-06): PR #33 merge a468697, CI green 1:45:15 PM IST → staging "Deploy live" 1:46 PM,
               production no new event (recorded Day 22). Suite
               456 → 475. Dropped: staging Langfuse, Google login on staging. GitHub environments → Day 22
-Day 22:       Post-deploy checks, release automation, rollback (no tracker ID) — built; owner steps 4–7 pending.
+Day 22:       Post-deploy checks, release automation, rollback (no tracker ID) — DONE; owner steps 4–7 passed
+              2026-12-10 UTC (recorded Day 23, docs/briefs/day22.md "Results so far"): first staging smoke
+              PASSED for 7c151ae (/health commit present, upload 3.1 s, chat 11.0 s); broken bucket → smoke
+              failed at upload (503), issue #36 opened, restore → green, #36 closed; v0.4.1 tagged, deployed
+              through the hook and published by release.yml run 48633118635 (no fallback needed).
               post-deploy.yml: Render's deployment_status (staging, success/failure/error only; Vercel's events
               skip) → backend/scripts/smoke.py: /health reports the deployed commit → login → cleanup → upload
               a PDF with a random codeword → streamed chat must cite it and repeat the codeword → delete; a
@@ -124,12 +128,7 @@ Day 22:       Post-deploy checks, release automation, rollback (no tracker ID) �
               with a warning; test_migration_policy.py refuses drops / renames / NOT NULL without default after
               c9988b86e73e unless `# contract:`. CHANGELOG.md (v0.1.0 …), docs/runbooks/deploy.md. Local smoke
               PASSED ×2 (chat 70.6 s, then 4.2 s). Suite 475 → 521. Notes in docs/briefs/day22.md
-Next:         Commit the Day 22 close-out (/pre-commit, /ship commit), then the owner runbook in the brief:
-              step 4 /ship merge PR #35 = first staging smoke (paste staging Events' newest line; check that
-              /health's commit isn't "unknown"); 5 break staging (STORAGE_BUCKET=rag-staging-broken → smoke
-              fails, issue opens); 6 restore (Save only + Manual Deploy → Deploy latest commit → issue closes);
-              7 release v0.4.1 (changelog branch → release PR → release.yml; fallback in the brief if it
-              doesn't start in ~5 min). Record 4–7 at the start of Day 23. Render hours 2026-12-09: meter
+Next:         Day 23 — Langfuse tracing (O1), brief docs/briefs/day23.md. Render hours 2026-12-09: meter
               2.15 / 750 h (Dec 6: 0), pipeline minutes 5 / 500, no per-service breakdown, resets on the 1st
               ("Monthly Included Usage"); no suspension. One last look Dec 15: above ~300 h → suspend staging
               (Settings → Suspend, not delete). Open: B15 with B11 / B12
@@ -187,7 +186,7 @@ and the known exceptions to the downward-only dependency rule, are in `docs/arch
 
 | Area | Modules | Notes |
 |---|---|---|
-| Core (Day 7) | `core/config.py`, `core/logging.py`, `core/request_id.py`, `core/security.py`, `core/errors.py`, `core/gemini.py` | `Settings`: every env var, read once at import. `request_id`: per-request ID (`X-Request-ID`) stamped on log lines by `RequestIdFilter`. `security`: JWT encode/decode and password hashing only — no DB access since Day 9. `gemini.py`: `build_gemini_client()`, the only place a `genai.Client` is built. `logging`: rotating file + console handlers, G8 redaction |
+| Core (Day 7) | `core/config.py`, `core/logging.py`, `core/request_id.py`, `core/security.py`, `core/errors.py`, `core/gemini.py`, `core/tracing.py` | `Settings`: every env var, read once at import. `request_id`: per-request ID (`X-Request-ID`) stamped on log lines by `RequestIdFilter`. `security`: JWT encode/decode and password hashing only — no DB access since Day 9. `gemini.py`: `build_gemini_client()`, the only place a `genai.Client` is built. `logging`: rotating file + console handlers, G8 redaction `tracing.py` (Day 23, O1): the only door to the Langfuse SDK — `build_tracer()` (no keys → `NoopTracer`), masking (`redact_secrets` + emails + key shapes, bounded) on every payload, `tracer.content()` for user content (`LANGFUSE_CAPTURE_CONTENT`), `guarded()` = the one approved catch-all (fails closed, warns once per kind), its own TracerProvider, only Langfuse spans exported |
 | App & wiring (Day 9) | `main.py`, `services/container.py`, `api/deps.py`, `api/routes/{health,auth,users,documents,projects,chat,sessions,feedback,quiz,concepts}.py` | `main.py`: `create_app()` (middleware, routers, handlers — no I/O) and the lifespan (`check_schema_at_startup` — refuses a database behind Alembic head, Day 13; since Day 22 a newer one, as after a rollback, starts with a warning; `build_services()` onto `app.state.services`, Redis closed on shutdown). `container.py`: the `Services` dataclass — one Gemini client, one FAISS + BM25, caches, `ChatPipeline`, `ConceptMapService`. `deps.py`: `get_db`, `get_current_user` (Bearer), `get_user_from_query_token` (SSE `?token=`), `get_services`. Routers hold HTTP only; their SQL moved to `db/repositories/` on Day 13 |
 | Data (Day 13, T2) | `db/{base,session,migrations,scope}.py`, `db/models/{user,project,chat_session,message,document,document_chunk,failed_query,concept_map}.py`, `db/repositories/{users,projects,sessions,documents,chunks,messages,failed_queries}.py`, `ingestion/models.py`, `services/account_service.py`, `schemas/` | `base.py`: `Base` with a constraint naming convention (`pk_`, `fk_`, `uq_`, `ix_`). `session.py`: `build_engine(url)` — Postgres only since Day 15 (`pool_pre_ping`, pool 5 + 5, recycle 300 s) — plus `engine`, `SessionLocal` from `settings.DATABASE_URL`. `migrations.py`: `schema_status` (at head / behind / ahead), `check_schema_at_startup`, `assert_expected_schema` (Postgres `current_schema()` must equal `DATABASE_SCHEMA`), `alembic_config()`. `models/__init__.py` imports all 9 models (what `alembic/env.py` imports); `Session` lives in `chat_session.py`; `Project` (Day 18) in `project.py` — `projects` (name unique per user, `instructions`, `archived_at`); `documents.project_id` / `sessions.project_id` nullable, NULL = no project, `ON DELETE SET NULL`; `concept_maps.project_id` the same (Day 20, revision `c9988b86e73e`: a deleted project's maps survive in no project); `Chunk` (Day 15) in `document_chunk.py` — `document_chunks`: halfvec(3072) embedding + HNSW (cosine), generated `tsv` + GIN, CHECKs against zero vectors and blank text. Repositories: plain functions taking the session, `user_id: int`, never commit (the caller does), return `None` for a missing row; `chunks.py` holds the two searches (user filter in the query, I1). `ingestion/models.py`: `DocumentChunk` (parser output, not a table). `account_service.py`: `authenticate_user`, `delete_user_account` — rows in one transaction, then files, index tombstones, caches (B1) |
 | Auth | `core/security.py`, `api/routes/auth.py`, `api/deps.py`, `services/oauth_service.py` | JWT (HS256, 7-day, no refresh token), pbkdf2_sha256, Google OAuth |
@@ -220,6 +219,7 @@ The one-off DB scripts, `scripts/manual/`, `frontend.py`, `document_delete_servi
 | File storage | `FileStorage` (Day 15): local `backend/uploads/` (dev, tests, Docker volume) or Supabase Storage over its S3 API (`boto3`, private buckets `rag-prod` / `rag-staging`) |
 | Web search | Tavily (`search_depth="advanced"`) + domain allowlist + BeautifulSoup scraping |
 | Cache | Redis (`redis-py`) |
+| Observability | Langfuse Cloud (EU) through `langfuse` 5.3.0 on OpenTelemetry (Day 23, O1): one trace per chat turn (guardrail → open_turn → semantic_cache.lookup → topic_tagging → decomposition → retrieve per sub-query [l1_cache, embed_query, vector_search, keyword_search, fusion, web_search, rerank] → parent_expansion → compression → generation → store → semantic_cache.store), per upload (store, parse_chunk, reuse_lookup, embed, write_chunks; no document text) and per concept map (retrieval + extract_concepts, counts only). Projects `rag-dev` / `rag-staging` / `rag-prod`, one key pair each; content capture on in dev and staging only. Measured units: 19–37 per answered turn, 7 per cache hit, 3 per refusal, 7 per new upload, 9–10 per map (`docs/briefs/day23.md`) |
 | Database | Postgres since Day 14. Production: Supabase (Postgres 17.11, pgvector 0.8.2, `ap-south-1` Mumbai) in the owner's existing project, isolated by schema — `rag` (production, role `rag_app`, from release v0.2.2; started empty) and `rag_staging` (role `rag_staging_app`, at head). Local dev (Docker backend and venv): `pgvector/pgvector:0.8.2-pg17` in compose, schema `rag`, started empty — no data was copied (Render had no disk; Day 14 brief). Driver `psycopg[binary]` 3.3.8, `pgvector` 0.5.1 (SQLAlchemy `HALFVEC`); schema only through Alembic. Postgres only since Day 15: `DATABASE_URL` has no default and SQLite is refused (pgvector, full-text and the generated column don't exist there) |
 | Auth | python-jose JWT, passlib, Authlib Google OAuth; token kept in browser `localStorage` |
 | Parsing | PDF/PPTX/DOCX utilities, camelot + pdfplumber tables, Tesseract OCR |
@@ -228,8 +228,9 @@ The one-off DB scripts, `scripts/manual/`, `frontend.py`, `document_delete_servi
 | CI | GitHub Actions (`.github/workflows/ci.yml`, runner pinned to `ubuntu-24.04` and Node 24 action majors since Day 21 — bump the runner deliberately, in its own PR); ruff 0.15.18 pinned in the CI job only (not in `requirements.txt`), rules in `ruff.toml`. The `backend` job has a Postgres service (database `rag_test`): `alembic upgrade head` + `alembic check` (Day 13), then the **whole pytest suite on Postgres** (Day 14, `TEST_DATABASE_URL`; the only way it runs since Day 15); `supabase-keepalive.yml` pings production every 3 days (runs only from `master`) |
 
 Kept but not imported by `backend/app/` (Day 10, each with its reason in `requirements.in`):
-`langgraph` (A1), `langsmith` (O1), `instructor` (S1; it also pulls in `openai`), `tiktoken` (C1; also
-required by `tavily-python`). Removed Day 10: `streamlit`, `qdrant-client`, `opencv-python`,
+`langgraph` (A1), `instructor` (S1; it also pulls in `openai`), `tiktoken` (C1; also
+required by `tavily-python`). `langsmith` (the old O1 candidate) left `requirements.in` on Day 23, when
+Langfuse was chosen; it stays in the lock only as a dependency of `langgraph` → `langchain-core`. Removed Day 10: `streamlit`, `qdrant-client`, `opencv-python`,
 `scikit-learn`, `sympy`, `safetensors`, `tokenizers`, `pdf2image`, `oauth`, `bcrypt` (+ orphans).
 Day 15: added `pgvector` (HALFVEC type) and `boto3` (Supabase Storage); removed `faiss-cpu` and `rank-bm25`
 after the E4 parity run (`tqdm` stays as a transitive dependency).
@@ -419,6 +420,7 @@ Found while writing this file; evidence and direction live under each ID.
 - **One chat pipeline, one SSE contract.** All chat logic lives in `services/chat_pipeline.py`; the frame order (`metadata` → `token`… → `message_id` → `[DONE]`; refusals without `message_id`) is a contract with `ChatWindow.js`, checked by `test_api_smoke.py`. Change both sides the same day or not at all.
 - **Routes are plain def (FastAPI runs them in its threadpool); async def only for routes that await and never block, listed in the guard test** (`ASYNC_ROUTE_ALLOWLIST` in `tests/test_event_loop.py`, B14, v0.3.1). SSE event generators are sync for the same reason.
 - **Long-lived objects are built only in `services/container.py`** (called from the lifespan) and reached through `Depends(get_services)`. No module-level clients or singletons, and no class builds its own `genai.Client` or Redis client — take it as a constructor argument. Importing `app.main` must stay free of network calls (`test_app_factory.py`).
+- **Tracing goes through the injected tracer** (Day 23, O1): `core/tracing.py`'s `Tracer`, built in `container.py` and passed by constructor (no-op default only where the eval or a script builds the class). Wrap user content (question, passages, prompt, answer, file names, topics) in `tracer.content(...)`; never put document text in retrieval or upload spans (ids, pages, scores, counts — `retrieval/trace_views.py`). Inside an SSE generator use `child_span(root, …)`, never `tracer.span` (the context doesn't survive the stream's thread hops), and end the root on every path. `guarded()` is the single approved `except Exception` in the codebase; nothing outside tracing uses it. Tests keep the Langfuse keys empty (conftest) and check spans with an in-memory exporter.
 - **Retrieved text is untrusted** (uploaded documents and web pages), **and so is anything a user writes for later turns** (project instructions, Day 18). Never put it in the system instruction; keep it delimited in the final user turn (G5). Project instructions go through `llm_client.project_instructions_block` (fenced, fence markers stripped from the text); with none, the prompt must stay byte-identical (`test_answer_preparation.py`).
 - **Keep the prompt prefix stable.** Don't add new per-turn variation to the system instruction or the start of history; variable content belongs in the final user turn (CO4).
 - **Eval and experiment code must not `import main`.** It gets its objects from `build_services()` (`services/container.py`) or constructs `IndexBuilder` / `RetrievalService` directly — `app.main` no longer exposes any of them.
@@ -502,6 +504,8 @@ gh run list --workflow post-deploy.yml --limit 5          # staging smokes (Verc
 gh run list --workflow release.yml --limit 3              # releases: tag → deploy → verify → GitHub Release
 gh workflow run post-deploy.yml -f target=api-staging     # smoke what staging runs now
 gh workflow run post-deploy.yml -f target=api-production  # /health of production now
+cd backend; python -m scripts.langfuse_check             # Langfuse keys of this shell / .env: "auth ok" or the failure class
+python -m scripts.langfuse_check --last-trace            # + the newest trace's span tree: names, types, ms (never input/output)
 gh issue list --label deploy-check                        # open deploy problems
 cd backend; python -m scripts.changelog version ../CHANGELOG.md   # the version release.yml would tag
 # The smoke by hand against a local backend (web search off; a throwaway local account):
@@ -596,6 +600,10 @@ with one `ValidationError` that lists all of them.
 | `BASE_URL`, `FRONTEND_URL` | no | OAuth redirects; `http://localhost:8000`, `http://localhost:3000` |
 | `ALLOWED_ORIGINS` | no | Comma-separated CORS allowlist (entries trimmed). Default: `http://localhost:3000,http://localhost:8000,https://rag-study-assistant-chi.vercel.app`. On Render: only `https://rag-study-assistant-chi.vercel.app` (production); staging: the `develop` preview alias (`render.yaml`) |
 | `ALLOWED_ORIGIN_REGEX` | no | Day 21, **staging only**: an extra CORS pattern for this project's Vercel previews (`^https://rag-study-assistant-[a-z0-9-]+-arhaanali04s-projects\.vercel\.app$`, in `render.yaml`). Empty by default = exact `ALLOWED_ORIGINS` only; must stay unset on production. Startup refuses a pattern without `^…$`, an invalid one, or one matching `https://example.com` (`test_config.py`, `test_cors.py`). Residual: a Vercel project someone names `rag-study-assistant-x-arhaanali04s-projects` would match — harmless today because auth is a Bearer token from `localStorage`, not a cookie |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | no (both or neither) | Day 23, O1: the environment's Langfuse project keys (`rag-dev` in `.env`, `rag-staging` / `rag-prod` on Render; staging's are `sync: false` in `render.yaml`). Empty = tracing off (`NoopTracer`). One without the other refuses startup. The secret is a `SecretStr`; keys go in through `Read-Host -AsSecureString` or Render's form, never pasted. conftest pins both empty |
+| `LANGFUSE_HOST` | no | default `https://cloud.langfuse.com` (EU, Decision 4A). Must be `https://` (plain `http://` only for localhost) |
+| `LANGFUSE_ENVIRONMENT` | no | default `development`; staging `staging` (`render.yaml`), production `production` (at v0.5.0). Langfuse's rule: 1–40 of `a-z 0-9 - _`, not starting with `langfuse` |
+| `LANGFUSE_CAPTURE_CONTENT` | no | default **`false`**: traces keep ids, scores, counts and timings, and the question / passages / prompt / answer / file names become their lengths. `true` in `.env` (dev) and on staging; production `false` until the owner decides at v0.5.0 (`docs/runbooks/deploy.md`, Tracing) |
 | `DATABASE_URL` | **yes** (no default since Day 15) | `SecretStr`. Postgres only: it must use `postgresql+psycopg://` — `postgresql://` is refused with the corrected prefix; Supabase via the **session pooler** (`<role>.<project-ref>@aws-0-<region>.pooler.supabase.com:5432/postgres`). Read by `db/session.py` and `alembic/env.py`. **Render** (from v0.2.2): `rag_app`'s session-pooler URL. **Venv**: `.env`, `rag_app@localhost:5433/rag`. **Docker**: compose sets `postgresql+psycopg://rag_app@postgres:5432/rag` with **no password in the URL** — libpq reads `PGPASSWORD` (compose sets it from `RAG_APP_PASSWORD`), so no credential-shaped string is tracked (GitGuardian flagged the `user:${VAR}@host` form, Day 14) |
 | `DATABASE_SCHEMA` | **yes** (since Day 15) | the schema the role's `search_path` resolves to (`rag`, `rag_staging`); Alembic and the app refuse a connection whose `current_schema()` differs, and `alembic_version` lives in it. `rag` on Render, in `.env` and in compose |
 | `TEST_DATABASE_URL`, `TEST_DATABASE_SCHEMA` | for tests | not `Settings` fields: read by `backend/tests/conftest.py`; required since Day 15 (the suite runs only on Postgres). The database name must end in `_test` (it is wiped every run). CI: `rag_app@localhost:5432/rag_test`, schema `rag`; `dev.ps1 test`: `rag_app@postgres:5432/rag_test` (password from `PGPASSWORD`). Never put them in `.env` |
@@ -744,7 +752,7 @@ so a Gemini outage fails fast instead of stacking retries. State is per process.
 - **Database hosting — decided 2026-11-11 (Day 13):** the owner's existing Supabase project, isolated by schema (`rag` / `rag_staging`, one login role each, `search_path` set on the role as `<schema>, extensions`, not exposed to the Data API). `USAGE` on `public` stays inherited from `PUBLIC` (no project-wide revoke: another app shares the project). Through MCP, Claude reads catalog metadata only, never rows outside `rag` / `rag_staging`; schema and role changes go through reviewed SQL the owner runs.
 - **Chat endpoints — decided 2026-11-08 (Day 9):** `POST /chat` deleted; one `ChatPipeline` behind `/chat/stream`. A JSON endpoint, if one is ever needed, must call the same pipeline.
 - **Index persistence — decided 2026-11-04, built Day 15:** pgvector (halfvec(3072), HNSW) + Postgres full-text in `document_chunks`, uploaded files in Supabase Storage over its S3 API with S3 access keys (Storage only, not the database — Day 15 Decision 5B), local disk in dev and tests. Render's filesystem is ephemeral, so nothing durable stays on it. In production since v0.3.0 (Day 17).
-- **Dependencies — decided 2026-11-08 (Day 10):** unused packages removed; those tied to planned items kept (`tiktoken` → C1, `instructor` → S1, `langsmith` → O1, `langgraph` → A1); `src/requirements.txt` deleted. `ragas` (and the langchain packages it pulls in) waits for the Day 12 RAGAS-vs-judge decision.
+- **Dependencies — decided 2026-11-08 (Day 10):** unused packages removed; those tied to planned items kept (`tiktoken` → C1, `instructor` → S1, `langsmith` → O1, `langgraph` → A1); `src/requirements.txt` deleted. Day 23: O1 went to Langfuse (`langfuse==5.3.0`, owner-approved), so `langsmith` was removed from `requirements.in`; it remains in the lock only via `langgraph` → `langchain-core`. `ragas` (and the langchain packages it pulls in) waits for the Day 12 RAGAS-vs-judge decision.
 - **Dead code — done Day 10.** Still open: the Tesseract installer is untracked but still in git history; purging it needs a history rewrite and force-push (decided on Day 60).
 
 ---

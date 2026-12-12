@@ -38,6 +38,9 @@ requests==2.32.5               # page fetches (retrieval/web/scraper.py)
 beautifulsoup4==4.14.2         # HTML parsing (retrieval/web/scraper.py)
 httpx==0.28.1                  # TestClient and test_request_id.py; also google-genai's transport
 
+# --- Observability ---------------------------------------------------------------------------
+langfuse==5.3.0                # O1 tracing (core/tracing.py, Day 23); brings the OpenTelemetry SDK + OTLP exporter
+
 # --- Document parsing, OCR, tables -----------------------------------------------------------
 PyMuPDF==1.26.6                # PDF text (fitz)
 pdfplumber==0.11.8             # PDF tables
@@ -57,7 +60,6 @@ opencv-contrib-python-headless==4.12.0.88
 # --- Kept for planned work (not imported by the app today) -----------------------------------
 instructor==1.13.0             # S1 structured extraction
 langgraph==1.0.3               # A1 agentic pipeline (Day 33)
-langsmith==0.4.47              # O1 tracing candidate (also required by langchain-core)
 tiktoken==0.12.0               # C1 token budgets (Day 31); also required by tavily-python
 
 # --- Tests (the image runs the suite: scripts/dev.ps1 test) ----------------------------------

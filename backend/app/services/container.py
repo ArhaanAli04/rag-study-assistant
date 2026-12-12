@@ -14,6 +14,7 @@ from google import genai
 
 from app.core.config import settings
 from app.core.gemini import build_gemini_client
+from app.core.tracing import Tracer, build_tracer
 from app.db.session import ReadOnlyAutocommitSession
 from app.generation.concept_extractor import ConceptExtractor
 from app.generation.llm_client import LLMClient
@@ -64,14 +65,20 @@ class Services:
     semantic_cache: SemanticCache
     chat_pipeline: ChatPipeline
     concept_map_service: ConceptMapService
+    # Langfuse (O1, Day 23), or a no-op without keys.
+    tracer: Tracer
 
     def close(self) -> None:
         self.redis_client.close()
         self.semantic_cache_redis_client.close()
+        # Spans wait in memory for the background exporter; shutting down flushes them. Render's free
+        # instance sleeps when idle, and this runs on its SIGTERM, so the last traces aren't lost.
+        self.tracer.shutdown()
 
 
 def build_services() -> Services:
     gemini_client = build_gemini_client()
+    tracer = build_tracer(settings)
     redis_client = redis.from_url(settings.redis_url)
     semantic_cache_redis_client = redis.from_url(settings.semantic_cache_redis_url)
 
@@ -81,14 +88,17 @@ def build_services() -> Services:
     query_embedding_service = EmbeddingService(gemini_client, max_attempts=QUERY_MAX_ATTEMPTS)
     retrieval_service = RetrievalService(
         embedding_service=query_embedding_service,
-        chunk_search=PgChunkSearch(ReadOnlyAutocommitSession),
+        chunk_search=PgChunkSearch(ReadOnlyAutocommitSession, tracer=tracer),
         query_cache=QueryCache(redis_client),
         web_cache=WebCache(redis_client),
         web_search_enabled=settings.WEB_SEARCH_ENABLED,
+        tracer=tracer,
     )
     generation_model = settings.GEMINI_GENERATION_MODEL
     llm_client = LLMClient(gemini_client, generation_model)
-    semantic_cache = SemanticCache(embedding_service=query_embedding_service, redis_client=semantic_cache_redis_client)
+    semantic_cache = SemanticCache(
+        embedding_service=query_embedding_service, redis_client=semantic_cache_redis_client, tracer=tracer,
+    )
 
     return Services(
         gemini_client=gemini_client,
@@ -97,7 +107,7 @@ def build_services() -> Services:
         file_storage=build_file_storage(),
         embedding_service=embedding_service,
         query_embedding_service=query_embedding_service,
-        indexing_service=IndexingService(embedding_service),
+        indexing_service=IndexingService(embedding_service, tracer=tracer),
         retrieval_service=retrieval_service,
         llm_client=llm_client,
         semantic_cache=semantic_cache,
@@ -108,8 +118,10 @@ def build_services() -> Services:
             semantic_cache=semantic_cache,
             query_decomposer=QueryDecomposer(),
             compressor=SimpleContextCompressor(),
+            tracer=tracer,
         ),
         concept_map_service=ConceptMapService(
-            ConceptMapRetriever(retrieval_service), ConceptExtractor(gemini_client, generation_model)
+            ConceptMapRetriever(retrieval_service), ConceptExtractor(gemini_client, generation_model), tracer=tracer,
         ),
+        tracer=tracer,
     )

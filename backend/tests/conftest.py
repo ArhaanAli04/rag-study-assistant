@@ -46,6 +46,11 @@ TEST_ENV = {
     "SEMANTIC_CACHE_REDIS_URL": "redis://redis.invalid:6379/1",
     # Uploads go to the suite's temp directory even when .env selects Supabase Storage (Day 15).
     "STORAGE_BACKEND": "local",
+    # Tracing off (Day 23): a developer's .env holds rag-dev's Langfuse keys, and the suite must never
+    # send its fake chats there. Tests that need a tracer build their own, with an in-memory exporter.
+    "LANGFUSE_PUBLIC_KEY": "",
+    "LANGFUSE_SECRET_KEY": "",
+    "LANGFUSE_CAPTURE_CONTENT": "false",
 }
 
 # Local Docker Redis (6380) and a default local Redis (6379): a client that escapes the patches

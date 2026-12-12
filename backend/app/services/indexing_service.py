@@ -13,6 +13,7 @@ import numpy as np
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.core.tracing import NOOP_TRACER, Tracer
 from app.db.repositories import chunks as chunks_repo
 from app.db.repositories import documents as documents_repo
 from app.db.repositories.chunks import NewChunk
@@ -74,8 +75,11 @@ def _stored_metadata(chunk: DocumentChunk) -> Dict[str, Any]:
 
 
 class IndexingService:
-    def __init__(self, embedding_service: EmbeddingService) -> None:
+    def __init__(self, embedding_service: EmbeddingService, tracer: Tracer = NOOP_TRACER) -> None:
         self.embedding_service = embedding_service
+        # Day 23: the upload trace's steps. Counts only, never document text. The eval's corpus build
+        # and the reindex script keep the no-op default.
+        self.tracer = tracer
 
     def index_document(
         self,
@@ -104,26 +108,34 @@ class IndexingService:
         then run in a new transaction that the caller commits. It locks the document row first and
         raises DocumentDeleted, having written nothing, if the document was deleted meanwhile.
         """
-        parsed = build_chunks_for_file(
-            file_path, subject_tags=subject_tags, document_id=document_id, file_name=file_name
-        )
-        kept: List[DocumentChunk] = []
-        for chunk in parsed:
-            chunk.text = _storable_text(chunk.text)
-            if chunk.text.strip():
-                kept.append(chunk)
-        skipped = len(parsed) - len(kept)
+        with self.tracer.span("parse_chunk") as span:
+            parsed = build_chunks_for_file(
+                file_path, subject_tags=subject_tags, document_id=document_id, file_name=file_name
+            )
+            kept: List[DocumentChunk] = []
+            for chunk in parsed:
+                chunk.text = _storable_text(chunk.text)
+                if chunk.text.strip():
+                    kept.append(chunk)
+            skipped = len(parsed) - len(kept)
+            span.update(metadata={"chunks": len(kept), "blank_skipped": skipped})
 
-        hashes = [content_hash(c.text) for c in kept]
-        # Looked up before the delete below, so re-indexing a document reuses its own vectors.
-        vectors: Dict[str, np.ndarray] = (
-            chunks_repo.embeddings_by_hash(db, user_id, hashes) if reuse_embeddings else {}
-        )
-        reused = sum(1 for h in hashes if h in vectors)
-        to_embed = {h: c.text for h, c in zip(hashes, kept) if h not in vectors}
+        with self.tracer.span("reuse_lookup", metadata={"enabled": reuse_embeddings}) as span:
+            hashes = [content_hash(c.text) for c in kept]
+            # Looked up before the delete below, so re-indexing a document reuses its own vectors.
+            vectors: Dict[str, np.ndarray] = (
+                chunks_repo.embeddings_by_hash(db, user_id, hashes) if reuse_embeddings else {}
+            )
+            reused = sum(1 for h in hashes if h in vectors)
+            to_embed = {h: c.text for h, c in zip(hashes, kept) if h not in vectors}
+            span.update(metadata={"reused": reused, "to_embed": len(to_embed)})
         _end_read_transaction(db)
         if to_embed:
-            vectors.update(zip(to_embed, self.embedding_service.embed_texts(list(to_embed.values()))))
+            with self.tracer.span(
+                "embed", as_type="embedding", model=self.embedding_service.model_name,
+                metadata={"texts": len(to_embed)},
+            ):
+                vectors.update(zip(to_embed, self.embedding_service.embed_texts(list(to_embed.values()))))
 
         if documents_repo.lock_owned(db, document_id, user_id) is None:
             raise DocumentDeleted(f"Document {document_id} was deleted while it was being indexed")
@@ -141,8 +153,9 @@ class IndexingService:
             )
             for c, h in zip(kept, hashes)
         ]
-        chunks_repo.delete_for_documents(db, user_id, [document_id, *superseded_document_ids])
-        chunks_repo.insert_many(db, user_id, rows)
+        with self.tracer.span("write_chunks", metadata={"rows": len(rows)}):
+            chunks_repo.delete_for_documents(db, user_id, [document_id, *superseded_document_ids])
+            chunks_repo.insert_many(db, user_id, rows)
         logger.info(
             "Document %s: %d chunks, %d reused, %d texts embedded, %d blank skipped",
             document_id, len(rows), reused, len(to_embed), skipped,

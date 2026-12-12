@@ -29,6 +29,7 @@ OPTIONAL = (
     "TAVILY_API_KEY", "JWT_ALGORITHM", "JWT_EXPIRATION_MINUTES", "REDIS_URL",
     "SEMANTIC_CACHE_REDIS_URL", "BASE_URL", "FRONTEND_URL", "ALLOWED_ORIGINS", "TESSERACT_PATH",
     "GEMINI_GENERATION_MODEL", "ALLOWED_ORIGIN_REGEX",
+    "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST", "LANGFUSE_ENVIRONMENT", "LANGFUSE_CAPTURE_CONTENT",
 )
 
 
@@ -281,3 +282,48 @@ def test_env_file_is_the_repo_root_dotenv_whatever_the_cwd() -> None:
 
     assert config.ENV_FILE == repo_root / ".env"
     assert config.ENV_FILE.is_absolute()
+
+
+# --- Langfuse (Day 23, O1) -------------------------------------------------------------------------
+
+LANGFUSE_KEYS = {"LANGFUSE_PUBLIC_KEY": "pk-lf-public", "LANGFUSE_SECRET_KEY": "sk-lf-secret-value"}
+
+
+def test_tracing_is_off_and_content_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = load(monkeypatch)
+
+    assert s.tracing_enabled is False
+    assert s.LANGFUSE_HOST == config.DEFAULT_LANGFUSE_HOST == "https://cloud.langfuse.com"
+    assert s.LANGFUSE_ENVIRONMENT == "development"
+    assert s.LANGFUSE_CAPTURE_CONTENT is False  # owner's approval: content only where set explicitly
+
+
+def test_both_langfuse_keys_turn_tracing_on_and_the_secret_stays_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = load(monkeypatch, **LANGFUSE_KEYS, LANGFUSE_CAPTURE_CONTENT="true", LANGFUSE_ENVIRONMENT="staging")
+
+    assert s.tracing_enabled is True
+    assert s.LANGFUSE_CAPTURE_CONTENT is True
+    assert "sk-lf-secret-value" not in repr(s) + str(s)
+
+
+@pytest.mark.parametrize("present", ["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"])
+def test_one_langfuse_key_alone_is_refused(monkeypatch: pytest.MonkeyPatch, present: str) -> None:
+    with pytest.raises(ValidationError, match="must be set together"):
+        load(monkeypatch, **{present: LANGFUSE_KEYS[present]})
+
+
+@pytest.mark.parametrize("environment", ["Production", "langfuse-prod", "prod env", "", "x" * 41])
+def test_langfuse_environment_must_follow_langfuses_rule(monkeypatch: pytest.MonkeyPatch, environment: str) -> None:
+    with pytest.raises(ValidationError, match="LANGFUSE_ENVIRONMENT"):
+        load(monkeypatch, LANGFUSE_ENVIRONMENT=environment)
+
+
+@pytest.mark.parametrize("host", ["http://cloud.langfuse.com", "cloud.langfuse.com", "ftp://x"])
+def test_langfuse_host_must_be_https(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    with pytest.raises(ValidationError, match="LANGFUSE_HOST"):
+        load(monkeypatch, LANGFUSE_HOST=host)
+
+
+@pytest.mark.parametrize("host", ["https://us.cloud.langfuse.com", "http://localhost:3000"])
+def test_langfuse_host_accepts_https_and_local_http(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    assert load(monkeypatch, LANGFUSE_HOST=host).LANGFUSE_HOST == host

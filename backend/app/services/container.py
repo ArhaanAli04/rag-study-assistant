@@ -88,14 +88,17 @@ def build_services() -> Services:
     query_embedding_service = EmbeddingService(gemini_client, max_attempts=QUERY_MAX_ATTEMPTS)
     retrieval_service = RetrievalService(
         embedding_service=query_embedding_service,
-        chunk_search=PgChunkSearch(ReadOnlyAutocommitSession),
+        chunk_search=PgChunkSearch(ReadOnlyAutocommitSession, tracer=tracer),
         query_cache=QueryCache(redis_client),
         web_cache=WebCache(redis_client),
         web_search_enabled=settings.WEB_SEARCH_ENABLED,
+        tracer=tracer,
     )
     generation_model = settings.GEMINI_GENERATION_MODEL
     llm_client = LLMClient(gemini_client, generation_model)
-    semantic_cache = SemanticCache(embedding_service=query_embedding_service, redis_client=semantic_cache_redis_client)
+    semantic_cache = SemanticCache(
+        embedding_service=query_embedding_service, redis_client=semantic_cache_redis_client, tracer=tracer,
+    )
 
     return Services(
         gemini_client=gemini_client,
@@ -115,6 +118,7 @@ def build_services() -> Services:
             semantic_cache=semantic_cache,
             query_decomposer=QueryDecomposer(),
             compressor=SimpleContextCompressor(),
+            tracer=tracer,
         ),
         concept_map_service=ConceptMapService(
             ConceptMapRetriever(retrieval_service), ConceptExtractor(gemini_client, generation_model)

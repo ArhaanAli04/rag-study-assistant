@@ -227,8 +227,9 @@ The one-off DB scripts, `scripts/manual/`, `frontend.py`, `document_delete_servi
 | CI | GitHub Actions (`.github/workflows/ci.yml`, runner pinned to `ubuntu-24.04` and Node 24 action majors since Day 21 — bump the runner deliberately, in its own PR); ruff 0.15.18 pinned in the CI job only (not in `requirements.txt`), rules in `ruff.toml`. The `backend` job has a Postgres service (database `rag_test`): `alembic upgrade head` + `alembic check` (Day 13), then the **whole pytest suite on Postgres** (Day 14, `TEST_DATABASE_URL`; the only way it runs since Day 15); `supabase-keepalive.yml` pings production every 3 days (runs only from `master`) |
 
 Kept but not imported by `backend/app/` (Day 10, each with its reason in `requirements.in`):
-`langgraph` (A1), `langsmith` (O1), `instructor` (S1; it also pulls in `openai`), `tiktoken` (C1; also
-required by `tavily-python`). Removed Day 10: `streamlit`, `qdrant-client`, `opencv-python`,
+`langgraph` (A1), `instructor` (S1; it also pulls in `openai`), `tiktoken` (C1; also
+required by `tavily-python`). `langsmith` (the old O1 candidate) left `requirements.in` on Day 23, when
+Langfuse was chosen; it stays in the lock only as a dependency of `langgraph` → `langchain-core`. Removed Day 10: `streamlit`, `qdrant-client`, `opencv-python`,
 `scikit-learn`, `sympy`, `safetensors`, `tokenizers`, `pdf2image`, `oauth`, `bcrypt` (+ orphans).
 Day 15: added `pgvector` (HALFVEC type) and `boto3` (Supabase Storage); removed `faiss-cpu` and `rank-bm25`
 after the E4 parity run (`tqdm` stays as a transitive dependency).
@@ -743,7 +744,7 @@ so a Gemini outage fails fast instead of stacking retries. State is per process.
 - **Database hosting — decided 2026-11-11 (Day 13):** the owner's existing Supabase project, isolated by schema (`rag` / `rag_staging`, one login role each, `search_path` set on the role as `<schema>, extensions`, not exposed to the Data API). `USAGE` on `public` stays inherited from `PUBLIC` (no project-wide revoke: another app shares the project). Through MCP, Claude reads catalog metadata only, never rows outside `rag` / `rag_staging`; schema and role changes go through reviewed SQL the owner runs.
 - **Chat endpoints — decided 2026-11-08 (Day 9):** `POST /chat` deleted; one `ChatPipeline` behind `/chat/stream`. A JSON endpoint, if one is ever needed, must call the same pipeline.
 - **Index persistence — decided 2026-11-04, built Day 15:** pgvector (halfvec(3072), HNSW) + Postgres full-text in `document_chunks`, uploaded files in Supabase Storage over its S3 API with S3 access keys (Storage only, not the database — Day 15 Decision 5B), local disk in dev and tests. Render's filesystem is ephemeral, so nothing durable stays on it. In production since v0.3.0 (Day 17).
-- **Dependencies — decided 2026-11-08 (Day 10):** unused packages removed; those tied to planned items kept (`tiktoken` → C1, `instructor` → S1, `langsmith` → O1, `langgraph` → A1); `src/requirements.txt` deleted. `ragas` (and the langchain packages it pulls in) waits for the Day 12 RAGAS-vs-judge decision.
+- **Dependencies — decided 2026-11-08 (Day 10):** unused packages removed; those tied to planned items kept (`tiktoken` → C1, `instructor` → S1, `langsmith` → O1, `langgraph` → A1); `src/requirements.txt` deleted. Day 23: O1 went to Langfuse (`langfuse==5.3.0`, owner-approved), so `langsmith` was removed from `requirements.in`; it remains in the lock only via `langgraph` → `langchain-core`. `ragas` (and the langchain packages it pulls in) waits for the Day 12 RAGAS-vs-judge decision.
 - **Dead code — done Day 10.** Still open: the Tesseract installer is untracked but still in git history; purging it needs a history rewrite and force-push (decided on Day 60).
 
 ---

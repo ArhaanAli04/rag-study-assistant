@@ -57,6 +57,12 @@ def propagate_app_logs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(logging.getLogger("rag_assistant"), "propagate", True)
 
 
+@pytest.fixture(autouse=True)
+def fresh_warning_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Warnings are once per operation kind per process; each test starts with none given."""
+    monkeypatch.setattr(tracing, "_warned_operations", set())
+
+
 @pytest.fixture
 def make_tracer() -> Iterator[Any]:
     """A Langfuse-backed tracer exporting into memory. Each gets its own public key: the SDK keeps one
@@ -180,6 +186,7 @@ def test_a_client_that_cannot_be_built_falls_back_to_noop(
     with caplog.at_level(logging.WARNING, logger="rag_assistant.tracing"):
         assert build_tracer(test_settings) is NOOP_TRACER
     assert "building the Langfuse client failed (RuntimeError)" in caplog.text
+    assert "cannot build" not in caplog.text  # the class only, never the message
 
 
 # --- spans on a real client ------------------------------------------------------------------------
@@ -244,6 +251,40 @@ def test_a_failed_block_records_the_class_only_and_reraises(make_tracer: Any) ->
     assert not span.events  # no exception event, no stack trace
 
 
+def test_a_closed_stream_is_client_disconnected_not_an_error(make_tracer: Any) -> None:
+    tracer, exporter = make_tracer()
+    with tracer.open_trace("chat") as root:
+        pass
+    generation = root.child("generation", as_type="generation")
+
+    def stream() -> Iterator[str]:
+        try:
+            yield "token"
+            yield "never sent"
+        except GeneratorExit as exc:
+            generation.record_exception(exc)
+            root.record_exception(exc)
+            raise
+        finally:
+            generation.end()
+            root.end()
+
+    frames = stream()
+    assert next(frames) == "token"
+    frames.close()  # what Starlette does when the user closes the stream
+    spans = finished(tracer, exporter)
+
+    for name in ("chat", "generation"):
+        attributes = spans[name].attributes
+        assert attributes["langfuse.observation.status_message"] == tracing.CLIENT_DISCONNECTED
+        assert attributes["langfuse.observation.level"] == "DEFAULT"
+
+
+def test_exit_status_maps_classes() -> None:
+    assert tracing.exit_status(GeneratorExit()) == ("DEFAULT", "client disconnected")
+    assert tracing.exit_status(RuntimeError("Gemini said: secret prompt")) == ("ERROR", "RuntimeError")
+
+
 def test_only_langfuse_spans_are_exported(make_tracer: Any) -> None:
     tracer, exporter = make_tracer()
     # A library instrumented with OpenTelemetry uses the global provider, which Langfuse never takes.
@@ -295,8 +336,32 @@ def test_every_tracer_call_fails_closed(caplog: pytest.LogCaptureFixture) -> Non
         broken.end()
 
     assert ran == ["body"] and root is NOOP_SPAN
-    assert caplog.text.count("Tracing:") == 7
-    assert "RuntimeError" in caplog.text
+    # One line per kind: span start (open_trace, span, child), flush, shutdown, span update, span end.
+    kinds = ("span start", "flush", "shutdown", "span update", "span end")
+    for kind in kinds:
+        assert caplog.text.count(f"Tracing: {kind} failed (RuntimeError)") == 1
+    assert caplog.text.count("Tracing:") == len(kinds)
+
+
+def test_warnings_are_once_per_kind_per_process(caplog: pytest.LogCaptureFixture) -> None:
+    tracer = LangfuseTracer(_BrokenClient(), capture_content=True)  # type: ignore[arg-type]
+    with caplog.at_level(logging.WARNING, logger="rag_assistant.tracing"):
+        for _ in range(50):  # 50 requests with a broken tracer
+            with tracer.span("retrieve"):
+                pass
+            tracer.flush()
+    assert caplog.text.count("Tracing: span start failed") == 1
+    assert caplog.text.count("Tracing: flush failed") == 1
+    assert "further span start failures are not logged" in caplog.text
+
+
+def test_guarded_returns_the_fallback_and_the_result() -> None:
+    assert tracing.guarded("probe", lambda: 41 + 1, 0) == 42
+
+    def boom() -> int:
+        raise KeyError("x")
+
+    assert tracing.guarded("probe", boom, -1) == -1
 
 
 def test_masking_that_raises_never_reaches_the_caller(
@@ -312,7 +377,7 @@ def test_masking_that_raises_never_reaches_the_caller(
         with tracer.span("retrieve", input="q") as span:
             span.update(output="a")
     assert span is NOOP_SPAN
-    assert "starting span 'retrieve' failed (TypeError)" in caplog.text
+    assert "span start failed (TypeError)" in caplog.text
 
 
 def test_trace_attributes_that_fail_still_run_the_block(
@@ -329,4 +394,4 @@ def test_trace_attributes_that_fail_still_run_the_block(
         with tracer.trace_attributes(user_id="1"):
             ran.append("body")
     assert ran == ["body"]
-    assert "setting trace attributes failed (RuntimeError)" in caplog.text
+    assert "trace attributes failed (RuntimeError)" in caplog.text

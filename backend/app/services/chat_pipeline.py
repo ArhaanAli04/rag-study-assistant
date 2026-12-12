@@ -5,6 +5,8 @@ guards → session + project + history → semantic cache (scoped to the project
 decompose → hybrid retrieve per sub-query (in the project's scope) → parent expansion → compress →
 grounding → prompt (+ the project's fenced instructions) → stream → store.
 
+Day 23 (O1): each turn is one Langfuse trace ("chat"), with a span per step above.
+
 The SSE frames are a contract with frontend/src/components/ChatWindow.js:
     metadata → token… → message_id → [DONE]       (answer, fresh or replayed from the cache)
     metadata(refused) → token → [DONE]            (guard refusal; not stored, so no message_id)
@@ -15,7 +17,7 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -24,6 +26,7 @@ from app.db.models import FailedQuery, Project, User
 from app.db.repositories import sessions as sessions_repo
 from app.db.scope import DocumentScope
 from app.core.errors import UserFriendlyError
+from app.core.tracing import Span, Tracer, child_span, omit_content
 from app.generation.llm_client import LLMClient
 from app.generation.topic_classifier import TopicClassifier
 from app.retrieval.confidence import LOW_CONFIDENCE_BELOW
@@ -99,6 +102,7 @@ class ChatPipeline:
         semantic_cache: SemanticCache,
         query_decomposer: QueryDecomposer,
         compressor: SimpleContextCompressor,
+        tracer: Tracer,
     ) -> None:
         self.retrieval_service = retrieval_service
         self.llm_client = llm_client
@@ -106,6 +110,9 @@ class ChatPipeline:
         self.semantic_cache = semantic_cache
         self.query_decomposer = query_decomposer
         self.compressor = compressor
+        # Day 23 (O1): one trace per turn. Required, not defaulted: the pipeline is built only in the
+        # container, and a forgotten tracer would silently leave every chat untraced.
+        self.tracer = tracer
 
     def answer(
         self,
@@ -121,45 +128,105 @@ class ChatPipeline:
         generation then happens while the returned events are streamed.
 
         ``new_session_project`` is used only if this turn creates the session; the caller loaded it
-        through the user (ownership) and checked it isn't archived."""
+        through the user (ownership) and checked it isn't archived.
+
+        The turn's trace root outlives this call when a stream is returned: the stream ends it
+        (``_generate``, ``_replay_cached``). Every other exit ends it here."""
         user_id_int = user.id
         doc_version = getattr(user, "doc_version", 0)
+        with self.tracer.open_trace(
+            "chat", input=self.tracer.content(query), metadata={"mode": mode, "top_k": top_k},
+        ) as root:
+            try:
+                with self.tracer.trace_attributes(user_id=str(user_id_int), tags=[mode]):
+                    return self._answer(
+                        db, root, user_id_int, doc_version, query, session_id, top_k, mode, new_session_project,
+                    )
+            except BaseException as exc:
+                root.record_exception(exc)
+                root.end()
+                raise
 
-        # Refusals go out as a 200 event stream: EventSource can't read the body of a 400 or a
-        # text/plain reply and would show a connection error instead. Refused turns are not
-        # stored: a stored one would be replayed to Gemini as history.
-        injection_phrase = find_injection_phrase(query)
-        if injection_phrase is not None:
-            logger.warning(f"Prompt-injection phrase {injection_phrase!r} refused for user {user_id_int}")
-            return ChatStream(refusal_sse_events(INJECTION_REFUSAL, session_id, mode), NO_CACHE)
-
-        if find_unsafe_keyword(query) is not None:
-            return ChatStream(refusal_sse_events(UNSAFE_REFUSAL, session_id, mode), NO_CACHE)
+    def _answer(
+        self,
+        db: Session,
+        root: Span,
+        user_id_int: int,
+        doc_version: int,
+        query: str,
+        session_id: int,
+        top_k: int,
+        mode: str,
+        new_session_project: Optional[Project],
+    ) -> ChatStream:
+        refusal = self._guard(query, user_id_int)
+        if refusal is not None:
+            reason, message = refusal
+            # A refused question is never sent, even with content on: it is an injection attempt or
+            # an unsafe request, and the trace only needs to show that it was refused and why.
+            root.update(input=omit_content(query), level="WARNING", status_message=f"refused: {reason}")
+            root.end()
+            return ChatStream(refusal_sse_events(message, session_id, mode), NO_CACHE)
 
         # The session is opened first (Day 18): its project decides the semantic cache's scope. The
         # turn's transaction is committed inside, so no connection is held while the lookup embeds.
-        turn = self._open_turn(db, user_id_int, session_id, query, new_session_project)
+        with self.tracer.span("open_turn") as span:
+            turn = self._open_turn(db, user_id_int, session_id, query, new_session_project)
+            span.update(metadata={
+                "history_messages": len(turn.history),
+                "scope": turn.scope.cache_key,
+                "project_instructions": turn.project_instructions is not None,
+            })
 
-        cached = self.semantic_cache.lookup(
-            query, user_id=user_id_int, user_doc_version=doc_version, mode=mode, scope_key=turn.answer_scope_key,
-        )
-        if cached:
-            return self._replay_cached(db, user_id_int, mode, cached, turn, query)
+        with self.tracer.trace_attributes(
+            session_id=str(turn.session_id),
+            metadata={"doc_version": doc_version, "mode": mode, "scope": turn.scope.cache_key},
+        ):
+            cached = self.semantic_cache.lookup(
+                query, user_id=user_id_int, user_doc_version=doc_version, mode=mode, scope_key=turn.answer_scope_key,
+            )
+            if cached:
+                root.update(metadata={"semantic_cache": "hit"})
+                return self._replay_cached(db, root, user_id_int, mode, cached, turn, query)
 
-        topic = self._classify_topic(turn, query)
+            topic = self._classify_topic(turn, query)
 
-        prepared = prepare_answer(
-            self.retrieval_service, self.query_decomposer, self.compressor, self.llm_client,
-            query=query, user_id=str(user_id_int), doc_version=doc_version, top_k=top_k,
-            mode=mode, recent_messages=turn.history,
-            scope=turn.scope, project_instructions=turn.project_instructions,
-        )
+            prepared = prepare_answer(
+                self.retrieval_service, self.query_decomposer, self.compressor, self.llm_client,
+                query=query, user_id=str(user_id_int), doc_version=doc_version, top_k=top_k,
+                mode=mode, recent_messages=turn.history,
+                scope=turn.scope, project_instructions=turn.project_instructions, tracer=self.tracer,
+            )
+            root.update(metadata={
+                "semantic_cache": "miss",
+                "grounding_level": prepared.grounding_level,
+                "confidence": round(prepared.context.confidence, 2),
+                "web_fallback": prepared.context.fallback_used,
+                "context_chunks": len(prepared.context.chunks),
+            })
         events = self._generate(
-            db, user_id_int, query, turn, doc_version, mode,
+            db, root, user_id_int, query, turn, doc_version, mode,
             prepared.prompt, prepared.context.chunks, prepared.context.confidence,
             prepared.context.fallback_used, prepared.grounding_level, topic,
         )
         return ChatStream(events, {})
+
+    def _guard(self, query: str, user_id: int) -> Optional[Tuple[str, str]]:
+        """(reason, refusal text) when the question is refused, else None.
+
+        Refusals go out as a 200 event stream: EventSource can't read the body of a 400 or a
+        text/plain reply and would show a connection error instead. Refused turns are not stored: a
+        stored one would be replayed to Gemini as history."""
+        with self.tracer.span("guardrail", as_type="guardrail") as span:
+            refusal: Optional[Tuple[str, str]] = None
+            injection_phrase = find_injection_phrase(query)
+            if injection_phrase is not None:
+                logger.warning(f"Prompt-injection phrase {injection_phrase!r} refused for user {user_id}")
+                refusal = ("injection", INJECTION_REFUSAL)
+            elif find_unsafe_keyword(query) is not None:
+                refusal = ("unsafe", UNSAFE_REFUSAL)
+            span.update(output={"refused": refusal is not None, "reason": refusal[0] if refusal else None})
+        return refusal
 
     def _open_turn(
         self,
@@ -210,12 +277,21 @@ class ChatPipeline:
         if not turn.needs_topic:
             return None
         label = "tagged (cached)" if cached else "tagged"
-        try:
-            topic_result = self.topic_classifier.classify_topic(query)
-        # A topic tag is cosmetic: whatever goes wrong, the answer must still be sent.
-        except Exception as e:
-            logger.error(f"Topic classification error{' (cached)' if cached else ''}: {e}")
-            return None
+        with self.tracer.span(
+            "topic_tagging", as_type="generation", model=self.topic_classifier.model_name,
+            input=self.tracer.content(query),
+        ) as span:
+            try:
+                topic_result = self.topic_classifier.classify_topic(query)
+            # A topic tag is cosmetic: whatever goes wrong, the answer must still be sent.
+            except Exception as e:
+                logger.error(f"Topic classification error{' (cached)' if cached else ''}: {e}")
+                span.update(level="WARNING", status_message=type(e).__name__)
+                return None
+            span.update(output={
+                "topic": self.tracer.content(topic_result["topic"]),
+                "confidence": topic_result["confidence"],
+            })
         if topic_result["confidence"] <= TOPIC_MIN_CONFIDENCE:
             return None
         logger.info(
@@ -225,31 +301,46 @@ class ChatPipeline:
         return topic_result["topic"]
 
     def _replay_cached(
-        self, db: Session, user_id_int: int, mode: str, cached: Dict[str, Any], turn: "_Turn", query: str
+        self,
+        db: Session,
+        root: Span,
+        user_id_int: int,
+        mode: str,
+        cached: Dict[str, Any],
+        turn: "_Turn",
+        query: str,
     ) -> ChatStream:
         topic = self._classify_topic(turn, query, cached=True)
 
         def cached_stream() -> Iterator[str]:
-            metadata = {
-                "session_id": turn.session_id,
-                "confidence": cached.get("confidence", 100),
-                "fallback_used": False,
-                "grounding_level": cached.get("grounding_level", "strict"),
-                "sources": cached.get("sources", []),
-                "mode": mode,
-            }
-            yield _sse({"type": "metadata", "data": metadata})
+            try:
+                metadata = {
+                    "session_id": turn.session_id,
+                    "confidence": cached.get("confidence", 100),
+                    "fallback_used": False,
+                    "grounding_level": cached.get("grounding_level", "strict"),
+                    "sources": cached.get("sources", []),
+                    "mode": mode,
+                }
+                yield _sse({"type": "metadata", "data": metadata})
 
-            cached_answer = cached.get("answer", "")
-            for char in cached_answer:
-                yield _sse({"type": "token", "data": char})
+                cached_answer = cached.get("answer", "")
+                for char in cached_answer:
+                    yield _sse({"type": "token", "data": char})
 
-            assistant_msg_id = self._close_turn(
-                db, turn.session_id, user_id_int, topic, cached_answer,
-                ",".join([str(s.get("file_name", s.get("url", ""))) for s in cached.get("sources", [])]),
-            )
-            yield _sse({"type": "message_id", "data": assistant_msg_id})
-            yield "data: [DONE]\n\n"
+                with child_span(root, "store"):
+                    assistant_msg_id = self._close_turn(
+                        db, turn.session_id, user_id_int, topic, cached_answer,
+                        ",".join([str(s.get("file_name", s.get("url", ""))) for s in cached.get("sources", [])]),
+                    )
+                yield _sse({"type": "message_id", "data": assistant_msg_id})
+                yield "data: [DONE]\n\n"
+                root.update(output=self.tracer.content(cached_answer))
+            except BaseException as exc:
+                root.record_exception(exc)
+                raise
+            finally:
+                root.end()
 
         return ChatStream(cached_stream(), {**NO_CACHE, "Connection": "keep-alive"})
 
@@ -279,6 +370,7 @@ class ChatPipeline:
     def _generate(
         self,
         db: Session,
+        root: Span,
         user_id_int: int,
         query: str,
         turn: "_Turn",
@@ -291,6 +383,8 @@ class ChatPipeline:
         grounding_level: str,
         topic: Optional[str],
     ) -> Iterator[str]:
+        """The stream. Its spans are explicit children of ``root`` (child_span): each frame runs in a
+        fresh copy of the context, so no span is "current" here. ``root`` ends in ``finally``."""
         chat_session_id = turn.session_id
         try:
             metadata = {
@@ -318,14 +412,29 @@ class ChatPipeline:
                 ))
 
             full_answer = ""
-            for token in self.llm_client.stream_answer(prompt):
-                full_answer += token
-                yield _sse({"type": "token", "data": token})
+            with child_span(
+                root, "generation", as_type="generation", model=self.llm_client.model_name,
+                input=self.tracer.content(prompt),
+                metadata={
+                    "history_messages": len(prompt.get("contents", [])),
+                    "prompt_chars": len(prompt.get("system_instruction", "")) + len(prompt.get("current_user_text", "")),
+                },
+            ) as generation:
+                first_token = True
+                for token in self.llm_client.stream_answer(prompt):
+                    if first_token:
+                        # Time to first token, shown by Langfuse as the generation's latency split.
+                        generation.update(completion_start_time=datetime.datetime.now(datetime.timezone.utc))
+                        first_token = False
+                    full_answer += token
+                    yield _sse({"type": "token", "data": token})
+                generation.update(output=self.tracer.content(full_answer), metadata={"answer_chars": len(full_answer)})
 
-            assistant_msg_id = self._close_turn(
-                db, chat_session_id, user_id_int, topic, full_answer,
-                ",".join([c["metadata"].get("file_name", c["metadata"].get("url", "")) for c in compressed_context]),
-            )
+            with child_span(root, "store"):
+                assistant_msg_id = self._close_turn(
+                    db, chat_session_id, user_id_int, topic, full_answer,
+                    ",".join([c["metadata"].get("file_name", c["metadata"].get("url", "")) for c in compressed_context]),
+                )
             yield _sse({"type": "message_id", "data": assistant_msg_id})
             yield "data: [DONE]\n\n"
 
@@ -338,20 +447,30 @@ class ChatPipeline:
                 "sources": [c["metadata"] for c in compressed_context],
                 "followups": [],
             }
-            self.semantic_cache.store(
-                query, resp_dict, user_id=user_id_int, user_doc_version=doc_version, mode=mode,
-                scope_key=turn.answer_scope_key,
-            )
+            with child_span(root, "semantic_cache.store"):
+                self.semantic_cache.store(
+                    query, resp_dict, user_id=user_id_int, user_doc_version=doc_version, mode=mode,
+                    scope_key=turn.answer_scope_key,
+                )
+            root.update(output=self.tracer.content(full_answer))
 
         except RuntimeError as e:
             error_type = UserFriendlyError.classify_error(e)
             error_response = UserFriendlyError.get_message(error_type)
             logger.error(f"Stream RuntimeError ({error_type}): {e}")
+            root.record_exception(e)
             self._commit_failed_query(db)
             yield _sse({"type": "error", "data": error_response["error"]})
         # Last resort once the 200 and headers are sent: the client can only be told in-stream.
         except Exception as e:
             logger.error(f"Unexpected stream error: {e}")
+            root.record_exception(e)
             self._commit_failed_query(db)
             error_response = UserFriendlyError.get_message("unknown")
             yield _sse({"type": "error", "data": error_response["error"]})
+        except GeneratorExit as exc:
+            # The user closed the stream: recorded as "client disconnected", not as an error.
+            root.record_exception(exc)
+            raise
+        finally:
+            root.end()

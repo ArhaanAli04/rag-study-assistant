@@ -18,6 +18,11 @@ services:
       - ./backend/tests:/app/backend/tests:ro
       # test_retrieval_eval imports eval.retrieval; .dockerignore keeps eval/ out of the image itself.
       - ./backend/eval:/app/backend/eval:ro
+      # test_changelog, test_smoke, test_reindex and test_measure_latency import scripts.*; .dockerignore
+      # keeps the operator scripts out of the image, so the container suite needs them mounted (Day 23).
+      - ./backend/scripts:/app/backend/scripts:ro
+      # test_changelog parses the repo's own CHANGELOG.md (what release.yml tags), also not in the image.
+      - ./CHANGELOG.md:/app/CHANGELOG.md:ro
       # test_llm_modes reads ChatInput.js to check the frontend's modes against the backend's.
       - ./frontend/src:/app/frontend/src:ro
 

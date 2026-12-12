@@ -168,9 +168,39 @@ Not in today's scope:
   - masking applied to the trace input but not to span metadata.
 
 ### Sampling and quota
-- Langfuse Cloud bills by **units**: each trace, observation and score is a unit. A chat turn is 1 trace
-  plus about 15–25 observations (more with several sub-queries or web search). That's an estimate from
-  the span plan, to be measured on the first real traces.
+- Langfuse Cloud bills by **units**: each trace, observation and score is a unit.
+- **Units per chat turn, measured at checkpoint 2.** The real tree, exported into memory through the real
+  `/chat/stream` with the suite's fakes. Units = observations + 1 for the trace.
+
+  | Turn | Web on (production) | Web off (staging, local checks) |
+  |---|---|---|
+  | 1 sub-query, follow-up turn | 18 obs → **19** | 17 obs → **18** |
+  | 1 sub-query, first turn of a chat (+ `topic_tagging`) | 19 obs → **20** | 18 obs → **19** |
+  | 2 sub-queries, follow-up turn | 27 obs → **28** | 25 obs → **26** |
+  | 3 sub-queries, follow-up turn | 36 obs → **37** | 33 obs → **34** |
+  | semantic-cache hit (new chat) | 6 obs → **7** | 6 obs → **7** |
+  | refusal | 2 obs → **3** | 2 obs → **3** |
+
+  - The first-turn row is derived: the follow-up turn + 1 for `topic_tagging`, the one span a first turn
+    adds (it also appears in the 6-span cache-hit tree). The other rows are measured.
+  - Each extra sub-query adds 9 observations (8 with web off): `retrieve`, `l1_cache`, `embed_query`,
+    `vector_search`, `keyword_search`, `fusion`, `web_search`, `rerank`, `parent_expansion`.
+  - An L1 hit returns before embedding, so that sub-query costs 3 (`retrieve`, `l1_cache`,
+    `parent_expansion`). Not measured, read from the code.
+  - Upload and concept-map traces come at checkpoint 3 and are counted then.
+- **Today's traffic, from production's database** (aggregate counts only, 2026-12-12):
+  - 7 user chat turns in the last 30 days, which is also all-time (`rag` starts 2026-11-13);
+  - 3 active days, peak 4 turns in a day, 2 in the last 7 days;
+  - refused turns aren't stored, so they're not in these counts (3 units each).
+- **Monthly units at that traffic:**
+  - production: 7 turns × 37 (worst case, 3 sub-queries) = **259**; typical (1 sub-query, ~20) ≈ 140;
+  - staging: one smoke chat per deploy (first turn, web off: 19). Even at 30 deploys a month that's
+    **570**, plus the smoke's upload traces (checkpoint 3);
+  - dev: local checks only, a few hundred at most;
+  - total: **about 1,000 units/month**. Against the Hobby plan's limit as I remember it (50,000 units a
+    month, to confirm at owner step A), that's about 2%. Worst case, 50,000 / 37 ≈ 1,350 three-part
+    chat turns a month before sampling would matter.
+  - Assumption to confirm at step A: the limit is per organization, shared by the three projects.
 - High-traffic systems **sample** (trace a fraction of requests). At this app's traffic, 100% is right;
   `sample_rate` stays 1.0 and becomes a setting only if the quota ever demands it.
 
@@ -206,7 +236,7 @@ How secrets and user data are kept out:
    masked too, which is the point.
 3. **Identity by internal id only.** The pipeline never reads `User.email` today; a test asserts that no
    exported attribute contains an `@` from the test user's email.
-4. **Bounded payloads:** strings are cut at 4,000 characters and lists at 20 items, so a huge upload or a
+4. **Bounded payloads:** strings are cut at 10,000 characters (a whole prompt fits) and lists at 20 items, so a huge upload or a
    long chat can't blow the quota.
 5. **Content is off unless turned on.** `LANGFUSE_CAPTURE_CONTENT` defaults to `false` in `Settings`
    (approval change 2): every content field (question, passages, prompt, answer, topic) is replaced by
@@ -299,6 +329,46 @@ Approved: 1A (yes to `langfuse==5.3.0` and the 13 pins as listed), 2A, 3A, 4A (E
    next to the smoke result.
 
 The sections below are updated for these changes.
+
+### Checkpoint 2 additions (owner, 2026-12-12)
+1. **A raising tracer never breaks a chat.** `test_chat_tracing.py` runs the real `/chat/stream` with a
+   tracer whose SDK raises on every call, and with one whose masking raises. Answer, cache replay and
+   refusal all keep `metadata` → `token`… → `message_id` → `[DONE]`, and the answer is stored.
+2. **One catch-all, at the tracing boundary.** `core/tracing.py`'s `guarded(operation, call, fallback)`
+   is the only `except Exception` in the module (was 11). Every SDK call goes through it.
+   - **This is the single approved exception to the "no bare `Exception`" rule.**
+   - Why: tracing is optional and runs inside every request. The SDK and its OpenTelemetry layers can
+     raise anything (a bad value, a full queue, a bug in a future version). A request must never fail
+     because its trace did.
+   - Nothing outside tracing may use `guarded`.
+3. **Warnings once per kind per process.** `_warn` logs the first failure of each operation kind
+   (`span start`, `span update`, `span end`, `flush`, …) with the exception class only, then stays quiet.
+   Tested: 50 broken requests → one line per kind.
+4. **A closed stream is "client disconnected"**, level DEFAULT, not ERROR (`exit_status`). The SSE
+   generator catches `GeneratorExit`, records it on the root and the generation span, ends both and
+   re-raises. Tested with the real pipeline: two frames read, then `close()`.
+5. **`backend/scripts` and `CHANGELOG.md` mounted read-only** in `docker-compose.override.yml`, so the container suite
+   collects the 4 test files that import `scripts.*` and `test_changelog` finds the repo's changelog (they failed there since Day 16 / 22;
+   CI was never affected). Container 565 passed = venv 565 passed.
+6. **CLAUDE.md:** `langsmith` left `requirements.in` on Day 23 and stays in the lock only via
+   `langgraph` → `langchain-core` (the "Kept but not imported" list and the Dependencies decision).
+
+**Fusion moved into `RetrievalService._fuse_and_score`** so the `fusion` span measures exactly that step,
+with the code unchanged. Checked with the retrieval eval (owner's request): baseline config, cache only (a
+deliberately non-working placeholder key, so any live call would have failed loudly instead of spending
+quota), on `rag_eval`.
+
+| Run | Hit@5 | MRR@5 | Recall@5 | Recall@10 | MRR@10 | nDCG@10 | API calls |
+|---|---|---|---|---|---|---|---|
+| Before: 2026-11-19 `baseline-day18-scope` | 0.909 (50/55) | 0.808 | 0.897 | 0.964 | 0.824 | 0.853 | 0 (588 cache hits) |
+| After: 2026-12-12 `baseline-day23-fusion-span` | 0.909 (50/55) | 0.808 | 0.897 | 0.964 | 0.824 | 0.853 | 0 (588 cache hits) |
+
+Question by question, **0 of 61 differ in any field** of the result JSON: candidate scores, confidence,
+grounding, served and deep pages, sub-queries. Summary: `backend/eval/results/2026-12-12-baseline-day23-fusion-span.md`.
+
+Also changed while building: strings in traces are cut at **10,000** characters, not 4,000. The
+generation's input is the whole prompt (6 × 800-character passages + question + project instructions),
+and the question sits at its end, so 4,000 would have cut exactly the part a trace is read for.
 
 ## Plan
 
@@ -504,8 +574,10 @@ Production: nothing today. At v0.5.0 (Day 32): `rag-prod` keys, host, `LANGFUSE_
   calls (asserted in a test with sockets refused).
 - **Client disconnects mid-stream:** the root ends when the generator is closed or collected. If
   Starlette keeps a reference, that is late; the trace then shows a long `generation`. Acceptable.
-- **Quota:** about 15–25 units per chat turn (estimate). The staging smoke adds one trace per staging
-  deploy. Measured on day one in Langfuse's usage page; above the Hobby limit, sampling becomes a setting.
+- **Quota:** measured at 19–37 units per answered turn, 7 per cache hit, 3 per refusal (The concept,
+  "Sampling and quota"). About 1,000 units/month at today's traffic, about 2% of the Hobby limit as I
+  remember it (to confirm at step A, along with whether it's per organization). Above the limit, sampling
+  becomes a setting.
 - **Image size:** the 13 packages add a few MB (protobuf is the largest). Measured at checkpoint 1
   (`docker image ls`).
 - **Developers' `.env` keys reach the compose backend** (`env_file`): the Docker dev stack traces into

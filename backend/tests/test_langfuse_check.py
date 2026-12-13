@@ -172,5 +172,29 @@ def test_last_trace_prints_names_types_and_ms_and_never_asks_for_io(
     assert "    vector_search (retriever) 60 ms" in output  # nested under retrieve
     assert "  generation (generation) 3100 ms" in output
     assert_nothing_secret(output)
-    # Input, output and metadata are never even requested from the API.
-    assert api.calls and all(call["fields"] == "core,basic" for call in api.calls)
+    # Input, output and metadata are never even requested from the API (usage = counts and cost only).
+    assert api.calls and all(call["fields"] == "core,basic,usage" for call in api.calls)
+
+
+def test_a_generation_shows_its_usage_buckets_and_cost() -> None:
+    # Day 24: the live check reads cached tokens turn by turn from here.
+    generation = observation("gen", "generation", "GENERATION", 0, 3000)
+    generation.usage_details = {"input": 412, "input_cached_tokens": 4096, "output": 380, "output_reasoning_tokens": 0}
+    generation.total_cost = 0.000412
+    unknown = observation("t", "topic_tagging", "GENERATION", 0, 200)
+    unknown.usage_details = {}  # usage never arrived ("unknown"): nothing printed, not zeros
+
+    lines = langfuse_check.tree_lines([generation, unknown])
+
+    assert "generation (generation) 3000 ms | input 412, cached 4096, output 380, thinking 0, cost $0.000412" in lines
+    assert "topic_tagging (generation) 200 ms" in lines
+
+
+def test_usage_without_a_model_price_says_cost_n_a() -> None:
+    generation = observation("gen", "generation", "GENERATION", 0, 100)
+    generation.usage_details = {"input": 10, "output": 5}
+    generation.total_cost = None  # no model definition in the project yet
+
+    assert langfuse_check.tree_lines([generation]) == [
+        "generation (generation) 100 ms | input 10, cached 0, output 5, thinking 0, cost n/a",
+    ]

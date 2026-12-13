@@ -417,6 +417,68 @@ or it is dropped. (B11, the missing `feedback` field on reloaded messages, stays
 8. Full suite (`python -m pytest -q`, Postgres `rag_test`), `ruff check .`, frontend build not needed
    (no frontend change), `alembic check` clean, compose backend rebuilt and starting.
 
+## CO4 before / after (checkpoint 4, 2026-12-13)
+
+Same model (`gemini-3.5-flash-lite`, mode quick unless noted), same retrieval (baseline config, web off),
+same judge (`faith-v2` / `rel-v1`) reading the same component-built material in both runs. Before =
+today's prompt on the judge-input code (commit `4b1a108` + uncommitted eval change, ran 13:10–13:23 IST,
+old quota window); after = `bb8ab12` (ran 13:50–14:06 IST, new window; the mode runs show "uncommitted"
+only because the full after-run had just written its result files). Numbers recomputed from the result
+JSON (gitignored; Markdown summaries committed).
+
+| Generation eval, 61 questions | before-co4 | after-co4 |
+|---|---|---|
+| Faithfulness, all scored answers | 0.914 [0.84–0.98] (n=57) | 0.939 (n=55) |
+| Strict-band faithfulness | 1.000 (n=26) | 0.990 (n=26): one claim on g-020, see below |
+| Claims supported / not_in_context / contradicted | 169 / 16 / 0 of 185 | 184 / 11 / 0 of 195 |
+| Full relevance, answerable | 0.927 (n=55) | 0.945 (n=55) |
+| Citations valid / fabricated / malformed | 163 / 0 / 0 | 178 / 0 / 0 |
+| Grounding bands strict / loose / none | 28 / 31 / 2 | 28 / 31 / 2, identical per question |
+| Absolute gate (strict ≥ 0.9, contradicted ≤ 0.05, relevance ≥ 0.8) | pass | pass |
+
+| Negatives (6) | before | after |
+|---|---|---|
+| Bands | 4 loose, 2 none | the same, per question |
+| Refusals | none | n-04 refuses (allowed under loose) |
+| Changes | — | n-03, n-05: 3 and 4 claims → no claims; n-01, n-02, n-06 unchanged |
+
+Meets the corrected criterion (same band, refusal only expected under strict).
+
+| Mode check, 5 questions (g-001, g-010, g-025, h-03, n-01) | before | after |
+|---|---|---|
+| detailed: faithfulness (scored n=4) / strict / contradicted / full relevance | 0.791 / 1.000 / 0 / 1.000 | 0.889 / 1.000 / 0 / 1.000 |
+| detailed: claims supported / not_in_context; citations valid / fabricated | 40 / 13; 48 / 0 | 43 / 6; 43 / 0 |
+| step_by_step: faithfulness / strict / contradicted / full relevance | 1.000 / 1.000 / 0 / 1.000 | 1.000 / 1.000 / 0 / 1.000 |
+| step_by_step: answerable answers in numbered steps (read) | 3 of 4 (h-03: headings, no numbers) | 4 of 4 |
+| detailed: definitions / headings / bullets kept (read) | yes | yes |
+
+Note only (not a gate): n-01 ("hello how are you", out of scope) now gets the mode applied mechanically —
+step_by_step answers in 895 characters of numbered steps that narrate "the user has greeted me … and the
+system has provided …" (before: a 78-character greeting); detailed 518 characters (before 78). No claims,
+so faithfulness can't see it. Candidate for the G3/A1 router (small talk shouldn't take the RAG prompt).
+
+| Retrieval eval (baseline) | before-co4 | after-co4 |
+|---|---|---|
+| Hit@5 / MRR@5 / nDCG@10 | 0.909 / 0.808 / 0.853 | 0.909 / 0.808 / 0.853 (unchanged), 0 API calls |
+
+**g-020 (strict) 1.00 → 0.75: under review.** After answer: "Based on the provided context, the first step
+in the LSTM walk-through is to forget irrelevant information using the forget gate [p. 84]. The core idea …
+cell state … changed slowly … [p. 90]. … a sigmoid gate … [p. 90]." The judge marked the first claim
+`not_in_context`, quoting as its evidence "1 Forget Irrelevant Information FORGET GATE" — page 84 is the
+numbered LSTM diagram (1 Forget / 2 Input / 3 Output gate), so the claim follows from the context; "walk-
+through" is a paraphrase. The other three claims are verbatim page 90. The before answer stated the same
+fact and was judged supported. Reading: judge error, no outside knowledge.
+
+**Re-judged (owner, 3 calls, replicas 1–3 on the same cached answer and material):** replica 0 (the run's
+verdict) `not_in_context` (4 claims), replica 1 all `supported` (3 claims), replica 2 `not_in_context`
+(4 claims), replica 3 `not_in_context` (3 claims). The judge splits, so by the agreed rule it is judge
+noise: **the prompt change stands, no prompt edit.**
+
+**Finding for Day 26 (E3):** on one unchanged answer the judge splits it into 3 or 4 claims and flips the
+verdict on a paraphrase of a diagram ("walk-through" for a numbered slide). A strict-band change that rests
+on a single claim must be re-judged (≥ 3 replicas) before it decides anything; the golden-set runner should
+report per-claim agreement across replicas, not one pass.
+
 ## Risks & open questions
 
 - **Finding (checkpoint 4, step 2, 2026-12-13): the calibration labels are stale, for Day 26 (E3).**
@@ -452,3 +514,127 @@ or it is dropped. (B11, the missing `feedback` field on reloaded messages, stays
 - **Day 25** (prompt management) will move the constant system instruction and the rules texts into
   Langfuse; today's split (one constant + per-turn rules) is the shape it versions.
 - **Render hours check Mon 2026-12-15** (from Current Status) is still open, not part of today.
+
+## Outcome
+
+Branch `feature/day24-co4-usage`, PR #40 (draft into `develop`). Commits: `3d84700` (checkpoint 0: Day 23
+record + this brief), `72b3281` (1), `cb1fbe4` (2), `4b1a108` (3), `bb8ab12` (4), and the close-out commit
+(checkpoint 5 + this Outcome).
+
+### Files changed
+- Checkpoint 1 — `/health` tracing:
+  - `backend/app/core/tracing.py`: `Tracer.enabled` (True only for a working Langfuse tracer).
+  - `backend/app/api/routes/health.py`: `{"status", "commit", "tracing": "on"|"off"}` from the running tracer.
+  - `backend/scripts/smoke.py`: `--expect-tracing on|off` (checked once the expected commit answers, fails at once).
+  - `.github/workflows/post-deploy.yml` (staging `on`; production job no flag until v0.5.0), `release.yml` (`off`).
+  - `docs/runbooks/deploy.md`: the checks, the "tracing is off" fix, the v0.5.0 flip list.
+  - Tests: `test_api_smoke.py` (off / on / keys but no client → off), `test_smoke.py` (match, mismatch, missing).
+- Checkpoint 2 — token usage:
+  - `core/tracing.py`: `TokenUsage` (exclusive Langfuse buckets `input` = prompt − cached,
+    `input_cached_tokens`, `output`, `output_reasoning_tokens`), `UsageSink`, `read_usage` / `record_usage`
+    (guarded, log line counts only), `usage_span_fields`, `Span.update(usage_details=…)`.
+  - `generation/llm_client.py` (stream: final chunk only; unknown on error / early close),
+    `topic_classifier.py`, `concept_extractor.py`; `services/chat_pipeline.py`, `concept_map_service.py`
+    (usage on the generation spans), `quiz_service.py` (log labels).
+  - Tests: `test_llm_usage.py` (new), `test_chat_tracing.py`, `test_upload_tracing.py`, `fakes.py` (usage on
+    the last chunk), 4 stubs given the `usage` argument.
+- Checkpoint 3 — `trace_id` + scores:
+  - `db/models/message.py` + `alembic/versions/7987fdd4542d_messages_trace_id.py` (one nullable `add_column`).
+  - `db/repositories/messages.py`, `services/session_service.py` (trace id in the same INSERT).
+  - `core/tracing.py`: `Span.trace_id`, `Tracer.score()` (guarded, queued, comment content-switched + masked);
+    `record_usage` guarded as a whole; `llm_client._call_gemini_with_retry`: only the Gemini call in the `try`.
+  - `services/feedback_scores.py` (new): `user_feedback` (`feedback-<message id>`), `failed_query`
+    (`failed-query-<row id>`), the two reason constants.
+  - `services/chat_pipeline.py` (trace id stored; low-confidence score, also on the stream-error path),
+    `api/routes/feedback.py` (scores after the commit).
+  - Tests: `test_feedback_scores.py` (new, 8), `test_llm_usage.py` (retry / breaker).
+- Checkpoint 4 — CO4:
+  - `generation/llm_client.py`: `SYSTEM_INSTRUCTION` (one constant with the permanent rules), `_turn_rules`
+    (grounding + mode, last in the final user turn), `format_context`, `judge_material`.
+  - `db/repositories/messages.py` (`recent_with_total`, `COUNT(*) OVER ()`), `services/session_service.py`
+    (`HISTORY_MAX = 30`, `HISTORY_BLOCK = 10`, `history_start`).
+  - `eval/generation/runner.py`, `calibrate.py`: the judge reads `judge_material`.
+  - Tests: `test_answer_preparation.py` (pinned template rewritten on purpose + 5 CO4 tests),
+    `test_session_history.py` (new, 16), `test_generation_eval.py` (judge material).
+  - Results (Markdown committed): `backend/eval/results/2026-12-13-{calibration-…-faith-v2, …-faith-v2-vs-faith-v2,
+    generation-…-before-co4[-detailed|-step_by_step], baseline-before-co4}.md`; the after-co4 ones in the
+    close-out commit.
+- Checkpoint 5 — `backend/scripts/langfuse_check.py` (`fields="core,basic,usage"`, a usage + cost column),
+  `test_langfuse_check.py` (+2); this Outcome; tracker CO4 row; CLAUDE.md Current Status; post 04 and 09 logs.
+
+### Checks
+| Check | Result |
+|---|---|
+| Full suite (`rag_test`) | 577 → **657** tests, all passing (last full run 655 before the 2 `langfuse_check` tests; 657 collected) |
+| `ruff check .` (0.15.18) | clean |
+| `alembic upgrade head` + `alembic check` (local `rag`) | `c9988b86e73e → 7987fdd4542d`, "No new upgrade operations detected"; CI ran both on every push |
+| `test_migration_policy.py` | passes without a contract marker |
+| Compose backend rebuilt | starts "at head (database at 7987fdd4542d)", "Tracing to Langfuse: environment development, content on" |
+| `/health` live (compose) | `{"status":"ok","commit":"unknown","tracing":"on"}` |
+| CI on PR #40 | `backend` / `frontend` / `docker` green on all five pushes |
+| Calibration (step 2) | judge-vs-reference faithfulness 0.85, relevance 0.80, citations 0.90; judge-vs-judge 0.95 — accepted, stale labels (Risks) |
+| Generation eval before / after | gate passes both; table in "CO4 before / after" |
+| g-020 re-judge (3 replicas) | split 1 supported / 3 not_in_context → judge noise, prompt unchanged |
+| Retrieval eval | unchanged: Hit@5 0.909, MRR@5 0.808, 0 API calls |
+
+### Live check (owner, 2026-12-13, venv backend on the eval key, web off, `rag-dev`)
+12 detailed turns in one chat on `DL_Unit5_RNN.pdf` (from `app.log`, prompt / cached / output tokens):
+
+| Turn | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Prompt | 1,274 | 2,201 | 2,735 | 3,507 | 3,904 | 4,690 | 5,246 | 6,343 | 6,926 | 7,586 | 7,878 | 8,124 |
+| Cached | 0 | 0 | 0 | 0 | 0 | 0 | 2,015 | 4,037 | 4,037 | 4,038 | 4,036 | 6,051 |
+| Output | 802 | 674 | 602 | 814 | 619 | 601 | 788 | 764 | 796 | 16 | 525 | 51 |
+
+- **Cached tokens > 0 on the free tier: verified.** They appear at turn 7, once the shared prefix passed the
+  4,096-token minimum (turn 6's prompt was 4,690, so the prefix turn 7 reused was just over it), grow in
+  steps of ~2,016–2,018 tokens, and reach 6,051 of 8,124 (74%) at turn 12. No `usage unknown` line.
+- **Cost visible:** after the `rag-dev` price entry (the four usage keys), traces and the session show a
+  cost: turn 12's trace $0.001, the World Cup answer $0.00078, a topic tag $0.000053 — notional, the free
+  tier costs $0. `langfuse_check --last-trace` printed `generation … input 859 / output 209 / $0.000780`.
+- **Scores:** turn 12, thumbs up then down → exactly one `user_feedback` (False, value 0: the up was
+  overwritten) + `failed_query = negative_feedback` (failed_queries row 41). Turn 7 (confidence 30.0) →
+  `failed_query = low_confidence` (row 40). The World Cup question got no low-confidence score: its
+  confidence was ≥ 30 (answered under loose), so no failed_queries row — correct.
+- Not run: a thumbs on a pre-Day-24 answer (no demo credentials at hand); covered by
+  `test_feedback_scores.py` (no trace id → no score, no warning).
+
+### Findings (not CO4 problems)
+1. **Ingestion gap:** turn 12 ("Which applications of RNNs are mentioned in the notes?") was refused under
+   strict. Page 46's stored text is only "RNN APPLICATIONS / 48 / <footer>" (55 characters): the list is an
+   image on the slide, and uploads don't OCR images inside PDFs. Candidate for the parsing / OCR work.
+2. **Confidence heuristic (Day 26, B2):** turn 10 ("Which would you pick for a small dataset?") got the strict
+   refusal — the notes don't answer it directly and confidence chose strict, which forbids general
+   knowledge.
+3. **Confidence heuristic (Day 26):** the off-topic World Cup question scored ≥ 30 (loose) from DL slides.
+4. Stale calibration labels and the judge's replica split: see Risks (both for Day 26, E3).
+5. n-01's greeting now takes the mode mechanically (see "CO4 before / after"): a router concern (G3 / A1).
+
+### UI integration
+| Backend change | Frontend file | What the user sees |
+|---|---|---|
+| `/health` `tracing` field | none (read by `smoke.py`, `post-deploy.yml`, `release.yml`) | backend-only: no screen calls `/health` |
+| Token usage on generation spans + log line | none | backend-only: Langfuse dashboards (operator view) |
+| `messages.trace_id` | none (not returned by any endpoint) | backend-only |
+| Thumbs / failed-query scores | `ChatWindow.js` thumbs, unchanged request and response | the same buttons; scores appear in Langfuse |
+| CO4 prompt layout + block-trimmed history | none (SSE contract unchanged, `test_api_smoke.py`) | answers may be worded differently; long chats keep 20–30 messages of history |
+
+### Deferred / dropped
+- Quiz usage in Langfuse: quizzes aren't traced (Day 23; Day 46 rebuilds them); usage is logged only.
+- The `production health` job's `--expect-tracing`: added at v0.5.0 (runbook flip list), not today.
+- `rag-staging` / `rag-prod` price entries: after the merge / at v0.5.0 (below).
+
+### After the merge into `develop` (owner)
+1. Render deploys staging; the image's CMD runs `7987fdd4542d` on `rag_staging` (add-only; production gets
+   it at v0.5.0, and a rollback to v0.4.1 stays safe).
+2. The post-deploy smoke now passes `--expect-tracing on`: check `gh run list --workflow post-deploy.yml
+   --limit 3` shows it PASSED (`health ok … commit <sha>, tracing on`). If it fails with "tracing is off,
+   expected on", re-enter staging's Langfuse keys (runbook, Tracing).
+3. Langfuse → `rag-staging` → Settings → Models: the same `gemini-3.5-flash-lite` definition (match
+   `(?i)^gemini-3\.5-flash-lite$`, the four usage keys at the same prices). `rag-prod` gets it at v0.5.0.
+
+### Numbers for the tracker (CO4)
+Generation eval before → after (61 q): faithfulness 0.914 → 0.939, strict 1.000 → 0.990 (g-020, judge noise),
+not_in_context 16/185 → 11/195, contradicted 0 → 0, full relevance 0.927 → 0.945, citations 163 → 178 valid,
+0 fabricated; bands identical. detailed 0.791 → 0.889, step_by_step 1.000 → 1.000. Retrieval unchanged.
+Live: cached tokens from turn 7, 74% of the prompt cached at turn 12 (6,051 / 8,124).

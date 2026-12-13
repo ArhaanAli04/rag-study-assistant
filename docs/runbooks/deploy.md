@@ -240,6 +240,9 @@ v0.5.0 checklist:
       Otherwise the release fails its own `/health` check the moment production is traced.
       (`grep -rn "expect-tracing" .github backend/scripts` lists them; the tests in `test_smoke.py` pass
       either value explicitly and need no change.)
+- [ ] Langfuse → `rag-prod` → Settings → Models: the `gemini-3.5-flash-lite` definition, as in `rag-dev`
+      and `rag-staging` (match `(?i)^gemini-3\.5-flash-lite$`; prices for `input`, `input_cached_tokens`,
+      `output`, `output_reasoning_tokens` = output). Without it production traces show usage but no cost.
 - [ ] Then `gh workflow run post-deploy.yml -f target=api-production`, one chat on production, and its
       trace in `rag-prod`.
 

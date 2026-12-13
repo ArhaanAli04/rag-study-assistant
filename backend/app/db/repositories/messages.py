@@ -1,3 +1,4 @@
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db.models import Message
@@ -20,6 +21,20 @@ def add(
     # ORM reads it back (RETURNING) on every backend. The SSE message_id frame depends on it.
     db.flush()
     return message
+
+
+def recent_with_total(db: Session, session_id: int, limit: int) -> tuple[list[Message], int]:
+    """The session's newest `limit` messages (newest first) and how many messages it has in all, in one
+    query: COUNT(*) OVER () rides along on every row, so the window choice costs no extra round trip."""
+    total_messages = func.count().over().label("total_messages")
+    rows = (
+        db.query(Message, total_messages)
+        .filter(Message.session_id == session_id)
+        .order_by(Message.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return [row[0] for row in rows], (rows[0][1] if rows else 0)
 
 
 def get_owned(db: Session, message_id: int, user_id: int) -> Message | None:

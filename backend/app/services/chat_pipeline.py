@@ -35,7 +35,6 @@ from app.retrieval.query_decomposer import QueryDecomposer
 from app.retrieval.retrieval_service import RetrievalService
 from app.services.answer_preparation import prepare_answer
 from app.services.caches.semantic_cache import SemanticCache
-from app.services.feedback_scores import score_failed_query
 from app.services.chat_guards import (
     INJECTION_REFUSAL,
     UNSAFE_REFUSAL,
@@ -43,6 +42,7 @@ from app.services.chat_guards import (
     find_unsafe_keyword,
     refusal_sse_events,
 )
+from app.services.feedback_scores import LOW_CONFIDENCE_REASON, score_failed_query
 from app.services.session_service import (
     DEFAULT_TOPIC,
     add_message,
@@ -53,8 +53,6 @@ from app.services.session_service import (
 logger = logging.getLogger("rag_assistant.chat")
 
 TOPIC_MIN_CONFIDENCE = 0.3
-# failed_queries.reason of the automatic log (and the failed_query score's value, Day 24).
-LOW_CONFIDENCE_REASON = "low_confidence"
 
 NO_CACHE = {"Cache-Control": "no-cache"}
 

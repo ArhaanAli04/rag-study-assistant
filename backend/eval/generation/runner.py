@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from google import genai
 
 from app.db.scope import DocumentScope
-from app.generation.llm_client import LLMClient
+from app.generation.llm_client import LLMClient, judge_material
 from app.retrieval.context_compressor import SimpleContextCompressor
 from app.retrieval.query_decomposer import QueryDecomposer
 from app.retrieval.retrieval_service import RetrievalService
@@ -183,7 +183,9 @@ def evaluate_question(ctx: EvalContext, question: EvalQuestion) -> QuestionResul
         "total": report.total, "valid": report.valid, "fabricated": report.fabricated, "malformed": len(report.malformed),
     }
     try:
-        faith = ctx.judge.faithfulness(prepared.prompt["current_user_text"], result.answer)
+        # Day 24: built from the passages and the question, not taken from the prompt (CO4 changes the
+        # prompt's instructions; the judge must see the same material before and after).
+        faith = ctx.judge.faithfulness(judge_material(chunks, question.question), result.answer)
         relevance = ctx.judge.relevance(question.question, result.answer)
     except JudgeFailure as exc:
         result.error = f"judge: {exc}"

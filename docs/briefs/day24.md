@@ -379,14 +379,16 @@ or it is dropped. (B11, the missing `feedback` field on reloaded messages, stays
 2. **Generation eval before/after** (`before-co4` vs `after-co4`, same model, judge `faith-v2` / `rel-v1`,
    the same component-built judge input in both runs).
    Pass: the absolute gate still holds (strict-band faithfulness ≥ 0.9, contradicted rate ≤ 0.05, full
-   relevance on answerable ≥ 0.8), no metric drops beyond the before run's 95% interval, and the 6
-   out-of-corpus questions keep refusing (strict) or flagging uncertainty as before. Both Markdown results
+   relevance on answerable ≥ 0.8), no metric drops beyond the before run's 95% interval, and **the 6
+   negatives behave as in the before run: the same grounding band, and a refusal expected only under
+   strict.** (Owner's correction, 2026-12-13: in `before-co4` none of the 6 refuses — 4 loose, 2 none,
+   where general knowledge is allowed by design — so "keep refusing" was the wrong criterion.) Both Markdown results
    committed; the numbers go to the tracker's CO4 notes. A failure → stop and report before checkpoint 5.
 
    **2b. Mode check (detailed, step_by_step).** The eval has `--mode`, so no manual live check is needed:
    5 questions per mode — `g-001`, `g-010`, `g-025` (answerable), `h-03` (hard), `n-01` (out of corpus) —
    before and after. Pass: no contradicted claims, faithfulness not lower than before on the scored answers,
-   `n-01` still refuses or flags uncertainty, and by reading the 10 "after" answers: step_by_step answers
+   `n-01` behaves as in its before run (same band; a refusal only if strict), and by reading the 10 "after" answers: step_by_step answers
    are numbered steps, detailed answers keep definitions / properties / examples (the mode directive moved
    and still works). Five questions can't show small differences; it is a smoke check for a directive that
    stopped working, and it is reported as that.
@@ -417,6 +419,19 @@ or it is dropped. (B11, the missing `feedback` field on reloaded messages, stays
 
 ## Risks & open questions
 
+- **Finding (checkpoint 4, step 2, 2026-12-13): the calibration labels are stale, for Day 26 (E3).**
+  Re-scoring `faith-v2` on the component-built judge input (results
+  `2026-12-13-calibration-gemini-3.5-flash-lite-faith-v2.{json,md}`, compare `…-faith-v2-vs-faith-v2.md`)
+  gave judge-vs-reference faithfulness 0.85 (κ 0.68), relevance 0.80 (κ −0.07), citations 0.90, against
+  1.00 on 2026-11-10 (commit 8de3b1b, before Day 15's pgvector + full-text retrieval). Judge-vs-judge
+  stays high (faithfulness 0.95, κ 0.90): the judge is consistent, the references moved. Grounding band
+  changed on 7 of the 20 items (g-017, g-028, g-029, g-038, g-050, n-02, n-04), so their passages and
+  answers changed; every disagreement is on 4 of them (g-017, g-038, n-02, n-04), and the 13 items with
+  unchanged bands agree 100% on every dimension. Relevance's prompt didn't change and still "dropped":
+  only answer drift explains that. Owner's decision: accept the judge-input change; the 20 reference
+  labels describe answers retrieval no longer produces, so Day 26 relabels them blind (Claude) with owner
+  adjudication before the judge is trusted for the golden set. Not verifiable here: cache hits vs misses
+  per item (the answer cache stores no timestamps; a miss is implied wherever the passages changed).
 - **Implicit caching on the free tier / 3.5 Flash-Lite.** Google's caching page doesn't say whether
   implicit hits are reported on the free tier, and doesn't name Flash-Lite in its table (4,096 is inferred
   from "Gemini 3 models"). If `cached_content_token_count` stays 0 with a prefix well over 4,096 tokens,

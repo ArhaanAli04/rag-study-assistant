@@ -9,7 +9,7 @@ import httpx
 import pytest
 from google.genai import errors as genai_errors
 
-from app.generation.llm_client import LLMClient
+from app.generation.llm_client import INSTRUCTIONS_OPEN, LLMClient, format_context, judge_material
 from eval.generation import calibrate, metrics
 from eval.generation import judge as judge_module
 from eval.generation.answer_cache import ResultCache
@@ -140,9 +140,11 @@ class _ScriptedModels:
         self.replies = list(replies)
         self.default = default
         self.calls = 0
+        self.prompts: List[Any] = []
 
     def generate_content(self, **kwargs: Any) -> Any:
         self.calls += 1
+        self.prompts.append(kwargs.get("contents"))
         reply: Reply = self.replies.pop(0) if self.replies else (self.default or "")
         if isinstance(reply, Exception):
             raise reply
@@ -238,6 +240,50 @@ def test_a_question_runs_the_chat_prompt_and_both_judges_then_replays_from_cache
     summary = aggregate([first])
     assert summary["by_grounding"]["strict"]["faithfulness"]["mean"] == 1.0
     assert summary["citations"]["valid_rate"] == 1.0
+
+
+# ---------- Day 24: the judge's material, built from its components ----------
+
+def test_judge_material_is_the_labelled_passages_and_the_question() -> None:
+    chunk = _chunk()
+    page = chunk["metadata"].get("page_num")
+
+    assert judge_material([chunk], "What is X?") == (
+        f"Context snippets:\n[CONTEXT FROM Local file: DL_Unit5_RNN.pdf, Page {page}]\n{chunk['text']}\n\n"
+        "User question: What is X?"
+    )
+    assert judge_material([], "What is X?") == "User question: What is X?"
+
+
+@pytest.mark.parametrize("grounding", ["strict", "loose", "none"])
+@pytest.mark.parametrize("mode", ["quick", "detailed", "step_by_step"])
+def test_judge_material_does_not_depend_on_the_prompts_instructions(grounding: str, mode: str) -> None:
+    """The answering prompt's rules, mode and project instructions can change (CO4) without changing what
+    the judge reads: it only ever sees the passages and the question."""
+    chunks = [_chunk()]
+    prompt = LLMClient(FakeGenaiClient(), "fake-model").build_prompt(
+        question="What is X?", context_chunks=chunks, recent_messages=[], grounding_level=grounding, mode=mode,
+        project_instructions="Answer in bullet points.",
+    )
+    material = judge_material(chunks, "What is X?")
+
+    assert material == judge_material(list(chunks), "What is X?")
+    assert "Answer in bullet points." not in material and INSTRUCTIONS_OPEN not in material
+    assert "Now produce" not in material
+    # The passages and the question the model was given are all there, labels included.
+    assert format_context(chunks) in prompt["current_user_text"] and format_context(chunks) in material
+
+
+def test_the_runners_faithfulness_judge_reads_the_component_material(tmp_path: Path) -> None:
+    FakeGenaiClient.gemini.reset()
+    FakeGenaiClient.gemini.streams.append(["The forget gate discards old state ", "[Source: DL_Unit5_RNN.pdf, Page 78]."])
+    ctx = _context(tmp_path, [FAITH_REPLY, RELEVANCE_REPLY])
+
+    evaluate_question(ctx, QUESTION)
+
+    faithfulness_prompt = str(ctx.judge.client.models.prompts[0])  # type: ignore[attr-defined]
+    assert judge_material([_chunk()], QUESTION.question) in faithfulness_prompt
+    assert "Now produce the best possible answer" not in faithfulness_prompt
 
 
 def test_answers_without_claims_are_left_out_of_the_faithfulness_mean() -> None:

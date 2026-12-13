@@ -21,6 +21,10 @@ from app.core.tracing import Tracer
 USER_FEEDBACK = "user_feedback"
 FAILED_QUERY = "failed_query"
 
+# failed_queries.reason values, also the failed_query score's value: one place for both.
+LOW_CONFIDENCE_REASON = "low_confidence"  # the chat's automatic log (confidence below 30)
+NEGATIVE_FEEDBACK_REASON = "negative_feedback"  # a thumbs-down
+
 
 def feedback_score_id(message_id: int) -> str:
     return f"feedback-{message_id}"

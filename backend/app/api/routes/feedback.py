@@ -8,11 +8,9 @@ from app.db.models import User
 from app.db.repositories import failed_queries as failed_queries_repo, messages as messages_repo
 from app.schemas.feedback import FeedbackRequest
 from app.services.container import Services
-from app.services.feedback_scores import score_failed_query, score_feedback
+from app.services.feedback_scores import NEGATIVE_FEEDBACK_REASON, score_failed_query, score_feedback
 
 router = APIRouter(tags=["Feedback"])
-
-NEGATIVE_FEEDBACK_REASON = "negative_feedback"
 
 
 @router.post("/messages/{message_id}/feedback")

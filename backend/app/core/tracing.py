@@ -221,8 +221,7 @@ def read_usage(response: Any) -> Optional[TokenUsage]:
     return guarded("reading token usage", lambda: _read_usage(response), None)
 
 
-def record_usage(call: str, model: str, response: Any, sink: Optional[UsageSink]) -> Optional[TokenUsage]:
-    """Read the response's usage, log it (counts only, never content) and leave it in ``sink``."""
+def _record_usage(call: str, model: str, response: Any, sink: Optional[UsageSink]) -> Optional[TokenUsage]:
     usage = read_usage(response)
     if sink is not None:
         sink.usage = usage
@@ -234,6 +233,15 @@ def record_usage(call: str, model: str, response: Any, sink: Optional[UsageSink]
             call, model, usage.prompt, usage.cached, usage.candidates, usage.thoughts,
         )
     return usage
+
+
+def record_usage(call: str, model: str, response: Any, sink: Optional[UsageSink]) -> Optional[TokenUsage]:
+    """Read the response's usage, log it (counts only, never content) and leave it in ``sink``.
+
+    Never raises (``guarded``, like every tracing call): it runs right after a successful Gemini call,
+    and a bookkeeping failure must not cost the user the answer that call already produced.
+    """
+    return guarded("recording token usage", lambda: _record_usage(call, model, response, sink), None)
 
 
 def usage_span_fields(sink: UsageSink) -> Dict[str, Any]:
@@ -293,6 +301,14 @@ class Span(Protocol):
 
     def end(self) -> None: ...
 
+    @property
+    def trace_id(self) -> Optional[str]:
+        """The trace this span belongs to (32 hex characters), or None when tracing is off (Day 24)."""
+        ...
+
+
+ScoreDataType = Literal["NUMERIC", "BOOLEAN", "CATEGORICAL"]
+
 
 class Tracer(Protocol):
     capture_content: bool
@@ -324,6 +340,21 @@ class Tracer(Protocol):
         metadata: Optional[Dict[str, Any]] = None,
         tags: Optional[List[str]] = None,
     ) -> ContextManager[None]: ...
+
+    def score(
+        self,
+        *,
+        trace_id: str,
+        name: str,
+        value: float | str,
+        score_id: str,
+        data_type: ScoreDataType,
+        comment: Optional[str] = None,
+    ) -> None:
+        """Attach a score to a trace (Day 24). ``score_id`` is deterministic, so sending the same score
+        again (a changed thumb) overwrites it instead of adding a second one. Queued for the background
+        exporter: the caller never waits on Langfuse, and a failure is swallowed (``guarded``)."""
+        ...
 
     def flush(self) -> None: ...
 
@@ -360,6 +391,10 @@ class NoopSpan:
         return None
 
     def end(self) -> None:
+        return None
+
+    @property
+    def trace_id(self) -> Optional[str]:
         return None
 
 
@@ -403,6 +438,18 @@ class NoopTracer:
         tags: Optional[List[str]] = None,
     ) -> Iterator[None]:
         yield None
+
+    def score(
+        self,
+        *,
+        trace_id: str,
+        name: str,
+        value: float | str,
+        score_id: str,
+        data_type: ScoreDataType,
+        comment: Optional[str] = None,
+    ) -> None:
+        return None
 
     def flush(self) -> None:
         return None
@@ -498,6 +545,14 @@ class _LangfuseSpan:
 
     def end(self) -> None:
         guarded("span end", self._observation.end, None)
+
+    @property
+    def trace_id(self) -> Optional[str]:
+        def read() -> Optional[str]:
+            value = getattr(self._observation, "trace_id", None)
+            return str(value) if value else None
+
+        return guarded("reading the trace id", read, None)
 
 
 class LangfuseTracer:
@@ -595,6 +650,23 @@ class LangfuseTracer:
             yield None
         finally:
             guarded("trace attributes close", stack.close, None)
+
+    def score(
+        self,
+        *,
+        trace_id: str,
+        name: str,
+        value: float | str,
+        score_id: str,
+        data_type: ScoreDataType,
+        comment: Optional[str] = None,
+    ) -> None:
+        # create_score only queues the score for the background exporter (no network call here). The
+        # comment is the user's own text: content-switched and masked like every other payload.
+        guarded("score", lambda: self._client.create_score(**_only_set(
+            trace_id=trace_id, name=name, value=value, score_id=score_id, data_type=data_type,
+            comment=mask_text(str(self.content(comment))) if comment else None,
+        )), None)
 
     def flush(self) -> None:
         guarded("flush", self._client.flush, None)

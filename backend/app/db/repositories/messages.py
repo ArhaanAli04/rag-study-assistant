@@ -3,8 +3,18 @@ from sqlalchemy.orm import Session
 from app.db.models import Message
 
 
-def add(db: Session, session_id: int, user_id: int, role: str, content: str, sources: str | None) -> Message:
-    message = Message(session_id=session_id, user_id=user_id, role=role, content=content, sources=sources or "")
+def add(
+    db: Session,
+    session_id: int,
+    user_id: int,
+    role: str,
+    content: str,
+    sources: str | None,
+    trace_id: str | None = None,
+) -> Message:
+    message = Message(
+        session_id=session_id, user_id=user_id, role=role, content=content, sources=sources or "", trace_id=trace_id,
+    )
     db.add(message)
     # flush, not lastrowid: on Postgres a cursor's lastrowid is not the new row's id, while the
     # ORM reads it back (RETURNING) on every backend. The SSE message_id frame depends on it.

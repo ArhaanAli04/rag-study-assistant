@@ -152,6 +152,58 @@ def test_generate_answer_reports_usage_and_logs_counts_only(
     assert "RNN" not in line  # counts only, never content
 
 
+class _RaisingLogger:
+    def info(self, *_: Any, **__: Any) -> None:
+        raise RuntimeError("usage bookkeeping broke")
+
+
+def test_a_raising_record_usage_never_retries_or_trips_the_breaker(
+    gemini: FakeGemini, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """record_usage fails inside (its log call raises) right after a successful Gemini call: exactly
+    one generate_content call, the answer is returned, and the circuit breaker doesn't move."""
+    monkeypatch.setattr(tracing, "usage_logger", _RaisingLogger())
+    gemini.replies.append("The answer.")
+    llm = client()
+
+    with caplog.at_level(logging.WARNING, logger="rag_assistant.tracing"):
+        assert llm.generate_answer(PAYLOAD) == "The answer."
+
+    assert len(gemini.prompts) == 1  # exactly one generate_content call: no retry
+    assert llm._consecutive_failures == 0 and llm._circuit_open is False
+    assert "recording token usage failed (RuntimeError)" in caplog.text
+
+
+def test_a_raising_record_usage_leaves_a_stream_untouched(
+    gemini: FakeGemini, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tracing, "usage_logger", _RaisingLogger())
+    llm = client()
+
+    assert list(llm.stream_answer(PAYLOAD, usage=UsageSink())) == gemini.default_stream
+    assert llm._consecutive_failures == 0 and llm._circuit_open is False
+
+
+def test_a_successful_call_with_broken_usage_still_returns_the_answer(gemini: FakeGemini) -> None:
+    """The real record_usage never raises on a bad response: read_usage is guarded."""
+    gemini.replies.append("The answer.")
+    llm = client()
+    bad = FakeUsageMetadata(prompt_token_count="lots", candidates_token_count=1)  # type: ignore[arg-type]
+    original = llm.client.models.generate_content
+
+    def with_bad_usage(**kwargs: Any) -> Any:
+        response = original(**kwargs)
+        response.usage_metadata = bad
+        return response
+
+    llm.client.models.generate_content = with_bad_usage  # type: ignore[method-assign]
+    sink = UsageSink()
+
+    assert llm.generate_answer(PAYLOAD, usage=sink) == "The answer."
+    assert len(gemini.prompts) == 1 and sink.usage is None
+    assert llm._consecutive_failures == 0 and llm._circuit_open is False
+
+
 def test_the_topic_classifier_reports_usage(gemini: FakeGemini) -> None:
     gemini.replies.append("Deep Learning")
     sink = UsageSink()

@@ -35,6 +35,7 @@ from app.retrieval.query_decomposer import QueryDecomposer
 from app.retrieval.retrieval_service import RetrievalService
 from app.services.answer_preparation import prepare_answer
 from app.services.caches.semantic_cache import SemanticCache
+from app.services.feedback_scores import score_failed_query
 from app.services.chat_guards import (
     INJECTION_REFUSAL,
     UNSAFE_REFUSAL,
@@ -52,6 +53,8 @@ from app.services.session_service import (
 logger = logging.getLogger("rag_assistant.chat")
 
 TOPIC_MIN_CONFIDENCE = 0.3
+# failed_queries.reason of the automatic log (and the failed_query score's value, Day 24).
+LOW_CONFIDENCE_REASON = "low_confidence"
 
 NO_CACHE = {"Cache-Control": "no-cache"}
 
@@ -331,9 +334,10 @@ class ChatPipeline:
                     yield _sse({"type": "token", "data": char})
 
                 with child_span(root, "store"):
-                    assistant_msg_id = self._close_turn(
+                    assistant_msg_id, _ = self._close_turn(
                         db, turn.session_id, user_id_int, topic, cached_answer,
                         ",".join([str(s.get("file_name", s.get("url", ""))) for s in cached.get("sources", [])]),
+                        trace_id=root.trace_id,
                     )
                 yield _sse({"type": "message_id", "data": assistant_msg_id})
                 yield "data: [DONE]\n\n"
@@ -348,26 +352,44 @@ class ChatPipeline:
 
     @staticmethod
     def _close_turn(
-        db: Session, session_id: int, user_id: int, topic: Optional[str], answer: str, sources: str
-    ) -> int:
+        db: Session,
+        session_id: int,
+        user_id: int,
+        topic: Optional[str],
+        answer: str,
+        sources: str,
+        trace_id: Optional[str],
+        failed_query: Optional[FailedQuery] = None,
+    ) -> Tuple[int, Optional[int]]:
         """The turn's last transaction (CO6): the topic tag, any failed query added during the turn,
-        and the assistant's message, one commit. Returns the message id (read back by the flush)."""
+        and the assistant's message with its trace id (Day 24), one commit.
+
+        Returns the message id and the failed query's id, both read back by the message's flush (it
+        flushes the pending failed query too) and before the commit, which expires the objects:
+        reading an id afterwards would cost a SELECT."""
         if topic is not None:
             sessions_repo.set_topic(db, session_id, user_id, topic)
-        message_id = add_message(db, session_id, user_id, role="assistant", content=answer, sources=sources)
+        message_id = add_message(
+            db, session_id, user_id, role="assistant", content=answer, sources=sources, trace_id=trace_id,
+        )
+        failed_query_id = failed_query.id if failed_query is not None else None
         db.commit()
-        return message_id
+        return message_id, failed_query_id
 
-    @staticmethod
-    def _commit_failed_query(db: Session) -> None:
-        """After a stream error: keep the failed query the turn may have logged (no assistant message)."""
+    def _commit_failed_query(self, db: Session, failed_query: Optional[FailedQuery], trace_id: Optional[str]) -> None:
+        """After a stream error: keep the failed query the turn may have logged (no assistant message),
+        and mirror it as a score once committed."""
         if not db.new:
             return
         try:
+            db.flush()
+            failed_query_id = failed_query.id if failed_query is not None else None
             db.commit()
         except SQLAlchemyError:
             db.rollback()
             logger.exception("Could not store the failed query after a stream error")
+            return
+        score_failed_query(self.tracer, trace_id, failed_query_id, LOW_CONFIDENCE_REASON)
 
     def _generate(
         self,
@@ -388,6 +410,7 @@ class ChatPipeline:
         """The stream. Its spans are explicit children of ``root`` (child_span): each frame runs in a
         fresh copy of the context, so no span is "current" here. ``root`` ends in ``finally``."""
         chat_session_id = turn.session_id
+        failed_query: Optional[FailedQuery] = None
         try:
             metadata = {
                 "session_id": chat_session_id,
@@ -402,16 +425,17 @@ class ChatPipeline:
             if final_confidence < LOW_CONFIDENCE_BELOW:
                 # Only added here (no SQL yet): it is written with the assistant's message, so no
                 # transaction stays open while the answer streams.
-                db.add(FailedQuery(
+                failed_query = FailedQuery(
                     user_id=user_id_int,
                     session_id=chat_session_id,
                     query=query,
                     confidence=final_confidence,
                     feedback=None,
-                    reason="low_confidence",
+                    reason=LOW_CONFIDENCE_REASON,
                     comment=f"Automatic log: confidence={final_confidence}",
                     timestamp=datetime.datetime.utcnow(),
-                ))
+                )
+                db.add(failed_query)
 
             full_answer = ""
             usage = UsageSink()
@@ -437,10 +461,13 @@ class ChatPipeline:
                 generation.update(**usage_span_fields(usage))
 
             with child_span(root, "store"):
-                assistant_msg_id = self._close_turn(
+                assistant_msg_id, failed_query_id = self._close_turn(
                     db, chat_session_id, user_id_int, topic, full_answer,
                     ",".join([c["metadata"].get("file_name", c["metadata"].get("url", "")) for c in compressed_context]),
+                    trace_id=root.trace_id, failed_query=failed_query,
                 )
+            # Day 24: the low-confidence log, mirrored on this turn's trace (queued, never blocks).
+            score_failed_query(self.tracer, root.trace_id, failed_query_id, LOW_CONFIDENCE_REASON)
             yield _sse({"type": "message_id", "data": assistant_msg_id})
             yield "data: [DONE]\n\n"
 
@@ -465,13 +492,13 @@ class ChatPipeline:
             error_response = UserFriendlyError.get_message(error_type)
             logger.error(f"Stream RuntimeError ({error_type}): {e}")
             root.record_exception(e)
-            self._commit_failed_query(db)
+            self._commit_failed_query(db, failed_query, root.trace_id)
             yield _sse({"type": "error", "data": error_response["error"]})
         # Last resort once the 200 and headers are sent: the client can only be told in-stream.
         except Exception as e:
             logger.error(f"Unexpected stream error: {e}")
             root.record_exception(e)
-            self._commit_failed_query(db)
+            self._commit_failed_query(db, failed_query, root.trace_id)
             error_response = UserFriendlyError.get_message("unknown")
             yield _sse({"type": "error", "data": error_response["error"]})
         except GeneratorExit as exc:

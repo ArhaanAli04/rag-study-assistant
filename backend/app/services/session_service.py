@@ -43,13 +43,24 @@ def get_or_create_session(
     return created, True
 
 
-def add_message(db: DBSession, session_id: int, user_id: int, role: str, content: str, sources: str | None = None) -> int:
+def add_message(
+    db: DBSession,
+    session_id: int,
+    user_id: int,
+    role: str,
+    content: str,
+    sources: str | None = None,
+    trace_id: str | None = None,
+) -> int:
     """Store one turn (flushed, not committed: the caller commits) and return its id.
 
     The id is the SSE message_id frame's payload. Day 13: the raw INSERT + cursor.lastrowid this
-    replaced returned no row id on Postgres; the repository reads it back with RETURNING.
+    replaced returned no row id on Postgres; the repository reads it back with RETURNING. ``trace_id``
+    (Day 24) goes in the same INSERT: the assistant message's link to its Langfuse trace.
     """
-    message = messages_repo.add(db, session_id=session_id, user_id=user_id, role=role, content=content, sources=sources)
+    message = messages_repo.add(
+        db, session_id=session_id, user_id=user_id, role=role, content=content, sources=sources, trace_id=trace_id,
+    )
     return message.id
 
 

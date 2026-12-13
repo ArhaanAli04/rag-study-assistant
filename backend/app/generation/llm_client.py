@@ -221,24 +221,25 @@ class LLMClient:
         contents, config = self._build_api_contents(prompt_payload)
 
         for attempt in range(max_retries):
+            # Only the Gemini call is retried: anything after it (usage bookkeeping) runs outside the
+            # try, so it can never count as a failure, trip the breaker or cause a second call.
             try:
                 resp = self.client.models.generate_content(
                     model=self.model_name,
                     contents=contents,
                     config=config,
                 )
-                self._record_success()
-                # Only the attempt that answered: a failed attempt has no response to read.
-                record_usage(call, self.model_name, resp, usage)
-                return resp.text or ""
             except Exception as e:
                 last_exc = e
                 self._record_failure()
                 if attempt < max_retries - 1:
                     delay = min(8, 1 * (2 ** attempt)) + random.uniform(0, 0.5)
                     time.sleep(delay)
-                else:
-                    break
+                    continue
+                break
+            self._record_success()
+            record_usage(call, self.model_name, resp, usage)
+            return resp.text or ""
 
         raise RuntimeError(f"LLM call failed after retries: {last_exc}")
 

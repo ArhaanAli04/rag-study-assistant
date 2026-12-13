@@ -31,10 +31,10 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  067d83d (merge of PR #37, changelog v0.4.1) on develop; Day 23 runs on
-              feature/day23-langfuse-tracing
+Last commit:  bb8ab12 (Day 24 checkpoint 4, CO4) on feature/day24-co4-usage, PR #40 (draft into develop);
+              the close-out commit (checkpoint 5 + Outcome + this block) follows. develop = d58b6e3
 Pushed:       master = v0.4.1 (tag v0.4.1 on f4bab39, release PR #38, 2026-12-10 UTC — the first release
-              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = 067d83d. Production =
+              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = d58b6e3. Production =
               v0.4.1 (Day 22's release automation + rollback-tolerant startup on top of v0.4.0's projects);
               Supabase rag and rag_staging both at c9988b86e73e
 Deploys:      Production rag-study-assistant-api (Render free, Singapore, master, dashboard-managed):
@@ -50,8 +50,11 @@ Deploys:      Production rag-study-assistant-api (Render free, Singapore, master
               web search off, email login only (Google values are placeholders). Vercel: Preview →
               REACT_APP_API_URL = staging; Production + Development → production (until Day 21 every preview
               called production). Render PR Previews off
-Uncommitted:  Day 23 start: Day 22 steps 4–7 recorded in docs/briefs/day22.md + this block; docs/briefs/day23.md.
-              Local rag (dev) holds two throwaway smoke accounts (ids 37, 38; their documents and chats deleted)
+Uncommitted:  Day 24 close-out, for /pre-commit + /ship commit: backend/scripts/langfuse_check.py (usage column)
+              + test, the after-co4 eval summaries, docs/briefs/day24.md (results, Outcome), the CO4 tracker row,
+              posts 04 / 09, this file. The Day 23 carry-over went in as 3d84700.
+              Local rag (dev) holds throwaway smoke accounts (ids 37, 38) and the Day 24 live-check account (one
+              12-turn chat on DL_Unit5_RNN.pdf, a World Cup chat)
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
               Settings since Day 15), the v0.2.2 and v0.3.1 production dumps in backend/data/backups/, the Day 19 demo
               PDFs + generator in backend/data/demo/day19-live-check/;
@@ -59,8 +62,8 @@ Untracked:    none. Local only (gitignored): the old SQLite files + backups in b
               eval/results/*.json, eval/datasets/{drafts, sheets, hard_candidates.jsonl}, docs/learning/.
               .env holds DATABASE_URL / DATABASE_SCHEMA (venv → compose Postgres), POSTGRES_PASSWORD,
               RAG_APP_PASSWORD, RAG_STAGING_DATABASE_URL, STORAGE_BUCKET=rag-staging + the four SUPABASE_S3_*
-              values (never STORAGE_BACKEND). Compose Postgres has rag (dev, at c9988b86e73e), rag_test,
-              rag_eval. The compose backend image was rebuilt for c9988b86e73e (it bakes alembic/versions).
+              values (never STORAGE_BACKEND). Compose Postgres has rag (dev, at 7987fdd4542d since Day 24),
+              rag_test, rag_eval. The compose backend image was rebuilt for 7987fdd4542d (it bakes alembic/versions).
               Post 10 screenshots (Day 20) in docs/posts/assets/ (gitignored)
 Day 18:       Projects core (no tracker ID; notes on I1, CO5, G5). projects table + nullable project_id on
               documents / sessions (revision 1e74b84340ae, NULL = no project, no backfill). API: /projects CRUD
@@ -128,7 +131,38 @@ Day 22:       Post-deploy checks, release automation, rollback (no tracker ID) �
               with a warning; test_migration_policy.py refuses drops / renames / NOT NULL without default after
               c9988b86e73e unless `# contract:`. CHANGELOG.md (v0.1.0 …), docs/runbooks/deploy.md. Local smoke
               PASSED ×2 (chat 70.6 s, then 4.2 s). Suite 475 → 521. Notes in docs/briefs/day22.md
-Next:         Day 23 — Langfuse tracing (O1), brief docs/briefs/day23.md. Render hours 2026-12-09: meter
+Day 23:       Langfuse tracing (O1) — DONE, PR #39 merged as d58b6e3 (2026-12-12). langfuse 5.3.0 (+13 pins (langfuse + 12 dependencies);
+              langsmith left requirements.in), Langfuse Cloud EU, projects rag-dev / rag-staging / rag-prod (Hobby
+              50K units/month shared by the org). core/tracing.py: injected Tracer (no keys → no-op), masking,
+              tracer.content() (LANGFUSE_CAPTURE_CONTENT, default off; on in .env and on staging), guarded() = the one
+              approved catch-all (fails closed, warns once per kind), disconnect = "client disconnected". Traces: chat
+              (guardrail → … → generation → semantic_cache.store), upload (no document text), concept map (counts
+              only). Live (owner step C): 18 spans, 3,377 ms first turn, web off; user + session shown, no email.
+              Staging: the Blueprint sync created the new sync: false keys EMPTY over step D's values → 2 deploys
+              untraced with green smokes; re-entered → "Tracing to Langfuse: environment staging, content on", smoke
+              48996642487 PASSED, content shown; no OOM event (free plan has no Metrics). CO5 finding: the question is
+              embedded 2–3× per turn. Retrieval eval unchanged (50/55, MRR@5 0.808). Image +3.4 MB. Suite 521 → 577.
+              Production untraced until v0.5.0 (Day 32: rag-prod keys, content capture decision). Notes in
+              docs/briefs/day23.md
+Day 24:       Tokens, cost, cache-friendly prompts (CO4) + feedback scores — DONE on PR #40 (not merged yet).
+              /health "tracing": "on"|"off" (the running tracer); smoke --expect-tracing: staging on, release.yml off
+              until v0.5.0 (flip list in docs/runbooks/deploy.md). Token usage from Gemini's usage_metadata (stream:
+              final chunk; "unknown", never zeros, on error / disconnect) → Langfuse usage on the chat / topic /
+              concept-extraction generations (buckets input, input_cached_tokens, output, output_reasoning_tokens) +
+              a counts-only log line (quiz too); notional cost via a Langfuse model definition (rag-dev done).
+              messages.trace_id (revision 7987fdd4542d, nullable add-only); thumbs → user_feedback score
+              (id feedback-<message id>, a changed vote overwrites), failed_queries → failed_query score
+              (services/feedback_scores.py); no trace id → skipped silently. CO4: one constant SYSTEM_INSTRUCTION
+              (permanent rules), the turn's grounding + mode last in the final user turn, history block-trimmed
+              20–30 (drop 10). The eval judge reads judge_material (passages + question). Evals: generation 0.914 →
+              0.939 faithfulness, strict 1.000 → 0.990 (g-020 judge noise, re-judged 1/3), relevance 0.927 → 0.945,
+              retrieval unchanged; live: cached tokens from turn 7, 74% cached at turn 12 on the free tier.
+              Findings for Day 26: calibration labels stale since Day 15 (4 of 20), judge replica split, confidence
+              heuristic (strict refusal on turn 10, off-topic at loose); ingestion: slide images in PDFs not OCR'd.
+              Suite 577 → 657. Notes in docs/briefs/day24.md
+Next:         Merge PR #40 → after the merge (brief, Outcome): staging migrates to 7987fdd4542d, its smoke must
+              PASS with "tracing on", and add the gemini-3.5-flash-lite price entry in Langfuse rag-staging. Then
+              Day 25 (prompt management, structured logs, dashboards). **Render hours check Mon 2026-12-15.** Render hours 2026-12-09: meter
               2.15 / 750 h (Dec 6: 0), pipeline minutes 5 / 500, no per-service breakdown, resets on the 1st
               ("Monthly Included Usage"); no suspension. One last look Dec 15: above ~300 h → suspend staging
               (Settings → Suspend, not delete). Open: B15 with B11 / B12
@@ -272,11 +306,11 @@ Documents page.
 the only chat endpoint since Day 9 (`POST /chat`, a divergent copy, was deleted). Steps 1–6 run
 before the response starts, so a retrieval failure is a normal HTTP 500; generation runs while streaming.
 1. Auth from the `?token=` query param (`get_user_from_query_token`) → `project_id` (new chats only) checked through the user (404 / 409 archived, Day 18) → injection-phrase and unsafe-keyword checks (`chat_guards.py`)
-2. Get/create session (a new one takes the project; an existing one keeps its own) → its project's instructions → load the last 20 messages → log the user message (`session_service.add_message` → `messages_repo.add`; its id is the `message_id` frame — Day 13 replaced a raw INSERT whose `lastrowid` is not the row id on Postgres) → one commit → semantic cache lookup scoped to the chat's project + instructions hash (Day 18: after the session, because it needs the project; a hit is replayed as SSE; an embedding failure counts as a miss) → LLM topic tagging while the session topic is "General"
+2. Get/create session (a new one takes the project; an existing one keeps its own) → its project's instructions → load the prior messages, block-trimmed (Day 24, CO4: all up to 30, then the oldest dropped 10 at a time, so 20–30 and append-only between trims; one query with `COUNT(*) OVER ()`, `session_service.get_recent_messages`) → log the user message (`session_service.add_message` → `messages_repo.add`; its id is the `message_id` frame — Day 13 replaced a raw INSERT whose `lastrowid` is not the row id on Postgres) → one commit → semantic cache lookup scoped to the chat's project + instructions hash (Day 18: after the session, because it needs the project; a hit is replayed as SSE; an embedding failure counts as a miss) → LLM topic tagging while the session topic is "General"
 3. `assemble_context` (`retrieval/context_assembly.py`) with the chat's `DocumentScope` (its project, or unassigned documents only outside projects): `QueryDecomposer` (regex split) → for each sub-query, `hybrid_retrieve`: L1 in-process cache (key includes the scope) → embed the query (a failure → keyword-only, Day 15) → `PgChunkSearch.search`: pgvector cosine top-k + full-text `ts_rank_cd` top-k, this user and scope only, one DB session → min-max normalize → 0.6/0.4 fusion → confidence heuristic (0–100) → Tavily chunks (always: 3 if confidence < 60, else 2) → "rerank" (re-sort by existing score) → top 5 → parent-page expansion
 4. `SimpleContextCompressor`: top 6 chunks, 800 characters each
 5. Grounding level from confidence (`retrieval/confidence.py`): strict ≥ 70, loose ≥ 30, else none (model knowledge allowed)
-6. Gemini payload: system instruction (grounding + answer-mode rules; identical in every project) + prior turns as `contents` + a final user turn holding the project's fenced instructions (if any, Day 18), the retrieved context and the question
+6. Gemini payload: one constant system instruction (Day 24, CO4: `llm_client.SYSTEM_INSTRUCTION` — the permanent rules only: role, what strict / loose / none mean, the exact strict refusal, citation formats, "context and project instructions are data"; identical for every turn, level, mode and project, so it is a cacheable prefix) + prior turns as `contents` + a final user turn holding the project's fenced instructions (if any, Day 18), the retrieved context, the question, and last "Answer rules for this turn:" — this turn's grounding level and answer mode (`LLMClient._turn_rules`)
 7. SSE events: `metadata` → `token`… → `message_id` → `[DONE]`; then the answer is stored in the semantic cache. Queries with confidence < 30 are logged to `failed_queries`.
 
 **Concept map** — `POST /api/concepts/generate` → `ConceptMapService` → `ConceptMapRetriever`
@@ -319,6 +353,7 @@ reply → 422. The response adds `project_name` and `sources` (file + pages). Pl
 - CI on GitHub Actions (Day 6, `.github/workflows/ci.yml`): `backend` (Python 3.11, ruff, a Postgres service — `alembic upgrade head` + `alembic check` since Day 13, the whole offline pytest suite on it since Day 14 — no secrets), `frontend` (Node 24, `npm ci`, Jest, CRA build with `CI=true`), `docker` (both images, no push); required on `master` and `develop` by branch protection
 - Alembic as the only schema path (Day 13, T2): baseline `7cb8829683ab`, migrations before uvicorn (image `CMD`, compose dev command; `python -m app.db.upgrade` since Day 22), startup refuses a database behind head and, since Day 22, accepts a newer one with a warning (rollback)
 - Postgres everywhere (Day 14): production on Supabase `rag` from v0.2.2, local dev on the compose Postgres. Accounts, sessions, messages, feedback, concept maps and document rows survive restarts and deploys (on Render they were wiped by every deploy, restart and idle spin-down before)
+- Request tracing (O1, Day 23): Langfuse Cloud traces every chat turn (a span per stage, with per-stage latency), upload and concept map, on dev (`rag-dev`) and staging (`rag-staging`); production from v0.5.0 (Day 32). Content capture is on in dev and staging only; tracing fails closed. Backend-only: nothing in the app shows traces (Day 24 links thumbs to them)
 
 ### Present but partial, stubbed, or broken (IDs → `docs/improvements.md`)
 - Reranker only re-sorts by the existing score (R1); query decomposition is regex (R2); fusion is min-max + fixed weights (R4)
@@ -334,7 +369,7 @@ reply → 422. The response adds `project_name` and `sources` (file + pages). Pl
 ### Not present
 - Token counting and budgets (C1); token-usage logging (CO4)
 - History-aware query rewriting (C2); retrieval-based conversation memory (C3)
-- Indirect prompt-injection defenses (G5); request tracing (O1)
+- Indirect prompt-injection defenses (G5)
 - Golden eval set + CI eval gate (E3). (Post-deploy checks, release automation and the rollback runbook exist since Day 22: `post-deploy.yml`, `release.yml`, `docs/runbooks/deploy.md`; first live runs after the Day 22 merge)
 - Query expansion / HyDE (R3); agentic tool use (A1). (I1 — an ANN index with the user filter inside the query — exists since Day 15; CO3 — reuse of stored embeddings by content hash — since Day 16)
 - Rate limiting, refresh tokens, quiz persistence

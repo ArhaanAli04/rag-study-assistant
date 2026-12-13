@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.core.gemini import build_gemini_client
+from app.generation.llm_client import judge_material
 from eval.generation import metrics
 from eval.generation.answer_cache import ResultCache
 from eval.generation.citations import check_citations
@@ -225,7 +226,7 @@ def sample(ctx: EvalContext, questions: Sequence[EvalQuestion]) -> None:
     for number, question in enumerate(chosen, start=1):
         prepared = prepare(ctx, question)
         answer = generate_answer(ctx, prepared.prompt)
-        items.append((question, prepared.grounding_level, prepared.prompt["current_user_text"], answer))
+        items.append((question, prepared.grounding_level, judge_material(prepared.context.chunks, question.question), answer))
         logger.info("[%d/%d] %s %s answered", number, len(chosen), question.id, prepared.grounding_level)
     write_sheet(items, ctx.mode)
     with LABELS_PATH.open("w", encoding="utf-8", newline="\n") as handle:
@@ -298,7 +299,8 @@ def score(ctx: EvalContext, questions: Sequence[EvalQuestion]) -> Tuple[List[Sco
         question = by_id[row.id]
         prepared = prepare(ctx, question)
         answer = generate_answer(ctx, prepared.prompt)  # cached by `sample`
-        material = prepared.prompt["current_user_text"]
+        # Day 24: the same component-built material the runner's judge reads.
+        material = judge_material(prepared.context.chunks, question.question)
         judged: List[Dict[str, str]] = []
         for replica in (0, 1):
             faith = ctx.judge.faithfulness(material, answer, replica=replica)

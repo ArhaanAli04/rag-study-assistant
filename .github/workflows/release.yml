@@ -129,13 +129,15 @@ jobs:
           pip install httpx -c requirements.txt
 
       # A Docker build plus the free plan's cold start: 20 minutes before calling it a failed deploy.
+      # --expect-tracing off (Day 24): production stays untraced until the owner's v0.5.0 decision; a key
+      # set by mistake fails the release here. The v0.5.0 release PR (Day 32) changes it to `on`.
       - name: Wait for the release on /health
         working-directory: backend
         env:
           API_URL: ${{ vars.API_URL }}
         run: |
           if [ -z "$API_URL" ]; then echo "::error::Variable API_URL is not set in environment api-production"; exit 1; fi
-          python -m scripts.smoke --base-url "$API_URL" --health-only --expect-commit "$HEAD_SHA" --wait 1200
+          python -m scripts.smoke --base-url "$API_URL" --health-only --expect-commit "$HEAD_SHA" --expect-tracing off --wait 1200
 
   github-release:
     name: GitHub Release

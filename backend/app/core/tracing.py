@@ -23,6 +23,7 @@ import logging
 import threading
 import re
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Callable, ContextManager, Dict, Iterator, List, Literal, Optional, Protocol, Set, Tuple, TypeVar
 
@@ -146,6 +147,110 @@ def guarded(operation: str, call: Callable[[], T], fallback: T) -> T:
         return fallback
 
 
+# --- token usage (Day 24) --------------------------------------------------------------------------
+
+usage_logger = logging.getLogger("rag_assistant.usage")
+
+USAGE_UNKNOWN = "unknown"
+USAGE_REPORTED = "reported"
+
+
+@dataclass(frozen=True)
+class TokenUsage:
+    """One Gemini call's token counts, from its response's ``usage_metadata``.
+
+    Gemini's counts overlap: ``cached`` is part of ``prompt`` (the discounted share of it), and
+    ``thoughts`` (thinking tokens, billed as output) is not part of ``candidates``.
+    """
+
+    prompt: int
+    cached: int
+    candidates: int
+    thoughts: int
+
+    def as_langfuse_usage(self) -> Dict[str, int]:
+        """Langfuse's usage buckets are exclusive: ``input`` must not contain ``input_cached_tokens``, or
+        the cached share is counted (and priced) twice. Langfuse derives ``total`` as the sum. The keys
+        are the ones the custom model definition prices (docs/runbooks/deploy.md, Tracing)."""
+        return {
+            "input": max(self.prompt - self.cached, 0),
+            "input_cached_tokens": self.cached,
+            "output": self.candidates,
+            "output_reasoning_tokens": self.thoughts,
+        }
+
+    def as_metadata(self) -> Dict[str, Any]:
+        return {
+            "usage": USAGE_REPORTED, "prompt_tokens": self.prompt, "cached_tokens": self.cached,
+            "output_tokens": self.candidates, "thinking_tokens": self.thoughts,
+        }
+
+
+@dataclass
+class UsageSink:
+    """Where a Gemini call leaves its usage for the caller's span. ``usage`` stays None ("unknown") when
+    the response carried none, or the call never finished: an error, a stream that stopped early, a
+    client that disconnected. Unknown is never reported as zeros, which would read as a free call."""
+
+    usage: Optional[TokenUsage] = None
+
+
+def _count(metadata: Any, name: str) -> int:
+    value = getattr(metadata, name, None)
+    return 0 if value is None else int(value)
+
+
+def _read_usage(response: Any) -> Optional[TokenUsage]:
+    metadata = getattr(response, "usage_metadata", None)
+    if metadata is None or getattr(metadata, "prompt_token_count", None) is None:
+        return None
+    return TokenUsage(
+        prompt=_count(metadata, "prompt_token_count"),
+        cached=_count(metadata, "cached_content_token_count"),
+        candidates=_count(metadata, "candidates_token_count"),
+        thoughts=_count(metadata, "thoughts_token_count"),
+    )
+
+
+def read_usage(response: Any) -> Optional[TokenUsage]:
+    """The usage of a Gemini response (for a stream, its final chunk), or None.
+
+    Through ``guarded``: usage is bookkeeping, so a response of an unexpected shape costs its usage,
+    never the answer the user receives.
+    """
+    return guarded("reading token usage", lambda: _read_usage(response), None)
+
+
+def _record_usage(call: str, model: str, response: Any, sink: Optional[UsageSink]) -> Optional[TokenUsage]:
+    usage = read_usage(response)
+    if sink is not None:
+        sink.usage = usage
+    if usage is None:
+        usage_logger.info("Gemini usage %s (%s): unknown", call, model)
+    else:
+        usage_logger.info(
+            "Gemini usage %s (%s): prompt %d (cached %d), output %d, thinking %d",
+            call, model, usage.prompt, usage.cached, usage.candidates, usage.thoughts,
+        )
+    return usage
+
+
+def record_usage(call: str, model: str, response: Any, sink: Optional[UsageSink]) -> Optional[TokenUsage]:
+    """Read the response's usage, log it (counts only, never content) and leave it in ``sink``.
+
+    Never raises (``guarded``, like every tracing call): it runs right after a successful Gemini call,
+    and a bookkeeping failure must not cost the user the answer that call already produced.
+    """
+    return guarded("recording token usage", lambda: _record_usage(call, model, response, sink), None)
+
+
+def usage_span_fields(sink: UsageSink) -> Dict[str, Any]:
+    """The span update for a finished call: Langfuse usage when known, else only ``usage: unknown``."""
+    if sink.usage is None:
+        return {"metadata": {"usage": USAGE_UNKNOWN}}
+    return {"usage_details": sink.usage.as_langfuse_usage(), "metadata": sink.usage.as_metadata()}
+
+
 # --- spans -----------------------------------------------------------------------------------------
 
 CLIENT_DISCONNECTED = "client disconnected"
@@ -179,6 +284,7 @@ class Span(Protocol):
         status_message: Optional[str] = None,
         completion_start_time: Optional[datetime] = None,
         model: Optional[str] = None,
+        usage_details: Optional[Dict[str, int]] = None,
     ) -> None: ...
 
     def child(
@@ -195,9 +301,20 @@ class Span(Protocol):
 
     def end(self) -> None: ...
 
+    @property
+    def trace_id(self) -> Optional[str]:
+        """The trace this span belongs to (32 hex characters), or None when tracing is off (Day 24)."""
+        ...
+
+
+ScoreDataType = Literal["NUMERIC", "BOOLEAN", "CATEGORICAL"]
+
 
 class Tracer(Protocol):
     capture_content: bool
+    # True only for a working Langfuse tracer: a failed build falls back to the no-op, which reports off.
+    # /health shows it (Day 24), so the staging smoke can tell traced from silently untraced.
+    enabled: bool
 
     def content(self, value: Any) -> Any: ...
 
@@ -224,6 +341,21 @@ class Tracer(Protocol):
         tags: Optional[List[str]] = None,
     ) -> ContextManager[None]: ...
 
+    def score(
+        self,
+        *,
+        trace_id: str,
+        name: str,
+        value: float | str,
+        score_id: str,
+        data_type: ScoreDataType,
+        comment: Optional[str] = None,
+    ) -> None:
+        """Attach a score to a trace (Day 24). ``score_id`` is deterministic, so sending the same score
+        again (a changed thumb) overwrites it instead of adding a second one. Queued for the background
+        exporter: the caller never waits on Langfuse, and a failure is swallowed (``guarded``)."""
+        ...
+
     def flush(self) -> None: ...
 
     def shutdown(self) -> None: ...
@@ -240,6 +372,7 @@ class NoopSpan:
         status_message: Optional[str] = None,
         completion_start_time: Optional[datetime] = None,
         model: Optional[str] = None,
+        usage_details: Optional[Dict[str, int]] = None,
     ) -> None:
         return None
 
@@ -260,6 +393,10 @@ class NoopSpan:
     def end(self) -> None:
         return None
 
+    @property
+    def trace_id(self) -> Optional[str]:
+        return None
+
 
 NOOP_SPAN = NoopSpan()
 
@@ -268,6 +405,7 @@ class NoopTracer:
     """Tracing off: every call does nothing and costs next to nothing."""
 
     capture_content = False
+    enabled = False
 
     def content(self, value: Any) -> Any:
         return value
@@ -300,6 +438,18 @@ class NoopTracer:
         tags: Optional[List[str]] = None,
     ) -> Iterator[None]:
         yield None
+
+    def score(
+        self,
+        *,
+        trace_id: str,
+        name: str,
+        value: float | str,
+        score_id: str,
+        data_type: ScoreDataType,
+        comment: Optional[str] = None,
+    ) -> None:
+        return None
 
     def flush(self) -> None:
         return None
@@ -361,6 +511,7 @@ class _LangfuseSpan:
         status_message: Optional[str] = None,
         completion_start_time: Optional[datetime] = None,
         model: Optional[str] = None,
+        usage_details: Optional[Dict[str, int]] = None,
     ) -> None:
         if level is not None:
             self._explicit_level = True
@@ -368,6 +519,8 @@ class _LangfuseSpan:
             input=mask_payload(input), output=mask_payload(output), metadata=mask_payload(metadata),
             level=level, status_message=status_message,
             completion_start_time=completion_start_time, model=model,
+            # Counts only (TokenUsage builds it): ints, never content, so nothing to mask.
+            usage_details=usage_details,
         )), None)
 
     def child(
@@ -393,8 +546,18 @@ class _LangfuseSpan:
     def end(self) -> None:
         guarded("span end", self._observation.end, None)
 
+    @property
+    def trace_id(self) -> Optional[str]:
+        def read() -> Optional[str]:
+            value = getattr(self._observation, "trace_id", None)
+            return str(value) if value else None
+
+        return guarded("reading the trace id", read, None)
+
 
 class LangfuseTracer:
+    enabled = True
+
     def __init__(self, client: Langfuse, capture_content: bool) -> None:
         self._client = client
         self.capture_content = capture_content
@@ -487,6 +650,23 @@ class LangfuseTracer:
             yield None
         finally:
             guarded("trace attributes close", stack.close, None)
+
+    def score(
+        self,
+        *,
+        trace_id: str,
+        name: str,
+        value: float | str,
+        score_id: str,
+        data_type: ScoreDataType,
+        comment: Optional[str] = None,
+    ) -> None:
+        # create_score only queues the score for the background exporter (no network call here). The
+        # comment is the user's own text: content-switched and masked like every other payload.
+        guarded("score", lambda: self._client.create_score(**_only_set(
+            trace_id=trace_id, name=name, value=value, score_id=score_id, data_type=data_type,
+            comment=mask_text(str(self.content(comment))) if comment else None,
+        )), None)
 
     def flush(self) -> None:
         guarded("flush", self._client.flush, None)

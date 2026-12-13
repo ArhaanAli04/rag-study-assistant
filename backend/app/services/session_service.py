@@ -43,28 +43,49 @@ def get_or_create_session(
     return created, True
 
 
-def add_message(db: DBSession, session_id: int, user_id: int, role: str, content: str, sources: str | None = None) -> int:
+def add_message(
+    db: DBSession,
+    session_id: int,
+    user_id: int,
+    role: str,
+    content: str,
+    sources: str | None = None,
+    trace_id: str | None = None,
+) -> int:
     """Store one turn (flushed, not committed: the caller commits) and return its id.
 
     The id is the SSE message_id frame's payload. Day 13: the raw INSERT + cursor.lastrowid this
-    replaced returned no row id on Postgres; the repository reads it back with RETURNING.
+    replaced returned no row id on Postgres; the repository reads it back with RETURNING. ``trace_id``
+    (Day 24) goes in the same INSERT: the assistant message's link to its Langfuse trace.
     """
-    message = messages_repo.add(db, session_id=session_id, user_id=user_id, role=role, content=content, sources=sources)
+    message = messages_repo.add(
+        db, session_id=session_id, user_id=user_id, role=role, content=content, sources=sources, trace_id=trace_id,
+    )
     return message.id
 
 
-def get_recent_messages(
-    db: DBSession,
-    session_id: int,
-    limit: int = 20,
-) -> List[Message]:
-    """The most recent `limit` messages of the session, oldest first, ready to pass to
-    llm_client.build_prompt as prior turns."""
-    rows = (
-        db.query(Message)
-        .filter(Message.session_id == session_id)
-        .order_by(Message.id.desc())
-        .limit(limit)
-        .all()
-    )
-    return list(reversed(rows))
+# CO4 (Day 24, Decision 2A): the history sent with a turn is trimmed in blocks, not one message per
+# turn. Up to HISTORY_MAX prior messages are kept; past that the oldest are dropped HISTORY_BLOCK at a
+# time, so the window holds 20–30 messages (never fewer than the 20 it always held before Day 24) and,
+# between two trims, only grows at its end: every turn's prompt starts with the previous turn's history,
+# the prefix Gemini's implicit cache reuses. A one-by-one slide changed the first message every turn.
+HISTORY_MAX = 30
+HISTORY_BLOCK = 10
+
+
+def history_start(total_messages: int) -> int:
+    """Index of the oldest prior message the window keeps: 0 up to HISTORY_MAX messages, then a multiple
+    of HISTORY_BLOCK that leaves HISTORY_MAX - HISTORY_BLOCK < kept ≤ HISTORY_MAX."""
+    if total_messages <= HISTORY_MAX:
+        return 0
+    blocks = -(-(total_messages - HISTORY_MAX) // HISTORY_BLOCK)  # ceiling division
+    return blocks * HISTORY_BLOCK
+
+
+def get_recent_messages(db: DBSession, session_id: int) -> List[Message]:
+    """The session's prior messages for the prompt, oldest first, block-trimmed (above); one query.
+
+    Called before the current question is stored, so ``total`` counts prior messages only."""
+    newest_first, total = messages_repo.recent_with_total(db, session_id, HISTORY_MAX)
+    kept = total - history_start(total)
+    return list(reversed(newest_first[:kept]))

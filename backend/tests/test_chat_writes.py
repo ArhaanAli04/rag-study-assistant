@@ -52,7 +52,7 @@ def test_a_low_confidence_turn_logs_a_failed_query_with_the_answer(client: Any, 
 def failing_stream(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     llm_client = client.app.state.services.chat_pipeline.llm_client
 
-    def stream_then_fail(prompt: Any) -> Iterator[str]:
+    def stream_then_fail(prompt: Any, usage: Any = None) -> Iterator[str]:
         yield "A first token, then "
         raise RuntimeError("Gemini dropped the stream")
 

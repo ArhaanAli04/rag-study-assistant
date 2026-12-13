@@ -17,5 +17,9 @@ class Message(Base):
     feedback = Column(String, nullable=True)  # "up" / "down"
     feedback_comment = Column(Text, nullable=True)
     timestamp = Column(DateTime, default=datetime.datetime.utcnow)
+    # The Langfuse trace that produced an assistant message (Day 24): thumbs up/down become scores on
+    # it. NULL for user messages, messages older than Day 24 and every message while tracing is off.
+    # 32 hex characters (an OpenTelemetry trace id).
+    trace_id = Column(String(32), nullable=True)
 
     session = relationship("Session", back_populates="messages")

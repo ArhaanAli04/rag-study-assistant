@@ -105,6 +105,10 @@ def test_a_documents_only_concept_map_trace_nests_retrieval_and_counts_the_extra
     counts = json.loads(extract.attributes["langfuse.observation.output"])
     assert counts["nodes"] > 0 and counts["off_topic"] is False
     assert "definition" not in attribute_text(spans)  # counts only: no node text, no prompt
+    # Day 24: the extraction call's token usage, as exclusive Langfuse buckets.
+    usage = json.loads(extract.attributes["langfuse.observation.usage_details"])
+    assert usage["input"] > 0 and usage["output"] > 0
+    assert json.loads(extract.attributes["langfuse.observation.metadata.usage"]) == "reported"
 
 
 def test_an_off_topic_map_is_a_warning_not_an_error(

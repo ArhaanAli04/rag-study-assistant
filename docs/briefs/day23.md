@@ -340,7 +340,8 @@ Approved: 1A (yes to `langfuse==5.3.0` and the 13 pins as listed), 2A, 3A, 4A (E
 3. A test that a tracer which raises (e.g. in masking) never breaks a chat: the stream completes with the
    normal frame order. All tracer calls fail closed (log a warning, carry on).
 4. After the staging deploy, the owner reads Render → staging → Metrics → Memory and pastes the peak MB
-   next to the smoke result.
+   next to the smoke result. **Changed at step E:** the free plan has no Metrics page, so the check is
+   Render → staging → Events: no out-of-memory or instance-failed event.
 
 The sections below are updated for these changes.
 
@@ -625,14 +626,15 @@ docker compose up -d backend
 ```powershell
 gh run list --workflow post-deploy.yml --limit 3
 ```
-after `/ship merge`. Then Render → `rag-study-assistant-api-staging` → Metrics → Memory, over the
-deploy and the smoke (approval change 4: the 13 new packages and the exporter thread use memory on a
-512 MB free instance).
+after `/ship merge`. Then Render → `rag-study-assistant-api-staging` → **Events**: look for an
+out-of-memory or "instance failed" event since the merge (approval change 4: the 13 new packages and the
+exporter thread use memory on a 512 MB free instance). Render's free plan shows no Metrics page
+("Upgrade to any paid compute plan to view application metrics"), so Events is the check.
 
 Then Render → `rag-study-assistant-api-staging` → Logs, search `Tracing to Langfuse`.
 
 **Paste back:**
-- that list's newest line, with the peak memory in MB on the same line;
+- that list's newest line, with `OOM events: none` (or the event's name and time) on the same line;
 - whether staging's log shows `Tracing to Langfuse: environment staging, content on` (yes/no; if it
   shows something else, paste that line, which holds no secret);
 - `staging trace seen: yes/no (content shown: yes/no)` from `rag-staging`.
@@ -769,7 +771,7 @@ after `/ship commit`; their results are appended under "Staging (steps D–E)" b
 | Retrieval eval, baseline, cache only | identical: Hit@5 50/55, MRR@5 0.808, 0 of 61 questions differ |
 | Docker image | 535.2 → 538.6 MB (+3.4 MB); starts with "Tracing off (no Langfuse keys)" without keys |
 | Live (step C) | full tree in `rag-dev`, user + session shown, no email; 18 spans |
-| Staging (steps D–E) | after the merge |
+| Staging (steps D–E) | 3 smokes PASSED on d58b6e3. Tracing reached staging only on deploy 3: the Blueprint sync had blanked the keys. See "Staging (steps D–E)" |
 
 ### UI integration
 | Backend change | Frontend | What the user sees |
@@ -791,4 +793,54 @@ after `/ship commit`; their results are appended under "Staging (steps D–E)" b
 - Eval unchanged (50/55, MRR@5 0.808); image +3.4 MB; suite 521 → 577.
 
 ### Staging (steps D–E)
-_Pending: appended after the merge._
+Recorded on 2026-12-12, after the merge; committed with Day 24's first commit.
+
+- **D:** both `rag-staging` keys typed into staging's Environment page, **Save only**, before `/ship merge`.
+- **E:** PR #39 merged as `d58b6e3`. CI on `develop` (UTC): frontend 16:02:48, backend 16:03:32, docker
+  16:05:07.
+
+  | Deploy | Startup (UTC) | Log line | Smoke |
+  |---|---|---|---|
+  | 1: CI on `develop` | 16:04:29 | `Tracing off (no Langfuse keys)` | run 48995268118 PASSED: `/health` d58b6e3, upload 4.1 s, chat 3.0 s, codeword found |
+  | 2: Blueprint sync applying `render.yaml` ("Deploy live 9:36 PM" IST) | 16:06:24 | `Tracing off (no Langfuse keys)` | run 48995470124 PASSED |
+  | 3: keys re-entered, Save and deploy | 16:17:47 | `Tracing to Langfuse: environment staging, content on` | run 48996642487 PASSED: `/health` d58b6e3, upload 3.7 s, chat 3.2 s |
+
+  - The smoke traces appear in `rag-staging`, **with content shown** (`LANGFUSE_CAPTURE_CONTENT=true`
+    reached staging).
+  - **Memory: no number available.** Render's free plan has no Metrics page ("Upgrade to any paid
+    compute plan to view application metrics"). Used as a proxy instead: no out-of-memory or "instance
+    failed" event in Render → Events since the merge, and 3 deploys and 3 smokes passed with the 13 new
+    packages and the exporter thread on the 512 MB instance. Step E and approval change 4 now ask for that
+    check, not a peak MB.
+- **Finding: the Blueprint sync blanked the keys.**
+  - After deploy 2, the Environment page listed `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` with
+    **empty** values. The sync created the new `sync: false` variables empty, overwriting what step D had
+    entered.
+  - Startup didn't fail, because both keys empty is the valid "tracing off" (only one of the two refuses
+    startup).
+  - So two staging deploys ran untraced, with green smokes.
+  - Fixed by re-entering the keys and deploying. Recorded in `docs/runbooks/deploy.md` (Tracing: set a new
+    `sync: false` value after the sync deploy, redeploy, check the log line) and in a `render.yaml`
+    comment.
+  - Step D's order in this brief (keys before the merge) was wrong for `sync: false` variables that are
+    new to an existing service.
+- **Observed, not confirmed: staging deployed before every check had finished.** Deploy 1 was up at
+  16:04:29, and the `docker` CI job finished at 16:05:07. This contradicts Day 22's note that "After CI
+  Checks Pass" waits for all checks on a commit (`docs/runbooks/deploy.md`).
+  - One observation, and the timings come from two systems (Render's log, GitHub's job times).
+  - Low risk: Render builds the same Dockerfile, so a broken image would fail Render's build too.
+  - Not acted on. Worth re-checking at the next staging deploy: compare Render's "Deploy started" with
+    the last CI job's end time.
+- **Screenshots** (gitignored, `docs/posts/assets/`): `post04-langfuse-chat-trace-dev.png` (step C's
+  trace in `rag-dev`, tree + timeline, URL cropped) and `post04-langfuse-smoke-trace-staging.png`.
+
+**Making "tracing off" visible to the smoke: Option A approved (owner, 2026-12-12), built on Day 24** as
+a small item in the Day 24 brief. `/health` gains `"tracing": "on" | "off"`. Staging's smoke fails
+unless it is `on`. Production's check expects `off` until v0.5.0, then `on`. The two options proposed:
+- **A — `/health` reports it:** add `"tracing": "on" | "off"` to `/health` (a switch, never a key), and
+  `post-deploy.yml` fails staging's smoke when it isn't `on`. Cheap and exact, but it makes a public
+  endpoint reveal one internal setting, and production's check would need its own expectation.
+- **B — the smoke asks Langfuse:** after the chat, the smoke uses `rag-staging`'s keys (new GitHub
+  secrets on `api-staging`) to look for a trace carrying its codeword's session in the last few minutes.
+  This proves end to end that the trace was exported, not just that tracing was on, but it adds two
+  secrets, a Langfuse API dependency in CI, and a wait for the batch export.

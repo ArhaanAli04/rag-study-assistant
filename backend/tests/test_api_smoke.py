@@ -4,12 +4,17 @@ Only Gemini and Redis are faked (tests/conftest.py). These are the safety net fo
 refactor: Days 7–9 move modules and split main.py, and these must keep passing unchanged.
 """
 import json
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from pydantic import SecretStr
 
+from app.core import tracing
 from app.core.config import settings
+from app.core.tracing import build_tracer
 from tests.conftest import SAMPLES_DIR, Account, register_and_login
 from tests.fakes import FakeGemini
 
@@ -69,14 +74,47 @@ def test_health(client: Any) -> None:
     response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "commit": "unknown"}
+    # conftest pins the Langfuse keys empty: the no-op tracer.
+    assert response.json() == {"status": "ok", "commit": "unknown", "tracing": "off"}
 
 
 def test_health_reports_the_deployed_commit(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     # post-deploy.yml waits for this value to equal the merged commit (Day 22).
     monkeypatch.setattr(settings, "RENDER_GIT_COMMIT", "a468697" + "0" * 33)
 
-    assert client.get("/health").json() == {"status": "ok", "commit": "a468697" + "0" * 33}
+    assert client.get("/health").json()["commit"] == "a468697" + "0" * 33
+
+
+def test_health_reports_tracing_on_with_a_working_langfuse_tracer(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Day 24: the staging smoke fails unless this says "on" (post-deploy.yml --expect-tracing on).
+    key = uuid.uuid4().hex  # the SDK keeps one client per public key for the whole process
+    tracer = build_tracer(settings.model_copy(update={
+        "LANGFUSE_PUBLIC_KEY": f"pk-lf-test-{key}", "LANGFUSE_SECRET_KEY": SecretStr(f"sk-lf-test-{key}"),
+    }), span_exporter=InMemorySpanExporter())
+    monkeypatch.setattr(client.app.state.services, "tracer", tracer)
+
+    try:
+        assert client.get("/health").json()["tracing"] == "on"
+    finally:
+        tracer.shutdown()
+
+
+def test_health_reports_tracing_off_when_the_client_could_not_be_built(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Keys set, but building the client failed: build_tracer falls back to the no-op, and /health tells
+    # the truth about the process, not about its settings.
+    def broken_client(**_: Any) -> Any:
+        raise RuntimeError("no client")
+
+    monkeypatch.setattr(tracing, "Langfuse", broken_client)
+    key = uuid.uuid4().hex
+    tracer = build_tracer(settings.model_copy(update={
+        "LANGFUSE_PUBLIC_KEY": f"pk-lf-test-{key}", "LANGFUSE_SECRET_KEY": SecretStr(f"sk-lf-test-{key}"),
+    }))
+    monkeypatch.setattr(client.app.state.services, "tracer", tracer)
+
+    assert client.get("/health").json()["tracing"] == "off"
 
 
 def test_register_login_me(client: Any) -> None:

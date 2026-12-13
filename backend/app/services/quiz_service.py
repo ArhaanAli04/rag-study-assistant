@@ -142,7 +142,8 @@ def generate_quiz_text(
     """Plain quiz text from Gemini. Raises RuntimeError when the LLM call fails (retries exhausted
     or the circuit breaker is open); the route turns that into a 503."""
     prompt = build_quiz_prompt(topic, num_questions, difficulty, include_answers)
-    return llm_client.generate_answer({"current_user_text": prompt, "contents": []})
+    # Quizzes aren't traced (Day 23; Day 46 rebuilds them), so their usage reaches the log only.
+    return llm_client.generate_answer({"current_user_text": prompt, "contents": []}, call="quiz")
 
 
 def generate_project_quiz(
@@ -180,7 +181,7 @@ def generate_project_quiz(
         raise NoQuizContext(f"No passages in {project_name}'s files match this topic. Try another topic.")
 
     prompt = build_project_quiz_prompt(topic, num_questions, difficulty, include_answers, passages)
-    text = llm_client.generate_answer({"current_user_text": prompt, "contents": []})
+    text = llm_client.generate_answer({"current_user_text": prompt, "contents": []}, call="project_quiz")
     if text.strip().upper().startswith(NOT_COVERED):
         raise NoQuizContext(
             f"{project_name}'s files don't seem to cover '{topic}'. Try another topic, or use General knowledge."

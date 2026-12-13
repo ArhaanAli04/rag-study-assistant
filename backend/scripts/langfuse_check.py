@@ -2,14 +2,16 @@
 
     cd backend
     python -m scripts.langfuse_check                 # Langfuse auth: ok (environment development, content on)
-    python -m scripts.langfuse_check --last-trace    # + the newest trace: span names, types, milliseconds
+    python -m scripts.langfuse_check --last-trace    # + the newest trace: span names, types, milliseconds,
+                                                     #   and token usage / cost on generations (Day 24)
 
 Reads the keys through Settings (.env locally), like the app. What it prints is meant to be pasted into
 a chat or a brief, so it prints only:
 - "ok" or the failure's exception class (never its message, which can echo the request);
 - the environment name and whether content capture is on (switches, not secrets);
-- span names, types and durations. Input and output are never even requested from the API
-  (``fields="core,basic"``), so they can't be printed.
+- span names, types and durations, and a generation's token counts and cost (Day 24). Input, output
+  and metadata are never even requested from the API (``fields="core,basic,usage"``), so they can't be
+  printed.
 Never a key, the host, a URL, a span's input / output / metadata, or any other .env value.
 """
 import argparse
@@ -28,8 +30,12 @@ from app.core.config import Settings, settings
 
 logger = logging.getLogger("langfuse_check")
 
-# Core (ids, times, parent, type) + basic (name, level, …). Deliberately not "io" or "metadata".
-OBSERVATION_FIELDS = "core,basic"
+# Core (ids, times, parent, type) + basic (name, level, …) + usage (token counts and cost, Day 24).
+# Deliberately not "io" or "metadata": no content can be printed.
+OBSERVATION_FIELDS = "core,basic,usage"
+# The buckets the app sends (core/tracing.py, TokenUsage.as_langfuse_usage), in reading order.
+USAGE_COLUMNS = (("input", "input"), ("input_cached_tokens", "cached"), ("output", "output"),
+                 ("output_reasoning_tokens", "thinking"))
 LOOKBACK = dt.timedelta(hours=24)
 MAX_PAGES = 5
 PAGE_SIZE = 100
@@ -87,6 +93,19 @@ def _start_order(observation: Any) -> Tuple[dt.datetime, dt.datetime]:
     return observation.start_time, end
 
 
+def _usage(observation: Any) -> str:
+    """" | input 1200, cached 900, output 300, thinking 0, cost $0.000123" for a generation that reported
+    usage (Day 24), else "". Counts and a cost only: Langfuse computes the cost from the project's model
+    definition (notional on the free tier)."""
+    details = getattr(observation, "usage_details", None) or {}
+    if not details:
+        return ""
+    parts = [f"{label} {int(details.get(key, 0))}" for key, label in USAGE_COLUMNS]
+    cost = getattr(observation, "total_cost", None)
+    parts.append(f"cost ${cost:.6f}" if cost else "cost n/a")
+    return " | " + ", ".join(parts)
+
+
 def tree_lines(observations: List[Any]) -> List[str]:
     """One line per span, children indented under their parent, in start order."""
     children: Dict[Optional[str], List[Any]] = defaultdict(list)
@@ -98,7 +117,7 @@ def tree_lines(observations: List[Any]) -> List[str]:
 
     def walk(parent: Optional[str], depth: int) -> None:
         for o in sorted(children[parent], key=_start_order):
-            lines.append(f"{'  ' * depth}{o.name} ({o.type.lower()}) {_millis(o)}")
+            lines.append(f"{'  ' * depth}{o.name} ({o.type.lower()}) {_millis(o)}{_usage(o)}")
             walk(o.id, depth + 1)
 
     walk(None, 0)

@@ -131,7 +131,7 @@ def test_health_answers_while_a_chat_answer_is_streaming(
 ) -> None:
     started = threading.Event()
 
-    def slow_stream(prompt: Dict[str, Any]) -> Iterator[str]:
+    def slow_stream(prompt: Dict[str, Any], usage: Any = None) -> Iterator[str]:
         yield "Documents are "
         started.set()
         time.sleep(SLOW_SECONDS)  # a slow Gemini between two tokens
@@ -197,7 +197,7 @@ def test_a_chat_turn_holds_no_db_connection_while_tokens_stream(
     upload(client, account)
     held: List[int] = []
 
-    def recording_stream(prompt: Dict[str, Any]) -> Iterator[str]:
+    def recording_stream(prompt: Dict[str, Any], usage: Any = None) -> Iterator[str]:
         for token in ("Documents ", "are ", "indexed."):
             held.append(engine.pool.checkedout())
             yield token

@@ -20,7 +20,7 @@ Never put per-turn values in `chat-answer`'s text: it is the system instruction,
 """
 from typing import Mapping
 
-from app.core.prompts import ConfigRule, PromptSpec, ResolvedPrompt
+from app.core.prompts import ConfigRule, LocalPrompts, PromptSpec, ResolvedPrompt
 
 CHAT_ANSWER = "chat-answer"
 TOPIC_CLASSIFIER = "topic-classifier"
@@ -302,6 +302,11 @@ PROMPT_SPECS = (
         literals=(NOT_COVERED,),
     ),
 )
+
+
+# The repo copies as a Prompts source: the default of every class that renders prompts (the eval, tests and
+# scripts use it; the app passes the registry from services/container.py). Stateless, so one is shared.
+REPO_PROMPTS = LocalPrompts(PROMPT_SPECS)
 
 
 def answer_mode(mode: str) -> str:

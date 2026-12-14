@@ -306,9 +306,17 @@ bad wording can now reach users without a PR, which is why the contract check ex
 
 ## Risks & open questions
 
-- **Units on Langfuse Hobby (50K/month, shared).** Prompt fetches are API reads, not ingested
-  observations; I believe they don't count as units, but I haven't confirmed it — checked in checkpoint 4 on
-  the usage page after the live check, recorded either way. The quiz trace adds ~3 units per quiz.
+- **Units on Langfuse Hobby (50K/month, shared) — answered 2026-12-15 (owner's checkpoint 3 question):
+  prompt fetches are not units.** Langfuse's billable-units page defines "`Units` = `Traces` + `Observations` +
+  `Scores` + `Facet results`" (https://langfuse.com/docs/administration/billable-units), and the pricing page's
+  feature table lists "Prompt fetching | Unlimited" on Hobby (https://langfuse.com/pricing). The API limits
+  page gives prompt GETs their own bucket with "No limit" on every plan, separate from the General API's 30
+  req/min on Hobby (https://langfuse.com/faq/all/api-limits). So 5 prompts every 60 s (≈ 7,200 fetches a day
+  per instance) costs no units and hits no rate limit: **the 60 s TTL stays** for deployed services. The docs
+  don't say in so many words that fetches are excluded; it follows from the unit definition and the
+  "Unlimited" row. Confirm once on the `rag-dev` usage page after checkpoint 4's live check (units should
+  grow only with traces). The quiz trace adds units: root + generation (+ the retrieval spans of a project
+  quiz) per quiz.
 - **Drift.** After syncing, repo edits to a prompt don't reach production until synced. Mitigated by the
   `differs` flag on spans and the sync script's dry run in the release checklist; still a new manual step.
 - **Production stays untraced until v0.5.0 (Day 32)** — so production keeps using the repo copies until

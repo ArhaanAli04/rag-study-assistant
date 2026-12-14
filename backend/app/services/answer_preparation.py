@@ -8,6 +8,7 @@ retrieval/context_assembly.py).
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from app.core.prompts import ResolvedPrompt
 from app.core.tracing import NOOP_TRACER, Tracer
 from app.db.scope import DocumentScope
 from app.generation.llm_client import LLMClient
@@ -23,6 +24,9 @@ class PreparedAnswer:
     prompt: Dict[str, Any]
     context: AssembledContext
     grounding_level: str
+    # The managed `chat-answer` version the prompt was built from (Day 25): the generation span links it,
+    # the eval records it.
+    chat_prompt: ResolvedPrompt
 
 
 def prepare_answer(
@@ -48,6 +52,7 @@ def prepare_answer(
         query=query, user_id=user_id, doc_version=doc_version, top_k=top_k, scope=scope, tracer=tracer,
     )
     grounding = grounding_for(context.confidence)
+    chat_prompt = llm_client.chat_prompt()
     prompt = llm_client.build_prompt(
         question=query,
         context_chunks=context.chunks,
@@ -55,5 +60,6 @@ def prepare_answer(
         grounding_level=grounding,
         mode=mode,
         project_instructions=project_instructions,
+        prompt=chat_prompt,
     )
-    return PreparedAnswer(prompt=prompt, context=context, grounding_level=grounding)
+    return PreparedAnswer(prompt=prompt, context=context, grounding_level=grounding, chat_prompt=chat_prompt)

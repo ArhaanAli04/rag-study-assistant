@@ -26,6 +26,7 @@ from app.db.models import FailedQuery, Project, User
 from app.db.repositories import sessions as sessions_repo
 from app.db.scope import DocumentScope
 from app.core.errors import UserFriendlyError
+from app.core.prompts import ResolvedPrompt
 from app.core.tracing import USAGE_UNKNOWN, Span, Tracer, UsageSink, child_span, omit_content, usage_span_fields
 from app.generation.llm_client import LLMClient
 from app.generation.topic_classifier import TopicClassifier
@@ -208,7 +209,7 @@ class ChatPipeline:
         events = self._generate(
             db, root, user_id_int, query, turn, doc_version, mode,
             prepared.prompt, prepared.context.chunks, prepared.context.confidence,
-            prepared.context.fallback_used, prepared.grounding_level, topic,
+            prepared.context.fallback_used, prepared.grounding_level, topic, prepared.chat_prompt,
         )
         return ChatStream(events, {})
 
@@ -278,13 +279,14 @@ class ChatPipeline:
         if not turn.needs_topic:
             return None
         label = "tagged (cached)" if cached else "tagged"
+        topic_prompt = self.topic_classifier.prompt()
         with self.tracer.span(
             "topic_tagging", as_type="generation", model=self.topic_classifier.model_name,
-            input=self.tracer.content(query),
+            input=self.tracer.content(query), metadata=topic_prompt.span_metadata(), prompt=topic_prompt.link,
         ) as span:
             usage = UsageSink()
             try:
-                topic_result = self.topic_classifier.classify_topic(query, usage=usage)
+                topic_result = self.topic_classifier.classify_topic(query, usage=usage, prompt=topic_prompt)
             # A topic tag is cosmetic: whatever goes wrong, the answer must still be sent.
             except Exception as e:
                 logger.error(f"Topic classification error{' (cached)' if cached else ''}: {e}")
@@ -404,6 +406,7 @@ class ChatPipeline:
         any_fallback: bool,
         grounding_level: str,
         topic: Optional[str],
+        chat_prompt: ResolvedPrompt,
     ) -> Iterator[str]:
         """The stream. Its spans are explicit children of ``root`` (child_span): each frame runs in a
         fresh copy of the context, so no span is "current" here. ``root`` ends in ``finally``."""
@@ -440,7 +443,11 @@ class ChatPipeline:
             with child_span(
                 root, "generation", as_type="generation", model=self.llm_client.model_name,
                 input=self.tracer.content(prompt),
+                # Links the managed prompt version (Day 25), so Langfuse can compare versions by latency,
+                # tokens, cost and the trace's scores.
+                prompt=chat_prompt.link,
                 metadata={
+                    **chat_prompt.span_metadata(),
                     "history_messages": len(prompt.get("contents", [])),
                     "prompt_chars": len(prompt.get("system_instruction", "")) + len(prompt.get("current_user_text", "")),
                     # Replaced once the stream ends normally; an error or a disconnect leaves "unknown".

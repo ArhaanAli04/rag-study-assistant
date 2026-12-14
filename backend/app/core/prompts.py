@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Literal, Mapping, Optional, Protocol, Set, Tuple
 
-from app.core.tracing import FetchedPrompt, Tracer
+from app.core.tracing import FetchedPrompt, PromptUnavailable, Tracer
 
 logger = logging.getLogger("rag_assistant.prompts")
 
@@ -32,6 +32,8 @@ REPO_VERSION = "repo"
 # After a failed fetch, ask Langfuse again only after this long: an outage must not cost every request
 # (or every refresh) a fetch timeout.
 RETRY_AFTER_SECONDS = 60.0
+# close() waits this long in total for fetches still running (each is bounded by the SDK's timeout).
+CLOSE_TIMEOUT_SECONDS = 5.0
 
 _VARIABLE = re.compile(r"\{\{(\w+)\}\}")
 
@@ -81,6 +83,21 @@ def config_value(config: Mapping[str, Any], path: str) -> Any:
             return None
         value = value[key]
     return value
+
+
+class PromptContractError(ValueError):
+    """A served version the app can't use: it breaks its prompt's contract, or its data can't even be
+    read as a text prompt. The registry treats it as a rejected version (repo copy served, one warning)."""
+
+    def __init__(self, problems: List[str]) -> None:
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
+# What reading malformed served data can raise (a config that isn't a mapping all the way down, a value
+# without the expected type). Converted to PromptContractError, so a bad version is a rejection, never
+# an exception that ends the refresh thread.
+_UNREADABLE_VERSION_ERRORS = (TypeError, ValueError, KeyError, AttributeError)
 
 
 def contract_violations(spec: PromptSpec, text: Any, config: Any) -> List[str]:
@@ -138,6 +155,27 @@ class ResolvedPrompt:
         }
 
 
+def accept_version(spec: PromptSpec, fetched: FetchedPrompt) -> ResolvedPrompt:
+    """The served version as a ResolvedPrompt, or PromptContractError saying why it can't be used."""
+    try:
+        problems = contract_violations(spec, fetched.text, fetched.config)
+        if problems:
+            raise PromptContractError(problems)
+        text = str(fetched.text)
+        # Langfuse's default config is {}; anything that isn't an object counts as none (only prompts
+        # without config rules get this far with one).
+        config = dict(fetched.config) if isinstance(fetched.config, Mapping) else {}
+        matches = text == spec.text and config == dict(spec.config)
+    except PromptContractError:
+        raise
+    except _UNREADABLE_VERSION_ERRORS as exc:
+        raise PromptContractError([f"unreadable version ({type(exc).__name__})"]) from exc
+    return ResolvedPrompt(
+        name=spec.name, text=text, config=config, source="langfuse",
+        version=fetched.version, matches_repo=matches, link=fetched.link,
+    )
+
+
 def repo_prompt(spec: PromptSpec) -> ResolvedPrompt:
     return ResolvedPrompt(name=spec.name, text=spec.text, config=spec.config, source="repo")
 
@@ -146,6 +184,8 @@ class Prompts(Protocol):
     def get(self, name: str) -> ResolvedPrompt: ...
 
     def warm(self) -> None: ...
+
+    def close(self) -> None: ...
 
 
 class LocalPrompts:
@@ -161,9 +201,15 @@ class LocalPrompts:
     def warm(self) -> None:
         return None
 
+    def close(self) -> None:
+        return None
 
-def _start_daemon_thread(task: Callable[[], None]) -> None:
-    threading.Thread(target=task, name="prompt-refresh", daemon=True).start()
+
+def _start_daemon_thread(task: Callable[[], None]) -> threading.Thread:
+    # Daemon: a fetch stuck on the network never keeps the process alive; close() still waits for it.
+    thread = threading.Thread(target=task, name="prompt-refresh", daemon=True)
+    thread.start()
+    return thread
 
 
 @dataclass
@@ -172,13 +218,15 @@ class _Entry:
     fetched_at: Optional[float] = None
     failed_at: Optional[float] = None
     in_flight: bool = False
+    # The current outage has been reported: one WARNING per prompt per outage, not one per retry.
+    outage_reported: bool = False
 
 
 class PromptRegistry:
     """Langfuse-served prompts with the repo copies as fallback; see the module docstring for the rules.
 
-    ``spawn`` runs a fetch in the background (a daemon thread); tests pass a runner they control.
-    ``clock`` is monotonic seconds.
+    ``spawn`` runs a fetch in the background and may return its thread (the default starts a daemon
+    thread), which ``close`` waits for; tests pass a runner they control. ``clock`` is monotonic seconds.
     """
 
     def __init__(
@@ -188,7 +236,7 @@ class PromptRegistry:
         *,
         label: str,
         cache_ttl_seconds: float,
-        spawn: Callable[[Callable[[], None]], None] = _start_daemon_thread,
+        spawn: Callable[[Callable[[], None]], Optional[threading.Thread]] = _start_daemon_thread,
         clock: Callable[[], float] = time.monotonic,
         retry_after_seconds: float = RETRY_AFTER_SECONDS,
     ) -> None:
@@ -202,11 +250,27 @@ class PromptRegistry:
         self._entries: Dict[str, _Entry] = {name: _Entry() for name in self._specs}
         self._lock = threading.Lock()
         self._reported: Set[Tuple[str, Optional[int], str]] = set()
+        self._threads: List[threading.Thread] = []
+        self._closed = False
 
     def warm(self) -> None:
         """Fetch every prompt in the background (called once at startup); returns at once."""
         for name in self._specs:
             self._refresh_if_due(name)
+
+    def close(self) -> None:
+        """Stop refreshing (Services.close, before the tracer shuts down): no fetch starts after this,
+        and fetches still running get up to CLOSE_TIMEOUT_SECONDS in total to finish. get() keeps
+        answering from memory."""
+        with self._lock:
+            self._closed = True
+            threads, self._threads = self._threads, []
+        deadline = time.monotonic() + CLOSE_TIMEOUT_SECONDS
+        for thread in threads:
+            thread.join(timeout=max(deadline - time.monotonic(), 0.0))
+        still_running = sum(thread.is_alive() for thread in threads)
+        if still_running:
+            logger.warning("%d prompt fetch(es) still running at shutdown; left to the daemon threads", still_running)
 
     def get(self, name: str) -> ResolvedPrompt:
         """The prompt to use now, from memory: the last accepted Langfuse version, else the repo copy.
@@ -221,63 +285,85 @@ class PromptRegistry:
         now = self._clock()
         with self._lock:
             entry = self._entries[name]
-            if entry.in_flight:
+            if self._closed or entry.in_flight:
                 return
             if entry.failed_at is not None and now - entry.failed_at < self._retry_after:
                 return
             if entry.fetched_at is not None and now - entry.fetched_at < self._ttl:
                 return
             entry.in_flight = True
-        self._spawn(lambda: self._fetch(name))
+        thread = self._spawn(lambda: self._fetch(name))
+        if thread is not None:
+            with self._lock:
+                self._threads = [t for t in self._threads if t.is_alive()] + [thread]
 
     def _fetch(self, name: str) -> None:
         spec = self._specs[name]
         accepted: Optional[ResolvedPrompt] = None
-        failed = False
+        unavailable: Optional[PromptUnavailable] = None
         try:
             fetched = self._tracer.fetch_prompt(name, label=self._label)
-            if fetched is None:
-                failed = True
+            if isinstance(fetched, PromptUnavailable):
+                unavailable = fetched
             else:
                 accepted = self._check(spec, fetched)
         finally:
+            report_outage = False
+            serving_last_good = False
             with self._lock:
                 entry = self._entries[name]
                 entry.in_flight = False
                 now = self._clock()
-                if failed:
+                if unavailable is not None:
                     entry.failed_at = now
+                    report_outage = not entry.outage_reported
+                    entry.outage_reported = True
+                    if unavailable.reason == "missing":
+                        # The label was removed (or never set): nothing in Langfuse to serve any more.
+                        # A network error keeps the last good version instead.
+                        entry.prompt = None
+                    serving_last_good = entry.prompt is not None
                 else:
                     entry.failed_at = None
+                    entry.outage_reported = False
                     entry.fetched_at = now
                     # A rejected version drops any earlier accepted one: the label now points elsewhere,
                     # and the repo copy is the safe answer until it points at a valid version again.
                     entry.prompt = accepted
+            if report_outage and unavailable is not None:
+                self._report_outage(name, unavailable, serving_last_good)
+
+    def _report_outage(self, name: str, unavailable: PromptUnavailable, serving_last_good: bool) -> None:
+        if unavailable.reason == "missing":
+            logger.warning(
+                "Prompt %s has no version labelled %s in this Langfuse project (not synced yet: "
+                "python -m scripts.sync_prompts --apply); serving the repo copy", name, self._label,
+            )
+            return
+        logger.warning(
+            "Prompt %s could not be fetched from Langfuse (%s); serving %s until it can", name,
+            unavailable.reason, "the last good version" if serving_last_good else "the repo copy",
+        )
 
     def _check(self, spec: PromptSpec, fetched: FetchedPrompt) -> Optional[ResolvedPrompt]:
-        problems = contract_violations(spec, fetched.text, fetched.config)
-        if problems:
+        try:
+            accepted = accept_version(spec, fetched)
+        except PromptContractError as exc:
+            # Rejected: the repo copy is served, and the refresh carries on as after any successful fetch
+            # (the next one after the TTL may bring a valid version).
             self._report_once(
                 spec.name, fetched.version, "rejected",
                 "Prompt %s version %s (label %s) breaks its contract, serving the repo copy: %s",
-                spec.name, fetched.version, self._label, "; ".join(problems),
+                spec.name, fetched.version, self._label, exc,
             )
             return None
-        text = str(fetched.text)
-        # Langfuse's default config is {}; anything that isn't an object counts as none (only prompts
-        # without config rules get this far with one).
-        config = dict(fetched.config) if isinstance(fetched.config, Mapping) else {}
-        matches = text == spec.text and config == dict(spec.config)
-        if not matches:
+        if not accepted.matches_repo:
             self._report_once(
                 spec.name, fetched.version, "drift",
                 "Prompt %s version %s (label %s) differs from the repo copy (synced from another commit, "
                 "or edited in Langfuse)", spec.name, fetched.version, self._label,
             )
-        return ResolvedPrompt(
-            name=spec.name, text=text, config=config, source="langfuse",
-            version=fetched.version, matches_repo=matches, link=fetched.link,
-        )
+        return accepted
 
     def _report_once(self, name: str, version: Optional[int], kind: str, message: str, *args: Any) -> None:
         key = (name, version, kind)

@@ -14,10 +14,12 @@ from google import genai
 
 from app.core.config import settings
 from app.core.gemini import build_gemini_client
+from app.core.prompts import LocalPrompts, PromptRegistry, Prompts
 from app.core.tracing import Tracer, build_tracer
 from app.db.session import ReadOnlyAutocommitSession
 from app.generation.concept_extractor import ConceptExtractor
 from app.generation.llm_client import LLMClient
+from app.generation.prompt_specs import PROMPT_SPECS
 from app.generation.topic_classifier import TopicClassifier
 from app.ingestion.upload_storage import FileStorage, LocalFileStorage, S3FileStorage
 from app.retrieval.concept_map_retriever import ConceptMapRetriever
@@ -67,18 +69,35 @@ class Services:
     concept_map_service: ConceptMapService
     # Langfuse (O1, Day 23), or a no-op without keys.
     tracer: Tracer
+    # Managed prompts (Day 25): Langfuse versions with the repo copies as fallback, or the repo copies
+    # alone when tracing is off.
+    prompts: Prompts
 
     def close(self) -> None:
         self.redis_client.close()
         self.semantic_cache_redis_client.close()
+        # Before the tracer: a prompt fetch still running uses its Langfuse client.
+        self.prompts.close()
         # Spans wait in memory for the background exporter; shutting down flushes them. Render's free
         # instance sleeps when idle, and this runs on its SIGTERM, so the last traces aren't lost.
         self.tracer.shutdown()
 
 
+def build_prompts(tracer: Tracer) -> Prompts:
+    """The registry when Langfuse is on; otherwise the repo copies (no keys: nothing to fetch from).
+    Building it fetches nothing: the lifespan calls warm() once the app is built."""
+    if not tracer.enabled:
+        return LocalPrompts(PROMPT_SPECS)
+    return PromptRegistry(
+        tracer, PROMPT_SPECS,
+        label=settings.LANGFUSE_PROMPT_LABEL, cache_ttl_seconds=settings.LANGFUSE_PROMPT_CACHE_TTL,
+    )
+
+
 def build_services() -> Services:
     gemini_client = build_gemini_client()
     tracer = build_tracer(settings)
+    prompts = build_prompts(tracer)
     redis_client = redis.from_url(settings.redis_url)
     semantic_cache_redis_client = redis.from_url(settings.semantic_cache_redis_url)
 
@@ -95,7 +114,7 @@ def build_services() -> Services:
         tracer=tracer,
     )
     generation_model = settings.GEMINI_GENERATION_MODEL
-    llm_client = LLMClient(gemini_client, generation_model)
+    llm_client = LLMClient(gemini_client, generation_model, prompts=prompts)
     semantic_cache = SemanticCache(
         embedding_service=query_embedding_service, redis_client=semantic_cache_redis_client, tracer=tracer,
     )
@@ -114,14 +133,15 @@ def build_services() -> Services:
         chat_pipeline=ChatPipeline(
             retrieval_service=retrieval_service,
             llm_client=llm_client,
-            topic_classifier=TopicClassifier(gemini_client, generation_model),
+            topic_classifier=TopicClassifier(gemini_client, generation_model, prompts=prompts),
             semantic_cache=semantic_cache,
             query_decomposer=QueryDecomposer(),
             compressor=SimpleContextCompressor(),
             tracer=tracer,
         ),
         concept_map_service=ConceptMapService(
-            ConceptMapRetriever(retrieval_service), ConceptExtractor(gemini_client, generation_model), tracer=tracer,
+            ConceptMapRetriever(retrieval_service), ConceptExtractor(gemini_client, generation_model, prompts=prompts), tracer=tracer,
         ),
         tracer=tracer,
+        prompts=prompts,
     )

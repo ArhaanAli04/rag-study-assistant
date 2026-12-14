@@ -467,7 +467,7 @@ def test_a_failed_prompt_fetch_returns_none(make_tracer: Any, monkeypatch: pytes
         raise ConnectionError("langfuse unreachable")
 
     monkeypatch.setattr(tracer._client, "get_prompt", get_prompt)
-    assert tracer.fetch_prompt("quiz", label="production") is None
+    assert tracer.fetch_prompt("quiz", label="production") == tracing.PROMPT_FETCH_ERROR
 
 
 def test_a_generation_links_its_prompt_version(make_tracer: Any) -> None:
@@ -486,3 +486,32 @@ def test_a_generation_links_its_prompt_version(make_tracer: Any) -> None:
     assert linked["langfuse.observation.prompt.name"] == "chat-answer"
     assert linked["langfuse.observation.prompt.version"] == 3
     assert "langfuse.observation.prompt.name" not in spans["extract_concepts"].attributes
+
+
+def test_a_prompt_missing_in_the_project_is_missing_and_logs_nothing_here(
+    make_tracer: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Before the first sync every prompt 404s; core/prompts.py reports that once per prompt, so neither
+    # the tracer's guarded() nor (below) the SDK's own logger may add a line per retry.
+    from langfuse.api import NotFoundError
+
+    tracer, _ = make_tracer()
+
+    def get_prompt(name: str, **kwargs: Any) -> Any:
+        raise NotFoundError(body={"message": "Prompt not found"})
+
+    monkeypatch.setattr(tracer._client, "get_prompt", get_prompt)
+    for _ in range(3):
+        assert tracer.fetch_prompt("quiz", label="production") == tracing.PROMPT_MISSING
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_the_sdks_per_fetch_prompt_logs_are_dropped(make_tracer: Any, caplog: pytest.LogCaptureFixture) -> None:
+    make_tracer()  # installs the filter on the "langfuse" logger
+    sdk_logger = logging.getLogger("langfuse")
+    sdk_logger.warning("Prompt '%s' not found during refresh, evicting from cache.", "quiz-label:production")
+    sdk_logger.error("Error while fetching prompt '%s': %s", "quiz-label:production", "timeout")
+    sdk_logger.warning("Some other SDK warning")
+
+    messages = [r.getMessage() for r in caplog.records if r.name == "langfuse"]
+    assert messages == ["Some other SDK warning"]

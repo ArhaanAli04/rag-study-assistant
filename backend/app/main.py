@@ -37,6 +37,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     started = time.perf_counter()
     app.state.services = build_services()
     logger.info(f"Services built in {time.perf_counter() - started:.2f}s")
+    # Day 25: fetch the managed prompts in the background; requests use the repo copies until each
+    # arrives, so startup never waits on Langfuse.
+    app.state.services.prompts.warm()
     try:
         yield
     finally:

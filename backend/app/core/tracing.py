@@ -295,7 +295,11 @@ class Span(Protocol):
         input: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
-    ) -> "Span": ...
+        prompt: Any = None,
+    ) -> "Span":
+        """``prompt``: a managed prompt's link (``ResolvedPrompt.link``, Day 25) on a generation; Langfuse
+        then counts the generation under that prompt version. None (a repo copy) links nothing."""
+        ...
 
     def record_exception(self, exc: BaseException) -> None: ...
 
@@ -308,6 +312,22 @@ class Span(Protocol):
 
 
 ScoreDataType = Literal["NUMERIC", "BOOLEAN", "CATEGORICAL"]
+
+# A prompt fetch runs in a background thread (core/prompts.py), never on a request; these only bound
+# how long that thread waits on Langfuse.
+PROMPT_FETCH_TIMEOUT_SECONDS = 5
+PROMPT_FETCH_RETRIES = 1
+
+
+@dataclass(frozen=True)
+class FetchedPrompt:
+    """A prompt version as Langfuse served it (Day 25), unchecked: core/prompts.py validates it against
+    the prompt's contract before anything uses it. ``link`` is the SDK object, for generation spans."""
+
+    text: Any
+    config: Any
+    version: Optional[int]
+    link: Any
 
 
 class Tracer(Protocol):
@@ -326,6 +346,7 @@ class Tracer(Protocol):
         input: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
+        prompt: Any = None,
     ) -> ContextManager["Span"]: ...
 
     def open_trace(
@@ -356,6 +377,12 @@ class Tracer(Protocol):
         exporter: the caller never waits on Langfuse, and a failure is swallowed (``guarded``)."""
         ...
 
+    def fetch_prompt(self, name: str, *, label: str) -> Optional[FetchedPrompt]:
+        """The version of prompt ``name`` that ``label`` points at, straight from Langfuse (a blocking
+        HTTP call: only core/prompts.py's background threads call it). None when tracing is off or the
+        fetch failed (missing prompt, network, auth); the failure is logged once per kind (``guarded``)."""
+        ...
+
     def flush(self) -> None: ...
 
     def shutdown(self) -> None: ...
@@ -384,6 +411,7 @@ class NoopSpan:
         input: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
+        prompt: Any = None,
     ) -> "NoopSpan":
         return self
 
@@ -419,6 +447,7 @@ class NoopTracer:
         input: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
+        prompt: Any = None,
     ) -> Iterator[NoopSpan]:
         yield NOOP_SPAN
 
@@ -451,6 +480,9 @@ class NoopTracer:
     ) -> None:
         return None
 
+    def fetch_prompt(self, name: str, *, label: str) -> Optional[FetchedPrompt]:
+        return None
+
     def flush(self) -> None:
         return None
 
@@ -472,13 +504,14 @@ def child_span(
     input: Any = None,
     metadata: Optional[Dict[str, Any]] = None,
     model: Optional[str] = None,
+    prompt: Any = None,
 ) -> Iterator[Span]:
     """An explicit child of ``parent`` that is always ended, recording how the block exited.
 
     Unlike ``Tracer.span`` it doesn't use the current context, so it may contain ``yield``s: an SSE
     generator resumes in a different copy of the context on every frame (The concept, Day 23 brief).
     """
-    span = parent.child(name, as_type=as_type, input=input, metadata=metadata, model=model)
+    span = parent.child(name, as_type=as_type, input=input, metadata=metadata, model=model, prompt=prompt)
     try:
         yield span
     except BaseException as exc:
@@ -531,9 +564,11 @@ class _LangfuseSpan:
         input: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
+        prompt: Any = None,
     ) -> Span:
         return guarded("span start", lambda: _LangfuseSpan(self._observation.start_observation(**_only_set(
             name=name, as_type=as_type, input=mask_payload(input), metadata=mask_payload(metadata), model=model,
+            prompt=prompt,
         ))), NOOP_SPAN)
 
     def record_exception(self, exc: BaseException) -> None:
@@ -574,6 +609,7 @@ class LangfuseTracer:
         metadata: Optional[Dict[str, Any]],
         model: Optional[str],
         end_on_exit: bool,
+        prompt: Any = None,
     ) -> Iterator[Span]:
         """The span is the current one inside the block, so spans started there nest under it."""
         stack = ExitStack()
@@ -581,7 +617,7 @@ class LangfuseTracer:
         def start() -> Span:
             return _LangfuseSpan(stack.enter_context(self._client.start_as_current_observation(**_only_set(
                 name=name, as_type=as_type, input=mask_payload(input), metadata=mask_payload(metadata),
-                model=model, end_on_exit=end_on_exit,
+                model=model, end_on_exit=end_on_exit, prompt=prompt,
             ))))
 
         handle: Span = guarded("span start", start, NOOP_SPAN)
@@ -609,9 +645,10 @@ class LangfuseTracer:
         input: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
+        prompt: Any = None,
     ) -> ContextManager[Span]:
         """A span that ends with the block; with no current span it starts a new trace."""
-        return self._current(name, as_type, input, metadata, model, end_on_exit=True)
+        return self._current(name, as_type, input, metadata, model, end_on_exit=True, prompt=prompt)
 
     def open_trace(
         self, name: str, *, input: Any = None, metadata: Optional[Dict[str, Any]] = None
@@ -675,6 +712,21 @@ class LangfuseTracer:
             trace_id=trace_id, name=name, value=value, score_id=score_id, data_type=data_type,
             comment=mask_text(str(self.content(comment))) if comment else None,
         )), None)
+
+    def fetch_prompt(self, name: str, *, label: str) -> Optional[FetchedPrompt]:
+        def fetch() -> FetchedPrompt:
+            # cache_ttl_seconds=0: core/prompts.py keeps its own cache with its own refresh rules, so the
+            # SDK's cache (whose cold start blocks and whose fallback isn't remembered) stays out of it.
+            prompt = self._client.get_prompt(
+                name, label=label, type="text", cache_ttl_seconds=0,
+                max_retries=PROMPT_FETCH_RETRIES, fetch_timeout_seconds=PROMPT_FETCH_TIMEOUT_SECONDS,
+            )
+            return FetchedPrompt(
+                text=getattr(prompt, "prompt", None), config=getattr(prompt, "config", None),
+                version=getattr(prompt, "version", None), link=prompt,
+            )
+
+        return guarded("fetching a prompt", fetch, None)
 
     def flush(self) -> None:
         guarded("flush", self._client.flush, None)

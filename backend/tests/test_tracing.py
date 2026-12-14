@@ -26,6 +26,7 @@ from app.core.tracing import (
     NOOP_TRACER,
     LangfuseTracer,
     build_tracer,
+    child_span,
     mask_payload,
     mask_text,
     omit_content,
@@ -428,3 +429,60 @@ def test_a_trace_records_the_request_id_and_the_request_logs_the_trace_id(make_t
     request_ids = [json.loads(v) for k, v in spans["guardrail"].attributes.items() if k.endswith("metadata.request_id")]
     assert request_ids == ["req-day25"]
     assert current_trace_id() == NO_TRACE_ID  # outside the request again
+
+
+# --- prompt management (Day 25) --------------------------------------------------------------------
+def _text_prompt(name: str, version: int, text: str) -> Any:
+    from langfuse.api import Prompt_Text
+    from langfuse.model import TextPromptClient
+
+    return TextPromptClient(Prompt_Text(
+        name=name, version=version, prompt=text, config={"k": "v"}, labels=["production"], tags=[],
+    ))
+
+
+def test_fetch_prompt_reads_text_config_and_version_without_the_sdk_cache(
+    make_tracer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracer, _ = make_tracer()
+    seen: Dict[str, Any] = {}
+
+    def get_prompt(name: str, **kwargs: Any) -> Any:
+        seen.update(kwargs, name=name)
+        return _text_prompt(name, 4, "Hello {{query}}")
+
+    monkeypatch.setattr(tracer._client, "get_prompt", get_prompt)
+    fetched = tracer.fetch_prompt("topic-classifier", label="experiment")
+
+    assert fetched is not None
+    assert (fetched.text, fetched.config, fetched.version) == ("Hello {{query}}", {"k": "v"}, 4)
+    assert seen["name"] == "topic-classifier" and seen["label"] == "experiment" and seen["type"] == "text"
+    assert seen["cache_ttl_seconds"] == 0  # core/prompts.py caches; the SDK's cold start would block
+
+
+def test_a_failed_prompt_fetch_returns_none(make_tracer: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    tracer, _ = make_tracer()
+
+    def get_prompt(name: str, **kwargs: Any) -> Any:
+        raise ConnectionError("langfuse unreachable")
+
+    monkeypatch.setattr(tracer._client, "get_prompt", get_prompt)
+    assert tracer.fetch_prompt("quiz", label="production") is None
+
+
+def test_a_generation_links_its_prompt_version(make_tracer: Any) -> None:
+    tracer, exporter = make_tracer()
+    link = _text_prompt("chat-answer", 3, "system text")
+    with tracer.open_trace("chat") as root:
+        pass
+    with child_span(root, "generation", as_type="generation", model="gemini-test", prompt=link):
+        pass
+    with tracer.span("extract_concepts", as_type="generation", prompt=None):  # a repo copy: no link
+        pass
+    root.end()
+    spans = finished(tracer, exporter)
+
+    linked = spans["generation"].attributes
+    assert linked["langfuse.observation.prompt.name"] == "chat-answer"
+    assert linked["langfuse.observation.prompt.version"] == 3
+    assert "langfuse.observation.prompt.name" not in spans["extract_concepts"].attributes

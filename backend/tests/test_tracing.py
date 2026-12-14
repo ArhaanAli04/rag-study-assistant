@@ -506,9 +506,12 @@ def test_a_prompt_missing_in_the_project_is_missing_and_logs_nothing_here(
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-def test_the_sdks_per_fetch_prompt_logs_are_dropped(make_tracer: Any, caplog: pytest.LogCaptureFixture) -> None:
+def test_the_sdks_per_fetch_prompt_logs_are_dropped(
+    make_tracer: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     make_tracer()  # installs the filter on the "langfuse" logger
     sdk_logger = logging.getLogger("langfuse")
+    monkeypatch.setattr(sdk_logger, "level", logging.INFO)  # scripts' tests quiet it; the filter is what's tested
     sdk_logger.warning("Prompt '%s' not found during refresh, evicting from cache.", "quiz-label:production")
     sdk_logger.error("Error while fetching prompt '%s': %s", "quiz-label:production", "timeout")
     sdk_logger.warning("Some other SDK warning")

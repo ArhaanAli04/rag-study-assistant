@@ -245,6 +245,10 @@ v0.5.0 checklist:
       four usage keys `input`, `input_cached_tokens`, `output`, `output_reasoning_tokens` (on 2026-12-14:
       $0.30 / $0.03 / $2.50 per 1M, reasoning at the output price). No custom entry is needed while it does;
       without a matching definition production traces show usage but no cost.
+- [ ] **Prompts in `rag-prod`** (Day 25, Prompts below): before the release PR merges, sync the release's
+      repo copies with `rag-prod`'s keys (`python -m scripts.sync_prompts`, then `--apply`). Without it
+      production serves the repo copies and logs one "not synced yet" warning per prompt: harmless, but
+      no generation is linked to a version.
 - [ ] Then `gh workflow run post-deploy.yml -f target=api-production`, one chat on production, and its
       trace in `rag-prod`.
 
@@ -267,6 +271,116 @@ passes no expectation until then, because v0.4.1's `/health` has no `tracing` fi
 Check the keys of the environment you're in, without printing them:
 `cd backend; python -m scripts.langfuse_check` (add `--last-trace` for the newest trace's span tree).
 
+## Prompts (Langfuse prompt management, Day 25)
+
+Five managed prompts: `chat-answer` (the system instruction, with the grounding directives, answer modes
+and closing line in its config), `topic-classifier`, `concept-extractor`, `quiz`, `quiz-project-rules`.
+Every service reads the version labelled `production` in its own project (`LANGFUSE_PROMPT_LABEL`, default
+`production`; no deployed service sets it). Fetches run in the background, never on a request; a prompt is
+refreshed once it is older than `LANGFUSE_PROMPT_CACHE_TTL` (60 s). Prompt fetches are not Langfuse units
+and have no rate limit (docs/briefs/day25.md, Risks).
+
+### Governance
+- **The repo copy is the source of truth**: `backend/app/generation/prompt_specs.py`, reviewed in a PR
+  like code. Langfuse holds copies of it.
+- **Only `scripts/sync_prompts.py` sets `production`.** It pushes committed text only (it refuses
+  uncommitted changes to the prompt module), creates one new version per changed prompt, and prints the
+  prompt, the version and the git commit; each version's commit message names that commit.
+- **The Langfuse UI is for experiments**: a version edited there gets another label (e.g. `experiment`),
+  read only by a dev shell that sets `LANGFUSE_PROMPT_LABEL`. Never move `production` in the UI.
+- **A prompt change that reaches production must have passed the generation eval**, as on Day 24: the
+  `before-…` / `after-…` runs on the eval project, judged, with the numbers in the PR. The eval always
+  renders the repo copies and records `prompt chat-answer version repo` in its results, so the result
+  belongs to the commit.
+
+### Changing a prompt
+1. Edit `prompt_specs.py` on a feature branch. `tests/test_prompts.py` checks each prompt's contract
+   (the strings code depends on: the strict refusal, `NOT_COVERED`, the concept-map JSON keys, the quiz
+   line format, the variables) and pins the rendered text (`tests/samples/prompts_frozen_day24.json`:
+   update it on purpose, in the same PR, when the wording changes).
+2. Run the generation eval before and after; numbers in the PR.
+3. Merge into `develop`. Then sync `rag-staging` (commands below) and check one staging chat's trace links
+   the new version.
+4. At the release, sync `rag-prod` (v0.5.0 checklist above; every release after it).
+
+Sync the project whose keys the shell has. **`rag-dev`** (keys in `.env`), from the repo root:
+```powershell
+cd backend
+python -m scripts.sync_prompts
+python -m scripts.sync_prompts --apply
+cd ..
+```
+**`rag-staging` / `rag-prod`**: their keys never go into `.env`. Type them into hidden prompts for this
+shell only (real environment variables win over `.env`), then remove them:
+```powershell
+$pk = Read-Host "rag-staging PUBLIC key (pk-lf-...)"
+$sk = Read-Host "rag-staging SECRET key (sk-lf-...)" -AsSecureString
+$env:LANGFUSE_PUBLIC_KEY = $pk
+$env:LANGFUSE_SECRET_KEY = [System.Net.NetworkCredential]::new("", $sk).Password
+$env:LANGFUSE_ENVIRONMENT = "staging"
+Remove-Variable pk, sk
+cd backend
+python -m scripts.sync_prompts
+python -m scripts.sync_prompts --apply
+cd ..
+Remove-Item Env:LANGFUSE_PUBLIC_KEY, Env:LANGFUSE_SECRET_KEY, Env:LANGFUSE_ENVIRONMENT
+```
+The first line of the output names the project (`Langfuse project rag-staging …`): stop if it isn't the
+one you meant.
+
+### Rolling back a prompt
+- Normal: revert the commit, merge, sync. The sync creates a new version equal to the old text.
+- Emergency (a bad wording live, no time for a PR): in the Langfuse UI move `production` back to the
+  previous version. Every instance serves it within the TTL (60 s) plus one refresh. Record it in the
+  next brief, and bring the repo back in line (revert + sync) the same day: until then the app logs
+  "differs from the repo copy" once per version.
+
+### What the logs mean
+- `Prompt X has no version labelled production in this Langfuse project (not synced yet …)`: once per
+  prompt per outage; the repo copy is served. Run the sync for that project.
+- `Prompt X could not be fetched from Langfuse (error)`: network / auth / Langfuse down; the last good
+  version (or the repo copy) is served; Langfuse is asked again after 60 s.
+- `Prompt X version N … breaks its contract, serving the repo copy: <problems>`: someone edited a version
+  that drops something code depends on; once per version. Fix the version or move the label back.
+- `Prompt X version N … differs from the repo copy`: what is served isn't what the repo holds (synced
+  from another commit, or edited in the UI). Expected for an `experiment` label; on `production` it means
+  the governance rule was bypassed or a sync is missing.
+- Each generation span records `prompt_name`, `prompt_version` (`repo` for a repo copy) and
+  `prompt_source`; a Langfuse version is also linked (`langfuse_check --last-trace` prints
+  `| prompt chat-answer v3`).
+
+## Logs (JSON, Day 25)
+
+The Docker image sets `LOG_FORMAT=json` (Render staging and production, compose): one object per line,
+`{"ts", "level", "logger", "message", "request_id", "trace_id"}` plus `exc_type` for an exception (its
+class only: never the traceback). The venv keeps text: `… - [request_id] [trace_id] - message`. G8
+redaction runs first: JWTs, `*token=` parameters and emails are replaced in both formats.
+
+- `request_id` is the response's `X-Request-ID` header (the client's, if it sent a safe one); `-` outside a
+  request. `trace_id` is the Langfuse trace of that request, from the moment it opens (so a route's first
+  line can show `-`); `-` when the request has no trace or tracing is off.
+- **From a log line to its trace**: Langfuse → the environment's project → Traces → search the
+  `trace_id`.
+- **From a trace to its log lines**: the trace's metadata has `request_id`; search it in Render → the
+  service → Logs.
+
+## Dashboards (Langfuse, Day 25)
+
+One dashboard named **Operations** per project (`rag-dev`, `rag-staging`; `rag-prod` at v0.5.0), built in
+the Langfuse UI (Dashboards → New dashboard → Add widget; there is no API for it). Costs are notional:
+Gemini's free tier costs $0, the numbers are what the tokens would cost at paid-tier prices.
+
+| Widget | View | Metric / aggregation | Filter | Breakdown | Chart |
+|---|---|---|---|---|---|
+| Chat latency p50 / p95 | Traces | latency, p50 and p95 | name = `chat` | time (day) | line |
+| Time to first token | Observations | time to first token, p50 and p95 | name = `generation` | time (day) | line |
+| Errors | Traces | count | name = `chat` | level, time (day) | stacked bar (ERROR share = error rate; counts beside it) |
+| Cost per day (notional) | Observations | total cost, sum | type = generation | time (day) | bar |
+| Thumbs-up ratio | Scores | `user_feedback` value, average (1 = up, 0 = down), and count | name = `user_feedback` | time (day) | line + number |
+| Per prompt version | Prompts → a prompt → Metrics (built in) | latency, tokens, cost, scores per version | — | version | — |
+
+Read a ratio with its count: three thumbs in a day make a 33% swing.
+
 ## Commands
 
 ```powershell
@@ -278,5 +392,6 @@ gh workflow run post-deploy.yml -f target=api-staging     # smoke what staging r
 gh workflow run post-deploy.yml -f target=api-production  # /health of production now (any commit)
 gh issue list --label deploy-check                    # open deploy problems
 gh release list --limit 5
-cd backend; python -m scripts.langfuse_check --last-trace   # Langfuse keys + newest trace (names, types, ms only)
+cd backend; python -m scripts.langfuse_check --last-trace   # Langfuse keys + newest trace (names, types, ms, usage, linked prompt)
+cd backend; python -m scripts.sync_prompts                  # repo prompts vs production in this shell's project (dry run; --apply pushes)
 ```

@@ -330,3 +330,143 @@ bad wording can now reach users without a PR, which is why the contract check ex
   are unlinked. Accepted (Decision 3).
 - Open question: is `topic-classifier` UPPERCASE a fine visible marker for the relabel verify, or would you
   prefer a change to `chat-answer` (e.g. a fixed sign-off line)?
+
+## Owner steps (checkpoint 4)
+
+Rules for every step: one command per line, run from the repo root unless a step says otherwise. Langfuse
+keys come only from `.env` (`rag-dev`) or from hidden prompts (`rag-staging`, after the merge); never
+paste a key anywhere. Everything the steps ask you to paste back holds no secret: project and prompt
+names, versions, ids, timings, one JSON log line whose message is a path.
+
+Before step 1, nothing else is needed: `.env` already has the `rag-dev` keys (Day 23).
+
+### Step 1 — sync `rag-dev` (terminal 2)
+```powershell
+.\venv\Scripts\Activate.ps1
+cd backend
+python -m scripts.sync_prompts
+python -m scripts.sync_prompts --apply
+python -m scripts.sync_prompts
+cd ..
+```
+Expected: the first run says `Langfuse project rag-dev …`, five `missing` lines and `Dry run: 5 to push`;
+`--apply` prints five `… -> created v1, labelled production, from commit <sha>`; the last run, five
+`unchanged (production v1 is the repo copy)`.
+**Paste back:** the output of all three runs.
+
+### Step 2 — one chat on the synced prompts, JSON logs (terminal 1, then terminal 2)
+Terminal 1:
+```powershell
+docker compose up -d postgres redis
+docker compose up -d --no-deps frontend
+docker compose stop backend
+.\venv\Scripts\Activate.ps1
+$env:WEB_SEARCH_ENABLED = "false"
+$env:LOG_FORMAT = "json"
+cd backend
+uvicorn app.main:app --port 8000
+```
+Wait for the JSON line with `Application startup complete`. In the browser (http://localhost:3000): log in
+with the Day 24 live-check account, open a **new chat**, ask one question about `DL_Unit5_RNN.pdf`, wait
+for the answer.
+
+Terminal 2:
+```powershell
+cd backend
+python -m scripts.langfuse_check --last-trace
+cd ..
+```
+Expected: the tree's `topic_tagging` line ends `| prompt topic-classifier v1`, the `generation` line ends
+`| prompt chat-answer v1`, and the first line ends `trace id <32 hex>`.
+**Paste back:**
+- terminal 2's output;
+- from terminal 1, the one JSON line whose `message` starts with `REQ GET /chat/stream` (its `trace_id`
+  must equal the trace id above);
+- `prompt warnings in terminal 1: none` — or every terminal-1 line whose message starts with `Prompt `.
+
+Leave uvicorn running.
+
+### Step 3 — relabel without a deploy: uppercase topics on `rag-dev`
+3a. Langfuse → `rag-dev` → Prompts → `topic-classifier` → version 1 → add the label `experiment` (keep
+`production` on it).
+
+3b. Terminal 1: stop uvicorn with Ctrl+C, then:
+```powershell
+$env:LANGFUSE_PROMPT_LABEL = "experiment"
+$env:LANGFUSE_PROMPT_CACHE_TTL = "5"
+uvicorn app.main:app --port 8000
+```
+Expected at startup: four WARNING lines `Prompt chat-answer / concept-extractor / quiz / quiz-project-rules
+has no version labelled experiment …` (only `topic-classifier` has that label; the others serve their repo
+copies). That is also the live check of "one warning per prompt".
+
+3c. Browser: a **new chat**, ask "What is gradient descent?". The sidebar topic tag is in normal case
+(e.g. `Machine Learning`).
+
+3d. Langfuse → `topic-classifier` → **New version**: keep the text, and in the `Rules:` list add one line
+after `- Be specific but concise`:
+`- Write the category name in UPPERCASE letters`
+Labels for the new version: **never `production`** (if the dialog has a "production" checkbox, leave it
+unticked). Save: it becomes version 2. Then open version 2 and add the label `experiment` (if the dialog
+already let you set it, skip this); the label moves off version 1.
+
+3e. Wait 15 seconds. Browser: a **new chat**, ask "What is backpropagation?". If its tag is still in
+normal case, open **one more new chat** and ask "What is a hash table?": the first request after the TTL
+starts the background refresh and is answered with the old version (stale-while-revalidate). The tag is
+now UPPERCASE (e.g. `DEEP LEARNING`). No restart, no deploy.
+
+3f. Terminal 2:
+```powershell
+cd backend
+python -m scripts.langfuse_check --last-trace
+cd ..
+```
+**Paste back:**
+- the topic tag text from 3c and the UPPERCASE one from 3e, as the sidebar shows them;
+- terminal 2's `topic_tagging` line (expected: `| prompt topic-classifier v2`);
+- every terminal-1 line whose message starts with `Prompt ` (expected: the four from 3b plus one
+  `Prompt topic-classifier version 2 (label experiment) differs from the repo copy`).
+
+### Step 4 — revert, and confirm topic tags are back to normal
+4a. Langfuse → `topic-classifier` → version 1 → add the label `experiment` again (it moves off version 2).
+Check the prompt's version list: v1 has `production` and `experiment`, v2 has no label.
+
+4b. Wait 15 seconds. Browser: a **new chat**, ask "What is gradient descent?"; if the tag is still
+UPPERCASE, one more new chat ("What is a linked list?"). The tag is back to normal case.
+
+4c. Terminal 2:
+```powershell
+cd backend
+python -m scripts.langfuse_check --last-trace
+cd ..
+```
+4d. Terminal 1: stop uvicorn with Ctrl+C, then:
+```powershell
+Remove-Item Env:LANGFUSE_PROMPT_LABEL
+Remove-Item Env:LANGFUSE_PROMPT_CACHE_TTL
+Remove-Item Env:LOG_FORMAT
+Remove-Item Env:WEB_SEARCH_ENABLED
+cd ..
+docker compose up -d backend
+```
+**Paste back:**
+- the normal-case topic tag from 4b;
+- terminal 2's `topic_tagging` line (expected: `| prompt topic-classifier v1`);
+- one line: `topic-classifier labels: v1 production + experiment, v2 none`.
+The chats from steps 3–4 can be deleted from the sidebar afterwards; nothing else keeps the UPPERCASE tags.
+
+### Step 5 — the Operations dashboard in `rag-dev`
+Build it from the table in `docs/runbooks/deploy.md`, "Dashboards (Langfuse, Day 25)": Langfuse → `rag-dev`
+→ Dashboards → New dashboard `Operations` → Add widget, five widgets (the sixth row is the built-in
+Metrics tab of each prompt: open `chat-answer` → Metrics and check it lists v1).
+**Paste back:** the five widget titles as created, `chat-answer Metrics shows v1: yes/no`, and for any
+widget the UI couldn't build as specified, what you did instead (I'll update the runbook to match).
+
+### After the merge into `develop` (with checkpoint 5)
+Sync `rag-staging` with the hidden-prompt commands in the runbook ("Prompts", Changing a prompt), check
+the staging smoke still PASSES (`gh run list --workflow post-deploy.yml --limit 3`), and build the same
+dashboard in `rag-staging`.
+
+Not run live (covered by tests): the outage check (wrong host → repo copies, one warning per prompt, no
+added latency: `test_prompts.py` slow-Langfuse and missing-prompt tests) and the broken-version check
+(`test_a_broken_version_is_rejected_once_and_the_repo_copy_served`, `test_a_check_that_raises_…`).

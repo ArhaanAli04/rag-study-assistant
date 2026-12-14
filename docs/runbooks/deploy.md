@@ -240,9 +240,11 @@ v0.5.0 checklist:
       Otherwise the release fails its own `/health` check the moment production is traced.
       (`grep -rn "expect-tracing" .github backend/scripts` lists them; the tests in `test_smoke.py` pass
       either value explicitly and need no change.)
-- [ ] Langfuse → `rag-prod` → Settings → Models: the `gemini-3.5-flash-lite` definition, as in `rag-dev`
-      and `rag-staging` (match `(?i)^gemini-3\.5-flash-lite$`; prices for `input`, `input_cached_tokens`,
-      `output`, `output_reasoning_tokens` = output). Without it production traces show usage but no cost.
+- [ ] Langfuse → `rag-prod` → Settings → Models: confirm Langfuse's built-in `gemini-3.5-flash-lite`
+      definition (maintained by Langfuse, pattern `(?i)^(google(ai)?/)?(gemini-3.5-flash-lite)$`) covers the
+      four usage keys `input`, `input_cached_tokens`, `output`, `output_reasoning_tokens` (on 2026-12-14:
+      $0.30 / $0.03 / $2.50 per 1M, reasoning at the output price). No custom entry is needed while it does;
+      without a matching definition production traces show usage but no cost.
 - [ ] Then `gh workflow run post-deploy.yml -f target=api-production`, one chat on production, and its
       trace in `rag-prod`.
 
@@ -252,7 +254,8 @@ carries Gemini's token counts as Langfuse usage, in exclusive buckets: `input` (
 call whose usage never arrived (a stream that failed or was closed by a disconnect, a response without
 counts) has no usage and metadata `usage: unknown`, never zeros. Quizzes aren't traced: their counts are
 only in the log (`Gemini usage quiz (…)`, logger `rag_assistant.usage`, counts only). Cost needs a model
-definition in each Langfuse project that prices exactly these four keys (Decision 3A, docs/briefs/day24.md);
+definition in each Langfuse project that prices exactly these four keys (Decision 3A, docs/briefs/day24.md;
+Langfuse's built-in `gemini-3.5-flash-lite` definition does, checked 2026-12-14);
 costs are notional (the free tier costs $0).
 
 **`/health` reports the tracer** (Day 24): `{"status", "commit", "tracing": "on"|"off"}`. `on` means the

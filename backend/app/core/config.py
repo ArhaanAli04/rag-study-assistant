@@ -88,6 +88,11 @@ class Settings(BaseSettings):
     # scores, counts and timings, and each content field becomes its length.
     LANGFUSE_CAPTURE_CONTENT: bool = False
 
+    # Day 25: "json" = one object per line (ts, level, logger, message, request_id, trace_id), what the
+    # Docker image sets for Render; "text" keeps the venv console readable. Literal, so a typo fails
+    # startup instead of silently logging text.
+    LOG_FORMAT: Literal["text", "json"] = "text"
+
     # Windows installs tesseract outside PATH, so the host .env points at the .exe. Unset,
     # pytesseract finds `tesseract` on PATH; the Docker image sets /usr/bin/tesseract anyway.
     TESSERACT_PATH: str | None = None

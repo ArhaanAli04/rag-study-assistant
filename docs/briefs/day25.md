@@ -1,0 +1,324 @@
+# Day 25 — Prompt management, structured logs and dashboards
+Date: 2026-12-14 · Phase 8 — Observability with Langfuse · Items: none (follows O1 / CO4)
+Branch: feature/day25-prompts-dashboards
+
+> Reminder: **Render hours check is due Monday 2026-12-15** (Current Status). Not part of today.
+> Day 24 carry-over, confirmed by the owner 2026-12-14: staging smoke run 49094212201 PASSED on commit
+> `ff0d90d` (schema at revision `7987fdd4542d`): "health ok, commit ff0d90d, tracing on". No price entry
+> needed in `rag-staging`: Langfuse's maintained `gemini-3.5-flash-lite` definition (pattern
+> `(?i)^(google(ai)?/)?(gemini-3.5-flash-lite)$`) already prices `input`, `input_cached_tokens`, `output`,
+> `output_reasoning_tokens` at $0.30 / $0.03 / $2.50 per 1M (matches rag-dev's $0.00078 for 859 in / 209
+> out). deploy.md's v0.5.0 step and the Day 24 record are corrected in checkpoint 1.
+
+## Approval (2026-12-14)
+
+Decisions 1A, 3A, 4A, 5A approved. Decision 2 changed to **B** (reasoning under Decision 2). Relabel
+check: uppercase topics on `rag-dev`, reverted after. Additions required by the owner:
+1. **Governance** — the repo copy is the source of truth. `scripts/sync_prompts.py` pushes committed
+   prompts and is the **only** thing that sets the `production` label; it prints prompt, version and git
+   commit. UI edits go only on non-production labels, for experiments. A prompt change that reaches
+   production must have passed the generation eval as on Day 24. Written into the runbook (checkpoint 4).
+2. **Caching** — a Langfuse-served `chat-answer` keeps the system instruction constant; per-turn values
+   only in the final user turn. Test: the compiled system instruction is identical across turns, grounding
+   levels and modes, also when it comes from a (fake) Langfuse version (checkpoint 3).
+3. **G8 in JSON logs** — redaction applies to the JSON output; test that a token and an email in a message
+   are redacted in the JSON line (checkpoint 1). Note: today's G8 filter redacts JWTs and `*token=`
+   parameters, not emails (emails are masked only in traces, `core/tracing.py`). Adding email redaction to
+   the log filter is the smallest change that makes this test true; it applies to text logs too.
+4. **Eval provenance** — the eval renders the repo copies and records prompt name + version (`repo`) in
+   its results meta (checkpoint 3).
+
+## Scope
+
+1. **Prompts in Langfuse prompt management.** The chat answer prompt (system instruction + grounding
+   directives + answer modes), the topic classifier, the concept extractor and the quiz prompts become
+   versioned Langfuse prompts with `production` / `staging` labels. Local copies in the repo keep the app
+   working when Langfuse is unreachable, slow, or serves a broken version.
+2. **Generations linked to prompt versions**, so Langfuse can compare latency, tokens, cost and scores
+   (thumbs, `failed_query`) per version.
+3. **Request-ID middleware** — *already done* (Day 7, `core/request_id.py`). What is left: **JSON logs**
+   carrying `request_id` and `trace_id`, and the request id on the trace (Day 23's docstring says traces
+   carry it; they don't — no `request_id` anywhere under `services/` or `core/tracing.py`).
+4. **Dashboards** in Langfuse: latency p50/p95, error rate, cost per day (notional), thumbs-up ratio. Built
+   by the owner in the Langfuse UI from a spec in the runbook (there is no API to create them).
+5. **Verify:** moving a label in Langfuse changes behaviour without a deploy, after the cache TTL.
+
+Not in scope: `generate_followups` / `verify_answer` (no callers; G2 owns `verify_answer`), the eval
+judge's prompts (the eval must measure the repo, not whatever Langfuse serves), quiz tracing beyond what
+linking needs (Decision 4).
+
+## Current behavior
+
+- **Prompts are Python strings in four places.** `generation/llm_client.py:20` `SYSTEM_INSTRUCTION`,
+  `:45` `GROUNDING_DIRECTIVES`, `:130` `_mode_instructions`, `:151` `_turn_rules` (CO4 shape: one constant
+  system instruction + per-turn rules last). `generation/topic_classifier.py:30` (f-string with the query).
+  `generation/concept_extractor.py:118` `_build_extraction_prompt` (topic, numbered context, limits, a JSON
+  schema with literal braces). `services/quiz_service.py:44` `build_quiz_prompt` (two format variants) and
+  `:101` `build_project_quiz_prompt` (source rules, `NOT_COVERED`, fenced passages). Changing any wording
+  needs a PR, CI and a deploy (release.yml for production).
+- **Code depends on exact strings in them.** `STRICT_REFUSAL` (pinned by `test_answer_preparation.py`),
+  `NOT_COVERED` (`quiz_service.py:185` checks the reply), the concept JSON keys (`off_topic`, `source_ids`,
+  parsed in `concept_extractor.py`), the quiz line format (parsed by `QuizDisplay.js`).
+- **Generation spans exist but carry no prompt.** `chat_pipeline.py:441` (`generation`),
+  `:282` (`topic_tagging`), `concept_map_service.py:145` (`extract_concepts`); the quiz has no trace
+  (dropped Day 23). `_LangfuseSpan.child` / `LangfuseTracer._current` (`core/tracing.py:526`, `:569`) pass no
+  `prompt=`.
+- **Logs are text.** `core/logging.py:115`: `asctime - level - name - [request_id] - message`, on a
+  rotating file and the console (Render keeps the console). No trace id. uvicorn's own handlers keep
+  uvicorn's format (`install_log_redaction` only adds filters to them).
+- **Request id.** `RequestIdMiddleware` (`core/request_id.py:35`, outermost, pure ASGI) sets a ContextVar
+  for the whole request including the SSE stream; `X-Request-ID` echoed. Traces never record it.
+- **Dashboards.** None. Day 24 added usage + notional cost and the `user_feedback` / `failed_query` scores;
+  nothing charts them.
+
+## Why it matters
+
+1. **Prompts.** A wording fix (say the strict refusal is too abrupt) today means branch → PR → CI → merge →
+   release → deploy, and there is no record tying an answer to the wording that produced it beyond the git
+   commit in `release`. Rolling back a bad wording is another deploy.
+2. **Linking.** Without the link, "did v3 of the answer prompt get more thumbs-down than v2?" can't be
+   asked; Day 24's scores sit on traces that don't say which prompt they used.
+3. **Logs.** A user reports an error at 14:02. Render's log view is plain text search; the line that says
+   `Streaming LLM call failed` can be found, but not joined to its Langfuse trace (no trace id), and a
+   multi-line or comma-laden message can't be filtered by field. JSON with `request_id` + `trace_id` turns
+   "find the trace for this log line" into a copy-paste.
+4. **Dashboards.** Today, answering "is p95 latency worse since the release?" or "what does a day of chat
+   cost?" means opening traces one by one.
+5. **Verify.** If a label move doesn't take effect, prompt management is decoration.
+
+## The concept
+
+**Prompt management.** Prompts are configuration that changes more often than code and is tuned by
+looking at outputs, so production LLM systems keep them in a registry: each save is an immutable
+*version*; *labels* (`production`, `staging`, `latest`) are movable pointers to a version. The app asks
+for "the `production` version of `chat-answer`", so promoting or rolling back is a label move, not a
+deploy. The SDK caches prompts in process (Langfuse: 60 s TTL by default) and refreshes stale entries in a
+background thread (stale-while-revalidate), so after the first fetch a lookup costs no network round trip.
+Pitfalls, each handled below:
+- **Cold start blocks.** The very first `get_prompt` for a name, with nothing cached, is a synchronous
+  HTTP call (5 s timeout, retries). On a chat path that is user-visible latency.
+- **Outage behaviour.** If that fetch fails and a fallback is given, the SDK returns the fallback but
+  caches nothing, so every later request tries the network again and waits for the timeout. A registry
+  needs its own "Langfuse is down, don't ask again for a while" memory.
+- **Contracts.** Code parses what a prompt makes the model emit (the refusal sentence, `NOT_COVERED`, the
+  JSON schema, the quiz format). A version edited in a web UI can silently break a parser. Treat a
+  fetched prompt as untrusted input: validate it against what the code needs, fall back if it fails.
+- **Drift.** Once Langfuse serves a prompt, editing the repo copy changes nothing in production until the
+  Langfuse version changes too. A sync step and a "served version differs from the repo copy" signal keep
+  the two honest.
+- **Templating and injection.** Langfuse templates use `{{variable}}`. Substitution must be single-pass
+  (user text containing `{{context}}` must not expand) and user content should be data in the final user
+  turn, never in the system instruction (G5, unchanged).
+- **Caching interplay (CO4).** The system instruction is the cacheable prefix. A label move changes it
+  once; Gemini's implicit cache warms again on the next turns. Fine — but never template per-turn values
+  into it.
+- **Evals.** An eval that fetched prompts from a registry would measure whatever the label points at
+  today. Ours renders the repo copies, so a result belongs to a commit.
+
+**Linking generations to prompts.** Langfuse stores `prompt.name` + `prompt.version` on a generation
+observation; the prompt's page then shows per-version metrics (latency, tokens, cost, scores of the traces
+those generations belong to). The SDK never links a fallback prompt (`is_fallback`), which is right: a
+local copy is not a Langfuse version.
+
+**Structured logging.** One JSON object per line (`ts`, `level`, `logger`, `message`, `request_id`,
+`trace_id`, and `exc_type` when there is an exception) can be parsed and filtered by field, by Render's
+log stream, `jq`, or a future log store. Correlation ids are the join keys: `request_id` ties together
+every line of one HTTP request (and the client's `X-Request-ID`), `trace_id` ties a line to its Langfuse
+trace. Pitfalls: (1) context propagation — Python's `contextvars` are copied into each threadpool call, so
+a value *set* inside one step of a streaming response is gone in the next; a mutable per-request holder set
+once at the top solves it, because every copy points at the same holder object; (2) never log secrets in
+fields either (the G8 redaction filter must run before formatting); (3) keep messages human-readable — JSON
+is for machines, so local dev keeps the text format.
+
+**Dashboards and the four golden signals.** Latency (p50 and p95 — the mean hides the slow tail),
+traffic, errors (rate, not count) and saturation; for LLM apps add cost and a quality signal (thumbs-up
+ratio). Pitfall: a ratio over a handful of events is noise; show the count next to it.
+
+## Decisions
+
+### 1. How the chat prompt is split into Langfuse prompts
+- **A — One `chat-answer` prompt:** its text is the system instruction; its `config` JSON holds the turn
+  rules (header, the three grounding directives, the three answer modes, the closing line). One version
+  covers all chat wording, so each chat generation links to exactly the prompt that shaped it; editing a
+  mode means editing JSON in the config field, which is less pleasant in the UI.
+- **B — Separate prompts** (`chat-system`, `chat-turn-rules`, `chat-modes`): each editable as plain text,
+  but a generation links to one prompt only, so per-version comparison would cover only part of what the
+  model saw.
+- **Recommendation:** A. "Compare scores per version" (bullet 2) only means something if the version
+  identifies all the wording.
+
+### 2. Which label each environment reads
+- **A — `LANGFUSE_PROMPT_LABEL` setting:** default `production`; staging (`render.yaml`) reads `staging`.
+  Each environment's Langfuse project holds its own copies (separate projects since Day 23); a candidate is
+  labelled `staging` in `rag-staging`, checked there, then synced to `rag-prod` as `production` at a release.
+- **B — Every environment reads `production`** in its own project; the `staging` label exists only as a
+  marker. Simpler, but then "staging" means nothing to the running app.
+- **Recommendation:** A. It is what the timeline's two labels are for, and a dev shell can point at
+  `staging` to try a candidate locally.
+- **Owner decision: B.** A doesn't survive the owner's point: the three Langfuse projects already separate
+  environments, so a `staging` label inside `rag-staging` only duplicates what the project says, and with
+  the governance rule (only the sync script sets `production`) it would be a second label to keep in step.
+  Kept from A, as the experiment path: the setting `LANGFUSE_PROMPT_LABEL` stays, default `production`,
+  set on **no** deployed service (`render.yaml` unchanged). Only a dev shell overrides it (e.g.
+  `experiment`) to try a UI-edited version, which is also how the relabel check runs without touching
+  `production`: `rag-dev` reads `experiment`, the owner moves `experiment` from v1 to the uppercase v2 in
+  the UI, behaviour changes without a restart, then moves it back.
+
+### 3. What happens when Langfuse is slow, down, or serves a broken prompt
+- **A — Never block a request; validate; local copy otherwise.** A registry warms every prompt in a
+  background thread at startup; until a name is cached, and whenever Langfuse failed in the last 60 s, the
+  request uses the repo copy. A fetched version must pass the prompt's contract (required `{{variables}}`,
+  required literals such as `STRICT_REFUSAL` / `NOT_COVERED` / `"off_topic"`, required config keys) or it is
+  rejected (WARNING once per name+version) and the repo copy is used. Spans record `prompt_source`
+  (`langfuse` / `local`) and, if rejected, why.
+- **B — The SDK's own fallback:** `get_prompt(..., fallback=local)` on the request path. Fewer lines, but
+  the first request per prompt per process waits on the network, an outage costs every request the fetch
+  timeout, and a broken version reaches the model.
+- **Recommendation:** A. The chat's latency and correctness can't depend on a third-party API answering.
+  Cost: the first requests after a deploy use the repo copy (unlinked) for a second or two.
+
+### 4. The quiz
+- **A — Manage the quiz prompts and give the quiz a minimal trace:** a `quiz` root with one `generation`
+  span (model, usage, counts, linked prompt; content-switched like the rest), so its version link exists.
+- **B — Manage the quiz prompts without a trace:** the wording is editable, but nothing links a quiz to a
+  version (Day 23 dropped quiz tracing; Day 46 rebuilds quizzes).
+- **Recommendation:** A — two spans, and the timeline names the quiz among the prompts whose versions should
+  be comparable. ~3 units per quiz on the Hobby plan.
+
+### 5. Log format switch
+- **A — `LOG_FORMAT` = `text` | `json`:** default `text` (venv, readable); the Dockerfile sets `json`, so
+  Render (staging and production) and compose get JSON with no dashboard step. Applied to our handlers and
+  to uvicorn's (`uvicorn`, `uvicorn.error`, `uvicorn.access`), so Render's stream is uniformly JSON.
+- **B — JSON everywhere:** one path, but reading the dev console gets worse for no benefit.
+- **Recommendation:** A. Formatter written with the standard library (`json`), no new dependency.
+
+## Plan
+
+No new dependencies (langfuse 5.3.0 already has prompt management; JSON logging is stdlib).
+
+### Checkpoint 1 — structured logs + request id on traces (≈ 8 file operations)
+- `backend/app/core/request_id.py`: a per-request `RequestContext` holder (`request_id`, `trace_id`) in the
+  ContextVar, set once by the middleware; `set_trace_id()` writes into the holder (survives the SSE
+  generator's thread hops); `current_request_id()` unchanged for callers.
+- `backend/app/core/logging.py`: `RequestIdFilter` also stamps `trace_id` (`-` outside a trace);
+  `JsonLogFormatter` (`ts` ISO-8601 UTC, `level`, `logger`, `message`, `request_id`, `trace_id`, `exc_type`
+  only — never the traceback text in JSON, same rule as spans); `setup_logging` picks the format from
+  settings and applies it to uvicorn's handlers too; redaction still runs first (it is a filter).
+- `backend/app/core/config.py` + `.env.example`: `LOG_FORMAT` (`text`|`json`, validated).
+- `Dockerfile`: `ENV LOG_FORMAT=json`.
+- `backend/app/core/tracing.py`: when a trace root starts, record its trace id in the request holder; every
+  trace gets `request_id` in its trace metadata (in `trace_attributes`, so all three roots get it).
+- Tests: `tests/test_logging.py` (extend or new `test_json_logs.py`): JSON shape, redaction still applied,
+  trace id visible on a line logged from a later stream step, `-` outside requests; a tracing test that the
+  root carries `request_id`; **G8 in JSON** (approval 3): a JWT, a `token=` parameter and an email in a
+  message come out redacted in the JSON line (email redaction added to `redact_secrets`).
+- Docs fix (owner, 2026-12-14): `docs/runbooks/deploy.md` v0.5.0 step → "confirm Langfuse's built-in
+  `gemini-3.5-flash-lite` definition covers the four usage keys"; a dated note in `docs/briefs/day24.md`.
+
+### Checkpoint 2 — the prompt registry (≈ 7 file operations)
+- `backend/app/core/prompts.py` (new): `PromptSpec` (name, type text, repo copy, variables, required
+  literals, required config keys), `render()` (single-pass `{{var}}`, only declared variables),
+  `ResolvedPrompt` (text, config, version or None, `source`, opaque link handle), `PromptRegistry`
+  (background warm-up, 60 s failure back-off, contract check, warn-once, drift flag = served text ≠ repo
+  copy), `LocalPrompts` (repo copies only — tests, eval, scripts).
+- `backend/app/core/tracing.py`: `Tracer.fetch_prompt(name, label, ttl)` (Langfuse: `get_prompt` guarded,
+  returns raw text + config + version + handle; Noop: None); `prompt=` on `span` / `child` / `child_span`,
+  passed to the SDK only for a Langfuse-sourced prompt.
+- `backend/app/core/config.py` + `.env.example`: `LANGFUSE_PROMPT_LABEL` (default `production`, set on no
+  deployed service — Decision 2B; a dev shell's experiment label), `LANGFUSE_PROMPT_CACHE_TTL` (default 60 s).
+- `backend/app/generation/prompt_specs.py` (new): the five specs with today's text moved verbatim —
+  `chat-answer` (+ config), `topic-classifier`, `concept-extractor`, `quiz` (+ config: difficulty texts, the
+  two format blocks), `quiz-project-rules`.
+- Tests: `tests/test_prompts.py` — render is single-pass, contract rejects (missing variable / literal /
+  config key), back-off, never blocks (fake tracer with a slow fetch), drift flag, Noop tracer → local.
+
+### Checkpoint 3 — wire prompts into the four call sites + linking (≈ 9 file operations)
+- `generation/llm_client.py`, `topic_classifier.py`, `concept_extractor.py`, `services/quiz_service.py`:
+  take the registry (constructor / argument), build from the resolved prompt; constants that code checks
+  (`STRICT_REFUSAL`, `NOT_COVERED`, `TURN_RULES_HEADER`) stay in code as the contract.
+- `services/chat_pipeline.py`, `concept_map_service.py`, `api/routes/quiz.py` (+ quiz trace, Decision 4):
+  generation spans get `prompt=` and metadata `prompt_name`, `prompt_version`, `prompt_source`.
+- `services/container.py` + `main.py` lifespan: one registry, warm-up started after `build_services()`.
+- `eval/` constructors: `LocalPrompts` (explicit); results meta (JSON + Markdown header) records each
+  prompt's name and version `repo` (approval 4).
+- **Caching test** (approval 2): with a fake Langfuse-served `chat-answer`, the system instruction is one
+  string across history lengths, all grounding levels and all modes, and equals the served text; per-turn
+  values appear only in the final user turn.
+- **Guarantee:** with repo copies, every prompt is byte-identical to today's — the existing pinned tests
+  (`test_answer_preparation.py`, `test_llm_modes.py`, quiz / concept tests) pass unchanged, plus one test per
+  prompt comparing against a frozen copy of today's output.
+
+### Checkpoint 4 — sync script, runbook, owner steps (≈ 4 file operations)
+- `backend/scripts/sync_prompts.py` (new): for the project whose keys the shell has, compare each repo copy
+  with the version under the label; dry run lists `same` / `differs` / `missing`; `--apply` creates a new
+  version labelled `production` (commit message = git short sha); prints prompt, version and commit for each
+  change. Refuses a dirty working tree for the prompt module (only committed text is pushed). Never prints
+  keys. It is the only thing that sets `production` (approval 1).
+- `docs/runbooks/deploy.md`: "Prompts" — governance (repo = source of truth; production only via the sync
+  script; UI edits only on non-production labels; a prompt change reaching production must pass the
+  generation eval as on Day 24), the flow (edit in repo → eval → PR → merge → sync each project; rollback =
+  revert commit + sync, or in an emergency move `production` back to the previous version and record it),
+  drift warning meaning; "Logs" (fields,
+  finding a trace from a log line), "Dashboards" (the widget spec below), release checklist line.
+- Owner steps (pasted output before I treat them as done): sync `rag-dev` (+ `rag-staging` after merge);
+  add label `experiment` to `topic-classifier` v1 in `rag-dev`; the relabel verify; build the dashboard in `rag-dev` (and `rag-staging`).
+
+Dashboard spec (one "Operations" dashboard per project):
+| Widget | Source | Measure | Filter / breakdown |
+|---|---|---|---|
+| Latency p50 / p95 | Traces | latency p50, p95, by day | name = `chat` |
+| Time to first token p50 / p95 | Observations | time-to-first-token | name = `generation` |
+| Error rate | Traces | count, by level, by day (ERROR ÷ total, with the counts shown) | name = `chat` |
+| Cost per day (notional) | Observations | total cost, by day | type = generation |
+| Thumbs-up ratio | Scores | average of `user_feedback` (0/1), by day, + count | — |
+| Per prompt version | Prompts page → Metrics (built in) | latency, tokens, cost, scores per version | — |
+
+### Checkpoint 5 — close-out
+Outcome, post 04 + post 9 material, learning notes; owner updates tracker / Current Status.
+
+## UI integration
+
+Backend-only — no user-visible change. Prompt management, structured logs and dashboards are operator
+tooling (Langfuse UI, Render logs). No endpoint, response field, status or flag changes; the `X-Request-ID`
+header already exists. The quiz trace (Decision 4) adds nothing to the response. A prompt edited in
+Langfuse changes answers, but through the same screens. One user-visible consequence to state honestly: a
+bad wording can now reach users without a PR, which is why the contract check exists.
+
+## Verification
+
+- Checkpoint tests above; whole suite on `rag_test` (657 today); `ruff check .`; `alembic check` unaffected
+  (no schema change).
+- **Byte-identical prompts** with repo copies (tests) ⇒ no eval re-run needed; the retrieval eval and
+  generation eval caches key on the prompt, so a spot run `--ids g-001,h-01,n-01 --label day25-smoke` must
+  be 100 % cache hits (0 Gemini calls) — that proves it on the eval path too.
+- **Local live check** (dev, web search off, `rag-dev` keys): after `sync_prompts --apply`,
+  a chat turn's `generation` span shows `chat-answer` v1 linked, `prompt_source: langfuse`; Docker logs are
+  JSON with matching `request_id` (= response header) and `trace_id` (= the trace's id).
+- **Relabel verify (timeline):** the dev shell runs with `LANGFUSE_PROMPT_LABEL=experiment`. In `rag-dev`,
+  create `topic-classifier` v2 asking for the category in UPPERCASE and move `experiment` to it (never
+  `production`); within ≤ 60 s (TTL) + one refresh, a new chat's sidebar topic is uppercase and its
+  `topic_tagging` span links v2 — no restart. Move `experiment` back to v1; confirm v1 returns.
+- **Outage check:** wrong `LANGFUSE_HOST` port in a local shell → app starts, chat answers with
+  `prompt_source: local`, one WARNING per name, no added latency (turn time within noise of a normal turn).
+- **Broken version check:** a `chat-answer` version without the refusal sentence, labelled `experiment` in `rag-dev` →
+  rejected, local copy used, WARNING names the version. Relabel back.
+- Staging after merge: smoke PASSED, `rag-staging` synced (`production`), one trace linked.
+
+## Risks & open questions
+
+- **Units on Langfuse Hobby (50K/month, shared).** Prompt fetches are API reads, not ingested
+  observations; I believe they don't count as units, but I haven't confirmed it — checked in checkpoint 4 on
+  the usage page after the live check, recorded either way. The quiz trace adds ~3 units per quiz.
+- **Drift.** After syncing, repo edits to a prompt don't reach production until synced. Mitigated by the
+  `differs` flag on spans and the sync script's dry run in the release checklist; still a new manual step.
+- **Production stays untraced until v0.5.0 (Day 32)** — so production keeps using the repo copies until
+  then (no keys → Noop → local). Nothing changes there today.
+- **Who can change prompts.** Anyone with access to the Langfuse project can now change what the model is
+  told, with no CI. Today that's only the owner; the contract check limits damage but can't judge wording.
+- **uvicorn access log in JSON.** Applying our formatter to uvicorn's handlers relies on uvicorn having
+  configured logging before `app.main` is imported (true today; `install_log_redaction` already relies on
+  it). The redundant access line stays (our `REQ …` line duplicates it); dropping one is out of scope.
+- **First requests after a deploy** use repo copies until the warm-up finishes (≈ 1 s); those generations
+  are unlinked. Accepted (Decision 3).
+- Open question: is `topic-classifier` UPPERCASE a fine visible marker for the relabel verify, or would you
+  prefer a change to `chat-answer` (e.g. a fixed sign-off line)?

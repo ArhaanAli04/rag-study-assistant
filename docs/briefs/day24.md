@@ -632,6 +632,12 @@ record + this brief), `72b3281` (1), `cb1fbe4` (2), `4b1a108` (3), `bb8ab12` (4)
    expected on", re-enter staging's Langfuse keys (runbook, Tracing).
 3. Langfuse → `rag-staging` → Settings → Models: the same `gemini-3.5-flash-lite` definition (match
    `(?i)^gemini-3\.5-flash-lite$`, the four usage keys at the same prices). `rag-prod` gets it at v0.5.0.
+   **Note 2026-12-14 (recorded Day 25):** not needed. Smoke run 49094212201 PASSED on `ff0d90d` (schema
+   `7987fdd4542d`, "tracing on"). Langfuse's own maintained `gemini-3.5-flash-lite` definition (pattern
+   `(?i)^(google(ai)?/)?(gemini-3.5-flash-lite)$`) already prices `input`, `input_cached_tokens`, `output`,
+   `output_reasoning_tokens` at $0.30 / $0.03 / $2.50 per 1M (it matches rag-dev's $0.00078 for 859 in / 209
+   out), so no custom entry was added in `rag-staging`; for `rag-prod` the v0.5.0 step is now "confirm the
+   built-in definition covers the four keys" (`docs/runbooks/deploy.md`).
 
 ### Numbers for the tracker (CO4)
 Generation eval before → after (61 q): faithfulness 0.914 → 0.939, strict 1.000 → 0.990 (g-020, judge noise),

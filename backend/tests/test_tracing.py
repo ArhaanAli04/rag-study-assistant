@@ -17,8 +17,8 @@ from pydantic import SecretStr
 
 from app.core import tracing
 from app.core.config import settings
+from app.core.logging import EMAIL_REDACTED
 from app.core.tracing import (
-    EMAIL_REDACTED,
     KEY_REDACTED,
     MAX_LIST_ITEMS,
     MAX_STRING_CHARS,
@@ -403,3 +403,28 @@ def test_trace_attributes_that_fail_still_run_the_block(
             ran.append("body")
     assert ran == ["body"]
     assert "trace attributes failed (RuntimeError)" in caplog.text
+
+
+def test_a_trace_records_the_request_id_and_the_request_logs_the_trace_id(make_tracer: Any) -> None:
+    # Day 25: the join both ways. The trace's metadata has the request id; the request's log lines
+    # (RequestIdFilter reads current_trace_id) have the trace id.
+    from app.core.request_id import NO_TRACE_ID, RequestContext, current_trace_id, request_context_var
+
+    tracer, exporter = make_tracer()
+    token = request_context_var.set(RequestContext(request_id="req-day25"))
+    try:
+        with tracer.open_trace("chat") as root:
+            with tracer.trace_attributes(user_id="42"):
+                with tracer.span("guardrail"):
+                    pass
+        root.end()
+        logged_trace_id = current_trace_id()
+    finally:
+        request_context_var.reset(token)
+    spans = finished(tracer, exporter)
+
+    assert logged_trace_id == root.trace_id and logged_trace_id != NO_TRACE_ID
+    # Langfuse v5 stores metadata values JSON-encoded.
+    request_ids = [json.loads(v) for k, v in spans["guardrail"].attributes.items() if k.endswith("metadata.request_id")]
+    assert request_ids == ["req-day25"]
+    assert current_trace_id() == NO_TRACE_ID  # outside the request again

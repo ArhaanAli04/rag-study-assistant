@@ -33,6 +33,7 @@ from opentelemetry.sdk.trace.export import SpanExporter
 
 from app.core.config import Settings
 from app.core.logging import redact_secrets
+from app.core.request_id import NO_REQUEST_ID, current_request_id, set_trace_id
 
 logger = logging.getLogger("rag_assistant.tracing")
 
@@ -48,12 +49,10 @@ MAX_DEPTH = 8
 # Langfuse drops a propagated trace attribute longer than this, with only a log line of its own.
 MAX_TRACE_ATTRIBUTE_CHARS = 200
 
-EMAIL_REDACTED = "[email redacted]"
 KEY_REDACTED = "[key redacted]"
 TOO_DEEP = "[nested too deep]"
 ARRAY_OMITTED = "[array omitted]"
 
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 # Gemini, Langfuse and Tavily key shapes: the keys this app holds.
 _KEY = re.compile(
     r"\b(?:AIza[0-9A-Za-z_-]{20,}|sk-lf-[0-9A-Za-z-]{8,}|pk-lf-[0-9A-Za-z-]{8,}|tvly-[0-9A-Za-z_-]{8,})"
@@ -61,7 +60,8 @@ _KEY = re.compile(
 
 
 def mask_text(text: str) -> str:
-    masked = _EMAIL.sub(EMAIL_REDACTED, _KEY.sub(KEY_REDACTED, redact_secrets(text)))
+    # redact_secrets covers JWTs, *token= parameters and emails (the log filter's rules, G8).
+    masked = _KEY.sub(KEY_REDACTED, redact_secrets(text))
     if len(masked) > MAX_STRING_CHARS:
         return f"{masked[:MAX_STRING_CHARS]}… [+{len(masked) - MAX_STRING_CHARS} chars]"
     return masked
@@ -585,6 +585,9 @@ class LangfuseTracer:
             ))))
 
         handle: Span = guarded("span start", start, NOOP_SPAN)
+        # Log lines of this request carry the trace id from here on (Day 25). Only the first trace of a
+        # request is kept, so a nested span (same trace) changes nothing.
+        set_trace_id(handle.trace_id)
         try:
             yield handle
         except BaseException as exc:
@@ -631,6 +634,11 @@ class LangfuseTracer:
         """Trace-level attributes (Users / Sessions views, filters) on the current span and every span
         started inside the block. Values are strings of at most 200 characters (Langfuse's limit)."""
         stack = ExitStack()
+
+        # The request id joins a trace to its log lines (Day 25); outside a request there is none.
+        request_id = current_request_id()
+        if request_id != NO_REQUEST_ID:
+            metadata = {**(metadata or {}), "request_id": request_id}
 
         def enter() -> None:
             propagated = None

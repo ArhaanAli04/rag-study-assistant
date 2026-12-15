@@ -1,0 +1,84 @@
+{
+  "$langfuseWidget": true,
+  "version": 2,
+  "name": "Chat trace latency (p50 / p95)",
+  "description": "Daily p50 and p95 latency of traces named \"chat\" (root observation latency, ms).",
+  "view": "observations",
+  "dimensions": [],
+  "metrics": [
+    {
+      "measure": "latency",
+      "agg": "p50"
+    },
+    {
+      "measure": "latency",
+      "agg": "p95"
+    }
+  ],
+  "filters": [
+    {
+      "column": "traceName",
+      "operator": "=",
+      "value": "chat",
+      "type": "string"
+    },
+    {
+      "type": "boolean",
+      "column": "isRootObservation",
+      "operator": "=",
+      "value": true
+    }
+  ],
+  "chartType": "LINE_TIME_SERIES",
+  "chartConfig": {
+    "type": "LINE_TIME_SERIES"
+  },
+  "minVersion": 2,
+  "definition": {
+    "schemaVersion": 1,
+    "kind": "multiQuery",
+    "config": {
+      "queries": [
+        {
+          "id": "A",
+          "label": "Chat traces",
+          "view": "observations",
+          "metrics": [
+            {
+              "measure": "latency",
+              "aggregation": "p50",
+              "id": "p50",
+              "label": "p50 latency"
+            },
+            {
+              "measure": "latency",
+              "aggregation": "p95",
+              "id": "p95",
+              "label": "p95 latency"
+            }
+          ],
+          "dimensions": [],
+          "filters": [
+            {
+              "column": "traceName",
+              "operator": "=",
+              "value": "chat",
+              "type": "string"
+            },
+            {
+              "type": "boolean",
+              "column": "isRootObservation",
+              "operator": "=",
+              "value": true
+            }
+          ]
+        }
+      ],
+      "display": {
+        "chartType": "LINE_TIME_SERIES"
+      },
+      "title": "Chat trace latency (p50 / p95)",
+      "description": "Daily p50 and p95 latency of traces named \"chat\" (root observation latency, ms)."
+    }
+  }
+}

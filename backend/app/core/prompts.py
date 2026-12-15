@@ -29,6 +29,8 @@ logger = logging.getLogger("rag_assistant.prompts")
 
 PromptSource = Literal["langfuse", "repo"]
 REPO_VERSION = "repo"
+# The label every deployed service reads; only scripts/sync_prompts.py sets it.
+PRODUCTION_LABEL = "production"
 # After a failed fetch, ask Langfuse again only after this long: an outage must not cost every request
 # (or every refresh) a fetch timeout.
 RETRY_AFTER_SECONDS = 60.0
@@ -335,9 +337,15 @@ class PromptRegistry:
 
     def _report_outage(self, name: str, unavailable: PromptUnavailable, serving_last_good: bool) -> None:
         if unavailable.reason == "missing":
+            # The sync script sets only `production`, so it is the fix only for that label; any other
+            # label (an experiment a dev shell reads) is set by hand in the Langfuse UI.
+            hint = (
+                "not synced yet: python -m scripts.sync_prompts --apply" if self._label == PRODUCTION_LABEL
+                else "add the label to a version in the Langfuse UI, or unset LANGFUSE_PROMPT_LABEL"
+            )
             logger.warning(
-                "Prompt %s has no version labelled %s in this Langfuse project (not synced yet: "
-                "python -m scripts.sync_prompts --apply); serving the repo copy", name, self._label,
+                "Prompt %s has no version labelled %s in this Langfuse project (%s); serving the repo copy",
+                name, self._label, hint,
             )
             return
         logger.warning(

@@ -1,0 +1,74 @@
+{
+  "$langfuseWidget": true,
+  "version": 2,
+  "name": "Time to first token (p50 / p95) – generation",
+  "description": "Daily p50 and p95 time to first token (ms) for observations named \"generation\".",
+  "view": "observations",
+  "dimensions": [],
+  "metrics": [
+    {
+      "measure": "timeToFirstToken",
+      "agg": "p50"
+    },
+    {
+      "measure": "timeToFirstToken",
+      "agg": "p95"
+    }
+  ],
+  "filters": [
+    {
+      "column": "name",
+      "operator": "=",
+      "value": "generation",
+      "type": "string"
+    }
+  ],
+  "chartType": "LINE_TIME_SERIES",
+  "chartConfig": {
+    "type": "LINE_TIME_SERIES"
+  },
+  "minVersion": 1,
+  "definition": {
+    "schemaVersion": 1,
+    "kind": "multiQuery",
+    "config": {
+      "queries": [
+        {
+          "id": "A",
+          "label": "generation",
+          "view": "observations",
+          "metrics": [
+            {
+              "measure": "timeToFirstToken",
+              "aggregation": "p50",
+              "id": "p50ttft",
+              "label": "p50 TTFT"
+            },
+            {
+              "measure": "timeToFirstToken",
+              "aggregation": "p95",
+              "id": "p95ttft",
+              "label": "p95 TTFT"
+            }
+          ],
+          "dimensions": [],
+          "filters": [
+            {
+              "column": "name",
+              "operator": "=",
+              "value": "generation",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "display": {
+        "chartType": "LINE_TIME_SERIES",
+        "legend": true,
+        "timeBuckets": "auto"
+      },
+      "title": "Time to first token (p50 / p95) – generation",
+      "description": "Daily p50 and p95 time to first token (ms) for observations named \"generation\"."
+    }
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "$langfuseWidget": true,
+  "version": 2,
+  "name": "User feedback: average & count per day",
+  "description": "Daily average value and count of scores named \"user_feedback\" (numeric/boolean).",
+  "view": "scores-numeric",
+  "dimensions": [],
+  "metrics": [
+    {
+      "measure": "value",
+      "agg": "avg"
+    },
+    {
+      "measure": "count",
+      "agg": "count"
+    }
+  ],
+  "filters": [
+    {
+      "column": "name",
+      "operator": "=",
+      "value": "user_feedback",
+      "type": "string"
+    }
+  ],
+  "chartType": "LINE_TIME_SERIES",
+  "chartConfig": {
+    "type": "LINE_TIME_SERIES"
+  },
+  "minVersion": 1,
+  "definition": {
+    "schemaVersion": 1,
+    "kind": "multiQuery",
+    "config": {
+      "queries": [
+        {
+          "id": "A",
+          "label": "user_feedback",
+          "view": "scores-numeric",
+          "metrics": [
+            {
+              "measure": "value",
+              "aggregation": "avg",
+              "id": "avgValue",
+              "label": "Average value"
+            },
+            {
+              "measure": "count",
+              "aggregation": "count",
+              "id": "count",
+              "label": "Count"
+            }
+          ],
+          "dimensions": [],
+          "filters": [
+            {
+              "column": "name",
+              "operator": "=",
+              "value": "user_feedback",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "display": {
+        "chartType": "LINE_TIME_SERIES",
+        "timeBuckets": "dashboard"
+      },
+      "title": "User feedback: average & count per day",
+      "description": "Daily average value and count of scores named \"user_feedback\" (numeric/boolean)."
+    }
+  }
+}

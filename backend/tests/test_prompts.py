@@ -404,6 +404,7 @@ def test_a_prompt_missing_in_the_project_warns_once_per_prompt_not_every_retry(
 
     missing = _warnings(caplog, "has no version labelled production")
     assert len(missing) == len(PROMPT_SPECS)
+    assert all("not synced yet: python -m scripts.sync_prompts --apply" in message for message in missing)
     assert {message.split()[1] for message in missing} == {spec.name for spec in PROMPT_SPECS}
     assert all(registry.get(spec.name).source == "repo" for spec in PROMPT_SPECS)
 
@@ -611,3 +612,18 @@ def test_a_check_that_raises_on_a_real_thread_leaves_no_thread_exception(
 
     assert escaped == []
     assert registry.get(ps.QUIZ).source == "repo"
+
+
+def test_a_missing_experiment_label_points_to_the_ui_not_the_sync(caplog: pytest.LogCaptureFixture) -> None:
+    # Owner, Day 25 step 3: the sync script only ever sets production, so it can't fix another label.
+    tracer, spawn = FakeTracer(), Deferred()
+    tracer.versions[ps.QUIZ] = PROMPT_MISSING
+    registry = PromptRegistry(
+        tracer, [SPECS[ps.QUIZ]], label="experiment", cache_ttl_seconds=60, spawn=spawn, clock=Clock(),
+    )
+    registry.warm()
+    spawn.run_all()
+
+    (message,) = _warnings(caplog, "has no version labelled experiment")
+    assert "add the label to a version in the Langfuse UI, or unset LANGFUSE_PROMPT_LABEL" in message
+    assert "sync_prompts" not in message

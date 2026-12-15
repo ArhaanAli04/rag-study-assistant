@@ -338,6 +338,9 @@ one you meant.
 ### What the logs mean
 - `Prompt X has no version labelled production in this Langfuse project (not synced yet …)`: once per
   prompt per outage; the repo copy is served. Run the sync for that project.
+- `Prompt X has no version labelled <other label> … (add the label to a version in the Langfuse UI, or
+  unset LANGFUSE_PROMPT_LABEL)`: a dev shell reads an experiment label that this prompt doesn't carry;
+  expected for every prompt you aren't experimenting on (the sync only ever sets `production`).
 - `Prompt X could not be fetched from Langfuse (error)`: network / auth / Langfuse down; the last good
   version (or the repo copy) is served; Langfuse is asked again after 60 s.
 - `Prompt X version N … breaks its contract, serving the repo copy: <problems>`: someone edited a version
@@ -366,20 +369,33 @@ redaction runs first: JWTs, `*token=` parameters and emails are replaced in both
 
 ## Dashboards (Langfuse, Day 25)
 
-One dashboard named **Operations** per project (`rag-dev`, `rag-staging`; `rag-prod` at v0.5.0), built in
-the Langfuse UI (Dashboards → New dashboard → Add widget; there is no API for it). Costs are notional:
-Gemini's free tier costs $0, the numbers are what the tokens would cost at paid-tier prices.
+One dashboard named **Operations** per project (`rag-dev` built 2026-12-15; `rag-staging` after the Day 25
+merge; `rag-prod` at v0.5.0). `rag-dev`'s was built with Langfuse's assistant (Halo), one sentence per
+widget, plus the error-rate widget by hand. Langfuse Cloud's dashboards run on its v4 data model: widgets
+query **observations** (a trace's latency is its root observation's; "count traces" is `uniq(trace_id)`),
+and new widgets can no longer use the old Traces view. Costs are notional: Gemini's free tier costs $0, the
+numbers are what the tokens would cost at paid-tier prices.
 
-| Widget | View | Metric / aggregation | Filter | Breakdown | Chart |
-|---|---|---|---|---|---|
-| Chat latency p50 / p95 | Traces | latency, p50 and p95 | name = `chat` | time (day) | line |
-| Time to first token | Observations | time to first token, p50 and p95 | name = `generation` | time (day) | line |
-| Errors | Traces | count | name = `chat` | level, time (day) | stacked bar (ERROR share = error rate; counts beside it) |
-| Cost per day (notional) | Observations | total cost, sum | type = generation | time (day) | bar |
-| Thumbs-up ratio | Scores | `user_feedback` value, average (1 = up, 0 = down), and count | name = `user_feedback` | time (day) | line + number |
-| Per prompt version | Prompts → a prompt → Metrics (built in) | latency, tokens, cost, scores per version | — | version | — |
+**The widget definitions are in the repo**, exported from `rag-dev` (`$langfuseWidget`, version 2; no project
+ids, URLs or keys): `docs/runbooks/dashboards/`. To build the dashboard in another project: Langfuse → that
+project → Dashboards → New dashboard `Operations`, then **drop each file onto the dashboard** (Langfuse:
+"To import a widget or dashboard JSON file exported from Langfuse, drop it onto a dashboard."). The files
+are also the exact spec if an import fails. A widget changed in the UI is exported again into the same
+file, in the same PR as anything that depends on it.
 
-Read a ratio with its count: three thumbs in a day make a 33% swing.
+| Widget (title) | File | Query (observations) | Measure, chart | How to read it |
+|---|---|---|---|---|
+| Chat trace latency (p50 / p95) | `chat-trace-latency.json` | trace name `chat`, root observation | latency p50, p95 per day; line | a turn's whole time, retrieval through the last token |
+| Time to first token (p50 / p95) – generation | `ttft.json` | name `generation` | time to first token p50, p95 per day; line | what the student waits before text appears |
+| Chat error rate (%) | `chat-error-rate.json` | A = name `chat`, root; B = A + level `ERROR` | `B.count / A.count * 100` per day; line | **the error rate per chat turn** (a failed turn ends its root `chat` span ERROR, Day 23; a refusal is WARNING, not counted) |
+| Chat observations by level per day | `chat-observations-by-level.json` | trace name `chat`, level not DEBUG | count by `level` per day; stacked bars | **span health, not an error rate**: a turn has 13–20 observations, and one failed turn adds ERROR on both its `generation` and its root. Use it to see *where* errors and warnings sit |
+| Generation cost per day | `generation-cost-per-day.json` | type `GENERATION` (chat, topic tags, concept maps, quizzes) | total cost, sum per day; bars | notional; 2026-12-13 ≈ $0.030 in `rag-dev` |
+| User feedback: average & count per day | `user-feedback.json` | scores (numeric view) named `user_feedback` | average (1 = up, 0 = down) and count per day; line | read the ratio with its count: on 2026-12-15 the average was 0 with n = 1 |
+| (built in) per prompt version | — | Prompts → a prompt → Metrics | latency, tokens, cost, scores per version | `chat-answer` lists v1 since the first sync |
+
+A multi-query widget (the error rate) can be authored only in the UI or through Langfuse's MCP server, not
+its REST API (https://langfuse.com/docs/metrics/features/custom-dashboards); importing its exported file
+works.
 
 ## Commands
 

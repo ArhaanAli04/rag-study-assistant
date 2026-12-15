@@ -334,8 +334,9 @@ bad wording can now reach users without a PR, which is why the contract check ex
 ## Owner steps (checkpoint 4)
 
 Rules for every step: one command per line, run from the repo root unless a step says otherwise. Langfuse
-keys come only from `.env` (`rag-dev`) or from hidden prompts (`rag-staging`, after the merge); never
-paste a key anywhere. Everything the steps ask you to paste back holds no secret: project and prompt
+keys come only from `.env` (`rag-dev`) or from hidden prompts (`rag-staging`, after the merge); the
+backend of steps 2–4 runs on the eval Gemini key from a hidden prompt, never `.env`'s production key;
+never paste a key anywhere. Everything the steps ask you to paste back holds no secret: project and prompt
 names, versions, ids, timings, one JSON log line whose message is a path.
 
 Before step 1, nothing else is needed: `.env` already has the `rag-dev` keys (Day 23).
@@ -363,9 +364,15 @@ docker compose stop backend
 .\venv\Scripts\Activate.ps1
 $env:WEB_SEARCH_ENABLED = "false"
 $env:LOG_FORMAT = "json"
+$k = Read-Host "EVAL Gemini key" -AsSecureString
+$env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new("", $k).Password
+Remove-Variable k
 cd backend
 uvicorn app.main:app --port 8000
 ```
+The backend runs on the **eval project's** Gemini key, typed into a hidden prompt for this shell only:
+local checks never use `.env`'s production key (owner's correction, 2026-12-15; a real environment
+variable wins over `.env`). Steps 3–4 reuse this shell, so the key stays set until step 4d removes it.
 Wait for the JSON line with `Application startup complete`. In the browser (http://localhost:3000): log in
 with the Day 24 live-check account, open a **new chat**, ask one question about `DL_Unit5_RNN.pdf`, wait
 for the answer.
@@ -446,6 +453,7 @@ Remove-Item Env:LANGFUSE_PROMPT_LABEL
 Remove-Item Env:LANGFUSE_PROMPT_CACHE_TTL
 Remove-Item Env:LOG_FORMAT
 Remove-Item Env:WEB_SEARCH_ENABLED
+Remove-Item Env:GEMINI_API_KEY
 cd ..
 docker compose up -d backend
 ```
@@ -470,3 +478,114 @@ dashboard in `rag-staging`.
 Not run live (covered by tests): the outage check (wrong host → repo copies, one warning per prompt, no
 added latency: `test_prompts.py` slow-Langfuse and missing-prompt tests) and the broken-version check
 (`test_a_broken_version_is_rejected_once_and_the_repo_copy_served`, `test_a_check_that_raises_…`).
+
+## Outcome
+
+Branch `feature/day25-prompts-dashboards`, PR #41 (draft into `develop`). Commits: `fc729b3` (checkpoint 1 +
+brief), `03a5d81` (2), `17ef46e` (3 + the `PromptContractError` fix + the smoke eval result), `a2abe49` (4),
+and the close-out commit (owner-step results, hint wording, dashboards section, this Outcome, posts, tracker,
+CLAUDE.md).
+
+### Files changed
+- Checkpoint 1 — structured logs, request id on traces:
+  - `backend/app/core/request_id.py`: a mutable per-request `RequestContext` (`request_id`, `trace_id`) in the
+    ContextVar; `set_trace_id` (first trace wins), `current_trace_id`.
+  - `backend/app/core/logging.py`: email redaction added to `redact_secrets` (G8); `RequestIdFilter` stamps
+    `trace_id`; `JsonLogFormatter` (`ts`, `level`, `logger`, `message`, `request_id`, `trace_id`, `exc_type`);
+    `LOG_FORMAT` picks text / JSON, JSON also on uvicorn's handlers.
+  - `backend/app/core/tracing.py`: a trace root records its id for the request's log lines; every trace gets
+    `request_id` in its metadata; email masking now comes from `redact_secrets`.
+  - `backend/app/core/config.py`, `.env.example`, `Dockerfile` (`ENV LOG_FORMAT=json`).
+  - `docs/runbooks/deploy.md` + `docs/briefs/day24.md`: the price-entry correction (Langfuse's built-in definition).
+  - Tests: `test_json_logs.py` (new), `test_log_redaction.py`, `test_tracing.py`.
+- Checkpoint 2 — the prompt registry:
+  - `backend/app/core/prompts.py` (new): `PromptSpec` / `ConfigRule` contracts, single-pass `render`,
+    `ResolvedPrompt`, `LocalPrompts`, `PromptRegistry` (background fetch, TTL refresh, 60 s back-off).
+  - `backend/app/generation/prompt_specs.py` (new): the five repo copies, moved verbatim, and their assemblers.
+  - `backend/app/core/tracing.py`: `FetchedPrompt`, `fetch_prompt`, `prompt=` link on spans.
+  - `config.py` / `.env.example`: `LANGFUSE_PROMPT_LABEL`, `LANGFUSE_PROMPT_CACHE_TTL`.
+  - Tests: `test_prompts.py` (new), `samples/prompts_frozen_day24.json` (today's prompts, frozen), `test_tracing.py`.
+- Checkpoint 3 — wiring and linking:
+  - `generation/llm_client.py`, `topic_classifier.py`, `concept_extractor.py`, `services/quiz_service.py`: render
+    the managed prompts; no copy of the wording left (re-exported names point at `prompt_specs`).
+  - `services/chat_pipeline.py`, `concept_map_service.py`, `answer_preparation.py`, `api/routes/quiz.py`:
+    generation spans link the version and record `prompt_name` / `prompt_version` / `prompt_source` /
+    `prompt_matches_repo`; each quiz is one trace (`quiz` → `generation`, counts only).
+  - `services/container.py` (`build_prompts`; prompts closed before the tracer), `main.py` (`warm()` at startup).
+  - `core/tracing.py`: `PromptUnavailable` (a 404 is `missing`, logged by nobody but the registry), a filter
+    for the SDK's per-fetch log lines; `core/prompts.py`: one warning per prompt per outage, `close()`,
+    `PromptContractError` / `accept_version` (a bad or unreadable version is a rejection, never a dead thread).
+  - `eval/generation/runner.py`: renders the repo copies explicitly and records `prompt chat-answer version repo`.
+  - Tests: `test_prompts.py`, `test_tracing.py`, `test_chat_tracing.py`, `test_container_close.py` (new).
+  - `backend/eval/results/2026-12-15-generation-gemini-3.5-flash-lite-day25-smoke.md` (evidence).
+- Checkpoint 4 — operator tooling:
+  - `backend/scripts/sync_prompts.py` (new): dry run / `--apply`, the only setter of `production`, committed
+    text only, prints prompt + version + commit; `test_sync_prompts.py` (new).
+  - `backend/scripts/langfuse_check.py`: `--last-trace` prints the linked prompt and the trace id; test updated.
+  - `docs/runbooks/deploy.md`: Prompts (governance, changing, syncing, rollback, log messages), Logs, Dashboards,
+    the v0.5.0 sync item.
+- Close-out:
+  - `backend/app/core/prompts.py`: the missing-label hint depends on the label (owner, step 3): `production`
+    → "not synced yet: python -m scripts.sync_prompts --apply"; any other → "add the label to a version in the
+    Langfuse UI, or unset LANGFUSE_PROMPT_LABEL"; test added.
+  - `docs/runbooks/deploy.md`: Dashboards rewritten to what was built; error-rate definition; the widget files.
+  - `docs/runbooks/dashboards/*.json` (new): the six Operations widgets exported from `rag-dev`.
+  - Render hours check (owner, 2026-12-15, the last scheduled look): 4.93 / 750 h, pipeline 9 / 500 min,
+    bandwidth 2 MB — no action, staging stays.
+
+### Checks
+- Suite 657 → **768** passed (rag_test); `ruff check .` clean; CI green on every push (backend / frontend /
+  docker). `docker build` of the backend image passed (checkpoint 1, `LOG_FORMAT=json` in the image).
+- Byte-identical prompts: the 32 frozen renderings, `test_answer_preparation.py`, `test_llm_modes.py` and
+  `test_quiz.py` pass unchanged (`git diff` empty on all four).
+- Generation eval spot run (`--ids g-001,h-01,n-01 --label day25-smoke`): **9 cache hits, 0 misses, 0 Gemini
+  calls** (answers and judge verdicts) — the prompts are byte-identical on the eval path too; result meta
+  `prompt chat-answer version repo`.
+- Units: prompt fetches are not Langfuse units and have no rate limit (Risks; Langfuse docs). TTL stays 60 s.
+
+### Owner steps — results (`rag-dev`, 2026-12-15)
+1. **Sync:** dry run 5 `missing` → `--apply` created v1 of all five, labelled `production`, from commit
+   `a2abe49` → dry run 5 `unchanged`.
+2. **Chat on synced prompts, JSON logs, eval key:** the first attempt hit a Gemini `503 UNAVAILABLE` ("high
+   demand"; logged as one ERROR JSON line carrying its `request_id` and `trace_id`; topic tagging had already
+   succeeded). Retry OK: trace `4ab6735fcb01d0155df3c11b3be7590f`, 13 spans (retrieval was an L1 hit left by the
+   failed attempt), `topic_tagging | prompt topic-classifier v1`, `generation | prompt chat-answer v1`; the
+   `REQ GET /chat/stream` JSON line carries the same `trace_id`; no `Prompt …` warnings.
+3. **Relabel without a deploy:** with the shell reading `experiment` (TTL 5 s): tag "Machine Learning" (v1);
+   after v2 (UPPERCASE rule) took the `experiment` label: "DATA STRUCTURES", `topic_tagging | prompt
+   topic-classifier v2`, **no restart**. Logs: 4 × "no version labelled experiment … serving the repo copy"
+   (chat-answer, concept-extractor, quiz, quiz-project-rules: one each, the live check of "one warning per
+   prompt") + 1 × "topic-classifier version 2 (label experiment) differs from the repo copy". The answer's
+   generation had no prompt link (chat-answer served from the repo copy) — correct. Owner's wording fix (the
+   sync hint was wrong for a non-production label): done in the close-out.
+4. **Revert:** `experiment` back on v1 → tag "Data Structures" (normal case), `topic-classifier v1`; labels v1
+   `production` + `experiment`, v2 none. Docker backend restored.
+5. **Dashboard "Operations"** built with Langfuse's Halo assistant: Chat trace latency (p50/p95), TTFT
+   (p50/p95), Chat observations by level per day (`BAR_TIME_SERIES`, dimension level, DEBUG excluded),
+   Generation cost per day, `user_feedback` average + count. All show data (Dec 12 / 13 / 15; 1 ERROR on Dec 15
+   = the 503; cost Dec 13 ≈ $0.030 notional; thumbs average 0, n = 1). `chat-answer` → Metrics shows v1.
+   Finding: Halo built the "error" widget as observations by level, not chat turns — the runbook now says how
+   to read it and defines the error rate per turn (root `chat` ERROR ÷ root `chat`, a multi-query widget).
+
+### UI integration
+| Backend change | Frontend file | What the user sees |
+|---|---|---|
+| JSON logs, `trace_id` in logs, `request_id` on traces | none | backend-only: operator logs; `X-Request-ID` header unchanged |
+| Managed prompts (Langfuse, repo copies as fallback) | none | backend-only: the same chat, map and quiz screens; wording changes reach them only through a synced, eval-checked version |
+| Prompt-version links on generations, quiz trace | none (`/quiz` response unchanged) | backend-only: Langfuse |
+| `sync_prompts`, `langfuse_check` prompt column, dashboards | none | operator tooling |
+
+### Deferred / dropped
+- Done after the first draft of this Outcome (owner, 2026-12-15): the sixth widget, "Chat error rate (%)"
+  (multi-query on root `chat` observations, `B.count / A.count * 100`), and all six widget exports committed
+  in `docs/runbooks/dashboards/` (valid JSON, no project ids, URLs or keys; checked by the owner's advisor and
+  by a scan before the commit); the runbook's Dashboards table references each file (import = drop it onto
+  a dashboard).
+- `rag-staging`: sync + dashboard after the merge; `rag-prod`: at v0.5.0 (checklist).
+- Live outage and broken-version checks: covered by tests only (owner-steps note).
+- The quiz route's first log line ("Generating a … quiz") shows trace `-`: written before the trace opens.
+
+### Numbers for the tracker (O1 notes)
+Suite 657 → 768; eval spot run 9 / 9 cache hits, 0 Gemini calls (prompts byte-identical); live: prompt
+relabel took effect without a restart (topic-classifier v1 → v2 → v1), 4 + 1 prompt warnings exactly as
+designed; dashboard data Dec 12 – 15 (1 ERROR = a Gemini 503, notional cost Dec 13 ≈ $0.030).

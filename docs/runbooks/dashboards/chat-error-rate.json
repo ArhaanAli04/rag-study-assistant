@@ -1,0 +1,116 @@
+{
+  "$langfuseWidget": true,
+  "version": 2,
+  "name": "Chat error rate (%)",
+  "description": "Daily share of root \"chat\" observations with level ERROR, as a percentage (B / A * 100).",
+  "view": "observations",
+  "dimensions": [],
+  "metrics": [
+    {
+      "measure": "count",
+      "agg": "count"
+    }
+  ],
+  "filters": [
+    {
+      "column": "name",
+      "operator": "=",
+      "value": "chat",
+      "type": "string"
+    },
+    {
+      "type": "boolean",
+      "column": "isRootObservation",
+      "operator": "=",
+      "value": true
+    }
+  ],
+  "chartType": "LINE_TIME_SERIES",
+  "chartConfig": {
+    "type": "LINE_TIME_SERIES"
+  },
+  "minVersion": 2,
+  "definition": {
+    "schemaVersion": 1,
+    "kind": "multiQuery",
+    "config": {
+      "queries": [
+        {
+          "id": "A",
+          "label": "Chat root observations",
+          "view": "observations",
+          "hidden": true,
+          "metrics": [
+            {
+              "measure": "count",
+              "aggregation": "count",
+              "id": "count"
+            }
+          ],
+          "dimensions": [],
+          "filters": [
+            {
+              "column": "name",
+              "operator": "=",
+              "value": "chat",
+              "type": "string"
+            },
+            {
+              "type": "boolean",
+              "column": "isRootObservation",
+              "operator": "=",
+              "value": true
+            }
+          ]
+        },
+        {
+          "id": "B",
+          "label": "Chat root observations with ERROR",
+          "view": "observations",
+          "hidden": true,
+          "metrics": [
+            {
+              "measure": "count",
+              "aggregation": "count",
+              "id": "count"
+            }
+          ],
+          "dimensions": [],
+          "filters": [
+            {
+              "column": "name",
+              "operator": "=",
+              "value": "chat",
+              "type": "string"
+            },
+            {
+              "type": "boolean",
+              "column": "isRootObservation",
+              "operator": "=",
+              "value": true
+            },
+            {
+              "column": "level",
+              "operator": "=",
+              "value": "ERROR",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "display": {
+        "chartType": "LINE_TIME_SERIES"
+      },
+      "formulas": [
+        {
+          "id": "errorRate",
+          "label": "Chat error rate (%)",
+          "expression": "B.count / A.count * 100",
+          "format": "number"
+        }
+      ],
+      "title": "Chat error rate (%)",
+      "description": "Daily share of root \"chat\" observations with level ERROR, as a percentage (B / A * 100)."
+    }
+  }
+}

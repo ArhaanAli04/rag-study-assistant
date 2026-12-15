@@ -1,0 +1,83 @@
+{
+  "$langfuseWidget": true,
+  "version": 2,
+  "name": "Chat observations by level per day",
+  "description": "Count of observations in traces named \"chat\" by level (DEFAULT, WARNING, ERROR). DEBUG is excluded.",
+  "view": "observations",
+  "dimensions": [
+    {
+      "field": "level"
+    }
+  ],
+  "metrics": [
+    {
+      "measure": "count",
+      "agg": "count"
+    }
+  ],
+  "filters": [
+    {
+      "column": "traceName",
+      "operator": "=",
+      "value": "chat",
+      "type": "string"
+    },
+    {
+      "column": "level",
+      "operator": "does not contain",
+      "value": "DEBUG",
+      "type": "string"
+    }
+  ],
+  "chartType": "BAR_TIME_SERIES",
+  "chartConfig": {
+    "type": "BAR_TIME_SERIES"
+  },
+  "minVersion": 1,
+  "definition": {
+    "schemaVersion": 1,
+    "kind": "multiQuery",
+    "config": {
+      "queries": [
+        {
+          "id": "A",
+          "label": "Observations",
+          "view": "observations",
+          "metrics": [
+            {
+              "measure": "count",
+              "aggregation": "count",
+              "id": "count",
+              "label": "Observations"
+            }
+          ],
+          "dimensions": [
+            {
+              "field": "level"
+            }
+          ],
+          "filters": [
+            {
+              "column": "traceName",
+              "operator": "=",
+              "value": "chat",
+              "type": "string"
+            },
+            {
+              "column": "level",
+              "operator": "does not contain",
+              "value": "DEBUG",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "display": {
+        "chartType": "BAR_TIME_SERIES",
+        "legend": true
+      },
+      "title": "Chat observations by level per day",
+      "description": "Count of observations in traces named \"chat\" by level (DEFAULT, WARNING, ERROR). DEBUG is excluded."
+    }
+  }
+}

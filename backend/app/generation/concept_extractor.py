@@ -12,7 +12,9 @@ import httpx
 from google import genai  # [web:91][web:94]
 from google.genai import errors as genai_errors
 
+from app.core.prompts import Prompts, ResolvedPrompt
 from app.core.tracing import UsageSink, record_usage
+from app.generation.prompt_specs import CONCEPT_EXTRACTOR, REPO_PROMPTS, concept_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -77,9 +79,15 @@ class ConceptExtractor:
     Generates concept maps with proper source attribution
     """
 
-    def __init__(self, client: genai.Client, model_name: str) -> None:
+    def __init__(self, client: genai.Client, model_name: str, prompts: Prompts = REPO_PROMPTS) -> None:
         self.client = client
         self.model_name = model_name
+        self.prompts = prompts
+
+    def prompt(self) -> ResolvedPrompt:
+        """The managed `concept-extractor` version to use (Day 25); resolve it before the span opens so
+        the span can link it."""
+        return self.prompts.get(CONCEPT_EXTRACTOR)
 
     def build_context(self, retrieval_result: Dict[str, Any]) -> Tuple[str, Evidence]:
         """Number every block ([D1] notes.pdf — p. 4, [W1] title (url)) so the model cites ids, not names.
@@ -114,85 +122,6 @@ class ConceptExtractor:
                 parts.append(result.get("text", ""))
 
         return "\n".join(parts), evidence
-
-    def _build_extraction_prompt(
-        self,
-        topic: str,
-        context: str,
-        max_concepts: int = 15,
-        max_edges: int = 20
-    ) -> str:
-        prompt = f"""You are an expert at creating educational concept maps. Your task is to extract key concepts and their relationships from the given context about "{topic}".
-
-# Context Information:
-Each block starts with an id in square brackets: [D1], [D2], … for the user's documents, [W1], [W2], … for web pages.
-
-{context}
-
-# Task:
-Create a concept map by identifying:
-1. **Key Concepts (Nodes)**: Important ideas, terms, definitions, or entities related to "{topic}"
-2. **Relationships (Edges)**: How these concepts connect to each other
-
-# Instructions:
-- Extract up to {max_concepts} most important concepts
-- Identify up to {max_edges} meaningful relationships between concepts
-- Each concept should have:
-  - A clear, concise label (2-5 words)
-  - A brief definition/description (1-2 sentences)
-  - source_ids: the ids of the context blocks that explain it, exactly as written (e.g. "D1", "W2")
-- Each relationship should have:
-  - Source concept
-  - Target concept
-  - Relationship label (verb/phrase describing the connection)
-- Focus on concepts that are:
-  - Central to understanding "{topic}"
-  - Well-explained in the context
-  - Interconnected with other concepts
-- Avoid:
-  - Generic concepts (unless central to the topic)
-  - Concepts not explained in the context
-  - Duplicate or redundant concepts
-
-# When the context is about something else:
-Search returns the closest passages it has, even when none of them is about "{topic}". If the context
-does not discuss "{topic}", do not build a map from it and do not use your own knowledge instead:
-return exactly {{"topic": "{topic}", "off_topic": true, "nodes": [], "edges": []}}
-
-# Output Format:
-Return ONLY a valid JSON object with this exact structure (no markdown, no code blocks, just raw JSON):
-
-{{
-  "topic": "{topic}",
-  "off_topic": false,
-  "nodes": [
-    {{
-      "id": "concept_1",
-      "label": "Concept Name",
-      "definition": "Brief explanation of the concept",
-      "source_ids": ["D1"]
-    }}
-  ],
-  "edges": [
-    {{
-      "from": "concept_1",
-      "to": "concept_2",
-      "label": "relationship description"
-    }}
-  ]
-}}
-
-# Important Notes:
-1. Use snake_case IDs (e.g., "neural_network", "attention_mechanism")
-2. Ensure all edge references point to valid node IDs
-3. Keep labels concise (2-5 words)
-4. Keep definitions informative but brief (1-2 sentences)
-5. Cite only block ids that appear in the context; never write file names or URLs in source_ids
-6. Return ONLY the JSON - no explanation, no markdown formatting
-
-Now extract the concept map:"""
-
-        return prompt
 
     def _parse_llm_response(self, response_text: str) -> Optional[Dict]:
         """Parse the model's reply into a dict (hand-parsed until S1 moves this to structured output)."""
@@ -312,22 +241,24 @@ Now extract the concept map:"""
         max_concepts: int = 15,
         max_edges: int = 20,
         usage: Optional[UsageSink] = None,
+        prompt: Optional[ResolvedPrompt] = None,
     ) -> Dict:
         """Build the numbered context from a ConceptMapRetriever result and extract the map from it.
 
         ``usage`` receives the extraction call's token counts (Day 24); it stays None when no call is
-        made (too little context) or the call fails."""
+        made (too little context) or the call fails. ``prompt``: the managed prompt version (Day 25);
+        None = resolve it now."""
         context, evidence = self.build_context(retrieval_result)
         logger.info("Extracting concepts (context %d characters)", len(context))
 
         if len(context.strip()) < 100:
             return self._create_empty_concept_map(topic, "Insufficient context available")
 
-        prompt = self._build_extraction_prompt(
-            topic=topic, context=context, max_concepts=max_concepts, max_edges=max_edges
+        prompt_text = concept_prompt(
+            prompt or self.prompt(), topic=topic, context=context, max_concepts=max_concepts, max_edges=max_edges,
         )
         try:
-            response = self.client.models.generate_content(model=self.model_name, contents=prompt)
+            response = self.client.models.generate_content(model=self.model_name, contents=prompt_text)
         except (genai_errors.APIError, httpx.HTTPError):
             logger.exception("Concept extraction call failed")
             return self._create_empty_concept_map(topic, "Extraction call failed")

@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Absolute, because the CWD differs between uvicorn (backend/), pytest (repo root or a temp dir)
@@ -31,6 +31,8 @@ UNRELATED_ORIGIN_PROBE = "https://example.com"
 DEFAULT_LANGFUSE_HOST = "https://cloud.langfuse.com"
 # Langfuse's own rule for environment names; it rejects others when traces arrive, silently for us.
 LANGFUSE_ENVIRONMENT_PATTERN = re.compile(r"^(?!langfuse)[a-z0-9_-]{1,40}$")
+# Langfuse prompt labels: lowercase letters, digits, '-', '_', '.'.
+LANGFUSE_PROMPT_LABEL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,35}$")
 
 
 class Settings(BaseSettings):
@@ -87,6 +89,17 @@ class Settings(BaseSettings):
     # environments that opt in send them (dev and staging, owner's approval). Off, traces keep ids,
     # scores, counts and timings, and each content field becomes its length.
     LANGFUSE_CAPTURE_CONTENT: bool = False
+    # Prompt management (Day 25). Every deployed service reads `production` in its own project (Decision
+    # 2B: the projects already separate the environments); only a dev shell sets another label, e.g.
+    # `experiment`, to try a version edited in the Langfuse UI. Only scripts/sync_prompts.py sets
+    # `production`. The TTL is how old a fetched prompt may get before a background refresh.
+    LANGFUSE_PROMPT_LABEL: str = "production"
+    LANGFUSE_PROMPT_CACHE_TTL: int = Field(default=60, ge=5, le=3600)
+
+    # Day 25: "json" = one object per line (ts, level, logger, message, request_id, trace_id), what the
+    # Docker image sets for Render; "text" keeps the venv console readable. Literal, so a typo fails
+    # startup instead of silently logging text.
+    LOG_FORMAT: Literal["text", "json"] = "text"
 
     # Windows installs tesseract outside PATH, so the host .env points at the .exe. Unset,
     # pytesseract finds `tesseract` on PATH; the Docker image sets /usr/bin/tesseract anyway.
@@ -170,6 +183,8 @@ class Settings(BaseSettings):
             raise ValueError(
                 "LANGFUSE_ENVIRONMENT must be 1-40 characters of a-z, 0-9, '-' or '_', not starting with 'langfuse'"
             )
+        if not LANGFUSE_PROMPT_LABEL_PATTERN.fullmatch(self.LANGFUSE_PROMPT_LABEL):
+            raise ValueError("LANGFUSE_PROMPT_LABEL must be a Langfuse label: a-z, 0-9, '-', '_' or '.'")
         host = self.LANGFUSE_HOST
         # The secret key travels in every export's Authorization header: never over plain HTTP,
         # except to a self-hosted Langfuse on this machine.

@@ -16,8 +16,10 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from google import genai
 
+from app.core.prompts import ResolvedPrompt
 from app.db.scope import DocumentScope
 from app.generation.llm_client import LLMClient, judge_material
+from app.generation.prompt_specs import REPO_PROMPTS
 from app.retrieval.context_compressor import SimpleContextCompressor
 from app.retrieval.query_decomposer import QueryDecomposer
 from app.retrieval.retrieval_service import RetrievalService
@@ -97,7 +99,9 @@ def build_context(
         limiters.setdefault(name, RateLimiter(GENERATION_RPM))
     return EvalContext(
         retrieval_service=build_retrieval_service(CONFIGS["baseline"], corpus),
-        llm_client=LLMClient(client, model),
+        # The repo copies, explicitly (Day 25): a result belongs to a commit, never to whatever a Langfuse
+        # label points at on the day it ran.
+        llm_client=LLMClient(client, model, prompts=REPO_PROMPTS),
         judge=Judge(client, cache, limiters[judge_model], judge_model, faithfulness_version=faithfulness_version),
         cache=cache,
         generation_limiter=limiters[model],
@@ -332,7 +336,10 @@ def run(ctx: EvalContext, questions: Sequence[EvalQuestion], meta: Dict[str, Any
         **meta,
         "date": datetime.date.today().isoformat(),
         "git": _git_state(),
-        "generator": {"model": ctx.llm_client.model_name, "mode": ctx.mode, "temperature": ANSWER_TEMPERATURE},
+        "generator": {
+            "model": ctx.llm_client.model_name, "mode": ctx.mode, "temperature": ANSWER_TEMPERATURE,
+            "prompt": _prompt_record(ctx.llm_client.chat_prompt()),
+        },
         "judge": {
             "model": ctx.judge.model, "temperature": TEMPERATURE_SETTING,
             "prompts": {"faithfulness": ctx.judge.faithfulness_version, "relevance": RELEVANCE_PROMPT_VERSION},
@@ -356,6 +363,17 @@ def _ci(block: Optional[Dict[str, Any]]) -> str:
     return f"{block['mean']:.3f} [{low:.2f}–{high:.2f}] (n={block['n']})"
 
 
+def _prompt_record(prompt: ResolvedPrompt) -> Dict[str, Any]:
+    """Which managed prompt produced the answers (Day 25): its name and version, "repo" for the repo copy."""
+    metadata = prompt.span_metadata()
+    return {"name": metadata["prompt_name"], "version": metadata["prompt_version"]}
+
+
+def _prompt_note(record: Optional[Dict[str, Any]]) -> str:
+    # Results written before Day 25 have no prompt record.
+    return f", prompt `{record['name']}` version `{record['version']}`" if record else ""
+
+
 def render_markdown(result: RunResult) -> str:
     s, m = result.summary, result.meta
     overall = s["overall"]
@@ -366,7 +384,8 @@ def render_markdown(result: RunResult) -> str:
         f"Dataset `{m['dataset']['path']}` ({m['dataset']['questions']} questions, sha256 "
         f"`{m['dataset']['sha256'][:12]}`), commit `{m['git']['commit']}`"
         f"{' (app/ or eval/ had uncommitted changes)' if m['git']['dirty'] else ''}. "
-        f"Generator `{m['generator']['model']}`, mode `{m['generator']['mode']}`, temperature {m['generator']['temperature']}. "
+        f"Generator `{m['generator']['model']}`, mode `{m['generator']['mode']}`, temperature {m['generator']['temperature']}"
+        f"{_prompt_note(m['generator'].get('prompt'))}. "
         f"Judge `{m['judge']['model']}` (prompts {m['judge']['prompts']['faithfulness']}, "
         f"{m['judge']['prompts']['relevance']}), temperature {m['judge']['temperature']}. Retrieval: {m['retrieval']}. "
         f"Judged {s['judged']} of {s['questions']}{'' if m['complete'] else ' — INCOMPLETE (daily quota)'}.",

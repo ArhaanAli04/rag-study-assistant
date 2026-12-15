@@ -31,8 +31,9 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  bb8ab12 (Day 24 checkpoint 4, CO4) on feature/day24-co4-usage, PR #40 (draft into develop);
-              the close-out commit (checkpoint 5 + Outcome + this block) follows. develop = d58b6e3
+Last commit:  a2abe49 (Day 25 checkpoint 4) on feature/day25-prompts-dashboards, PR #41 (draft into develop);
+              the close-out commit (owner-step results, hint wording, Outcome + this block) follows.
+              develop = ff0d90d (PR #40, Day 24, merged)
 Pushed:       master = v0.4.1 (tag v0.4.1 on f4bab39, release PR #38, 2026-12-10 UTC — the first release
               tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = d58b6e3. Production =
               v0.4.1 (Day 22's release automation + rollback-tolerant startup on top of v0.4.0's projects);
@@ -50,11 +51,12 @@ Deploys:      Production rag-study-assistant-api (Render free, Singapore, master
               web search off, email login only (Google values are placeholders). Vercel: Preview →
               REACT_APP_API_URL = staging; Production + Development → production (until Day 21 every preview
               called production). Render PR Previews off
-Uncommitted:  Day 24 close-out, for /pre-commit + /ship commit: backend/scripts/langfuse_check.py (usage column)
-              + test, the after-co4 eval summaries, docs/briefs/day24.md (results, Outcome), the CO4 tracker row,
-              posts 04 / 09, this file. The Day 23 carry-over went in as 3d84700.
-              Local rag (dev) holds throwaway smoke accounts (ids 37, 38) and the Day 24 live-check account (one
-              12-turn chat on DL_Unit5_RNN.pdf, a World Cup chat)
+Uncommitted:  Day 25 close-out, for /pre-commit + /ship commit: backend/app/core/prompts.py (label-aware
+              missing-prompt hint) + test, docs/runbooks/deploy.md (Dashboards as built, error rate per turn,
+              widget JSON), docs/briefs/day25.md (eval-key correction, owner-step results, Outcome), the O1
+              tracker row, posts 04 / 09, this file, and docs/runbooks/dashboards/*.json (the six Operations
+              widgets, untracked until the commit). Local rag (dev) holds throwaway smoke accounts (ids 37, 38) and the Day 24
+              live-check account (its Day 25 chats: one on DL_Unit5_RNN.pdf, the relabel-check chats)
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
               Settings since Day 15), the v0.2.2 and v0.3.1 production dumps in backend/data/backups/, the Day 19 demo
               PDFs + generator in backend/data/demo/day19-live-check/;
@@ -144,7 +146,7 @@ Day 23:       Langfuse tracing (O1) — DONE, PR #39 merged as d58b6e3 (2026-12-
               embedded 2–3× per turn. Retrieval eval unchanged (50/55, MRR@5 0.808). Image +3.4 MB. Suite 521 → 577.
               Production untraced until v0.5.0 (Day 32: rag-prod keys, content capture decision). Notes in
               docs/briefs/day23.md
-Day 24:       Tokens, cost, cache-friendly prompts (CO4) + feedback scores — DONE on PR #40 (not merged yet).
+Day 24:       Tokens, cost, cache-friendly prompts (CO4) + feedback scores — DONE, PR #40 merged as ff0d90d.
               /health "tracing": "on"|"off" (the running tracer); smoke --expect-tracing: staging on, release.yml off
               until v0.5.0 (flip list in docs/runbooks/deploy.md). Token usage from Gemini's usage_metadata (stream:
               final chunk; "unknown", never zeros, on error / disconnect) → Langfuse usage on the chat / topic /
@@ -160,12 +162,30 @@ Day 24:       Tokens, cost, cache-friendly prompts (CO4) + feedback scores — D
               Findings for Day 26: calibration labels stale since Day 15 (4 of 20), judge replica split, confidence
               heuristic (strict refusal on turn 10, off-topic at loose); ingestion: slide images in PDFs not OCR'd.
               Suite 577 → 657. Notes in docs/briefs/day24.md
-Next:         Merge PR #40 → after the merge (brief, Outcome): staging migrates to 7987fdd4542d, its smoke must
-              PASS with "tracing on", and add the gemini-3.5-flash-lite price entry in Langfuse rag-staging. Then
-              Day 25 (prompt management, structured logs, dashboards). **Render hours check Mon 2026-12-15.** Render hours 2026-12-09: meter
-              2.15 / 750 h (Dec 6: 0), pipeline minutes 5 / 500, no per-service breakdown, resets on the 1st
-              ("Monthly Included Usage"); no suspension. One last look Dec 15: above ~300 h → suspend staging
-              (Settings → Suspend, not delete). Open: B15 with B11 / B12
+Day 25:       Prompt management, structured logs, dashboards (no tracker ID; notes on O1) — DONE on PR #41 (not
+              merged yet). core/prompts.py + generation/prompt_specs.py: the five prompts (chat-answer with turn
+              rules in its config, topic-classifier, concept-extractor, quiz, quiz-project-rules) are Langfuse
+              prompts; the repo copy is the source of truth and scripts/sync_prompts.py the only setter of
+              `production` (committed text only; prints prompt, version, commit). Every service reads
+              `production` in its own project (Decision 2B; LANGFUSE_PROMPT_LABEL only for a dev shell's
+              experiment label). Fetched in background threads (startup warm(), refresh after
+              LANGFUSE_PROMPT_CACHE_TTL 60 s, 60 s back-off), never on a request; a version must keep its
+              explicit contract (refusal sentence, NOT_COVERED, concept JSON keys, quiz markers, variables)
+              or PromptContractError → repo copy, one warning; a 404 → one warning per prompt per outage;
+              closed before the tracer. Generations link the version (+ prompt_name / prompt_version "repo" /
+              prompt_source metadata); each quiz is a trace. JSON logs (LOG_FORMAT=json in the image) with
+              request_id + trace_id (mutable per-request context survives SSE thread hops), request_id on
+              traces, emails redacted in logs (G8). Eval renders repo copies, records `prompt chat-answer
+              version repo`. Live (rag-dev): sync v1 ×5 from a2abe49; relabel v1 → v2 → v1 changed topic tags
+              with no restart; Operations dashboard (latency, TTFT, error rate per turn, by-level, cost,
+              thumbs; definitions in docs/runbooks/dashboards/). Prompts
+              byte-identical (32 frozen renderings; eval spot run 9/9 hits, 0 calls). Prompt fetches are not
+              units. Suite 657 → 768. Notes in docs/briefs/day25.md
+Next:         Merge PR #41 → after the merge: staging smoke PASS, sync rag-staging (hidden-prompt keys, runbook
+              "Prompts"), the Operations dashboard in rag-staging from docs/runbooks/dashboards/*.json (drop each
+              file onto the dashboard). Then Day 26 (golden set as a Langfuse dataset, E3). Render hours: last
+              scheduled look done 2026-12-15 — 4.93 / 750 h, pipeline 9 / 500 min, bandwidth 2 MB, no action,
+              staging stays (meter resets on the 1st). Open: B15 with B11 / B12
               on one day; doc_version per user (CO5); the silent scope miss in the semantic-cache log;
               manifest.json on previews (crossorigin="use-credentials"); staging's S3 key also reaches rag-prod
 Blockers:     none. Every `docker compose` command needs POSTGRES_PASSWORD and RAG_APP_PASSWORD in .env. Every
@@ -220,7 +240,7 @@ and the known exceptions to the downward-only dependency rule, are in `docs/arch
 
 | Area | Modules | Notes |
 |---|---|---|
-| Core (Day 7) | `core/config.py`, `core/logging.py`, `core/request_id.py`, `core/security.py`, `core/errors.py`, `core/gemini.py`, `core/tracing.py` | `Settings`: every env var, read once at import. `request_id`: per-request ID (`X-Request-ID`) stamped on log lines by `RequestIdFilter`. `security`: JWT encode/decode and password hashing only — no DB access since Day 9. `gemini.py`: `build_gemini_client()`, the only place a `genai.Client` is built. `logging`: rotating file + console handlers, G8 redaction `tracing.py` (Day 23, O1): the only door to the Langfuse SDK — `build_tracer()` (no keys → `NoopTracer`), masking (`redact_secrets` + emails + key shapes, bounded) on every payload, `tracer.content()` for user content (`LANGFUSE_CAPTURE_CONTENT`), `guarded()` = the one approved catch-all (fails closed, warns once per kind), its own TracerProvider, only Langfuse spans exported |
+| Core (Day 7) | `core/config.py`, `core/logging.py`, `core/request_id.py`, `core/security.py`, `core/errors.py`, `core/gemini.py`, `core/tracing.py`, `core/prompts.py` | `Settings`: every env var, read once at import. `request_id`: per-request ID (`X-Request-ID`) stamped on log lines by `RequestIdFilter`. `security`: JWT encode/decode and password hashing only — no DB access since Day 9. `gemini.py`: `build_gemini_client()`, the only place a `genai.Client` is built. `logging`: rotating file + console handlers, G8 redaction `tracing.py` (Day 23, O1): the only door to the Langfuse SDK — `build_tracer()` (no keys → `NoopTracer`), masking (`redact_secrets` + emails + key shapes, bounded) on every payload, `tracer.content()` for user content (`LANGFUSE_CAPTURE_CONTENT`), `guarded()` = the one approved catch-all (fails closed, warns once per kind), its own TracerProvider, only Langfuse spans exported. Day 25: `request_id.py` holds a mutable per-request context (`request_id` + `trace_id`, set once by the middleware, so the trace id reaches every SSE step); `logging.py` adds `JsonLogFormatter` (`LOG_FORMAT`) and email redaction; `prompts.py` is the prompt registry (`PromptRegistry` / `LocalPrompts`, explicit `PromptSpec` contracts, `PromptContractError`, single-pass `render`; background fetch only) — the specs and repo copies are in `generation/prompt_specs.py` |
 | App & wiring (Day 9) | `main.py`, `services/container.py`, `api/deps.py`, `api/routes/{health,auth,users,documents,projects,chat,sessions,feedback,quiz,concepts}.py` | `main.py`: `create_app()` (middleware, routers, handlers — no I/O) and the lifespan (`check_schema_at_startup` — refuses a database behind Alembic head, Day 13; since Day 22 a newer one, as after a rollback, starts with a warning; `build_services()` onto `app.state.services`, Redis closed on shutdown). `container.py`: the `Services` dataclass — one Gemini client, one FAISS + BM25, caches, `ChatPipeline`, `ConceptMapService`. `deps.py`: `get_db`, `get_current_user` (Bearer), `get_user_from_query_token` (SSE `?token=`), `get_services`. Routers hold HTTP only; their SQL moved to `db/repositories/` on Day 13 |
 | Data (Day 13, T2) | `db/{base,session,migrations,scope}.py`, `db/models/{user,project,chat_session,message,document,document_chunk,failed_query,concept_map}.py`, `db/repositories/{users,projects,sessions,documents,chunks,messages,failed_queries}.py`, `ingestion/models.py`, `services/account_service.py`, `schemas/` | `base.py`: `Base` with a constraint naming convention (`pk_`, `fk_`, `uq_`, `ix_`). `session.py`: `build_engine(url)` — Postgres only since Day 15 (`pool_pre_ping`, pool 5 + 5, recycle 300 s) — plus `engine`, `SessionLocal` from `settings.DATABASE_URL`. `migrations.py`: `schema_status` (at head / behind / ahead), `check_schema_at_startup`, `assert_expected_schema` (Postgres `current_schema()` must equal `DATABASE_SCHEMA`), `alembic_config()`. `models/__init__.py` imports all 9 models (what `alembic/env.py` imports); `Session` lives in `chat_session.py`; `Project` (Day 18) in `project.py` — `projects` (name unique per user, `instructions`, `archived_at`); `documents.project_id` / `sessions.project_id` nullable, NULL = no project, `ON DELETE SET NULL`; `concept_maps.project_id` the same (Day 20, revision `c9988b86e73e`: a deleted project's maps survive in no project); `Chunk` (Day 15) in `document_chunk.py` — `document_chunks`: halfvec(3072) embedding + HNSW (cosine), generated `tsv` + GIN, CHECKs against zero vectors and blank text. Repositories: plain functions taking the session, `user_id: int`, never commit (the caller does), return `None` for a missing row; `chunks.py` holds the two searches (user filter in the query, I1). `ingestion/models.py`: `DocumentChunk` (parser output, not a table). `account_service.py`: `authenticate_user`, `delete_user_account` — rows in one transaction, then files, index tombstones, caches (B1) |
 | Auth | `core/security.py`, `api/routes/auth.py`, `api/deps.py`, `services/oauth_service.py` | JWT (HS256, 7-day, no refresh token), pbkdf2_sha256, Google OAuth |
@@ -457,6 +477,7 @@ Found while writing this file; evidence and direction live under each ID.
 - **Long-lived objects are built only in `services/container.py`** (called from the lifespan) and reached through `Depends(get_services)`. No module-level clients or singletons, and no class builds its own `genai.Client` or Redis client — take it as a constructor argument. Importing `app.main` must stay free of network calls (`test_app_factory.py`).
 - **Tracing goes through the injected tracer** (Day 23, O1): `core/tracing.py`'s `Tracer`, built in `container.py` and passed by constructor (no-op default only where the eval or a script builds the class). Wrap user content (question, passages, prompt, answer, file names, topics) in `tracer.content(...)`; never put document text in retrieval or upload spans (ids, pages, scores, counts — `retrieval/trace_views.py`). Inside an SSE generator use `child_span(root, …)`, never `tracer.span` (the context doesn't survive the stream's thread hops), and end the root on every path. `guarded()` is the single approved `except Exception` in the codebase; nothing outside tracing uses it. Tests keep the Langfuse keys empty (conftest) and check spans with an in-memory exporter.
 - **Retrieved text is untrusted** (uploaded documents and web pages), **and so is anything a user writes for later turns** (project instructions, Day 18). Never put it in the system instruction; keep it delimited in the final user turn (G5). Project instructions go through `llm_client.project_instructions_block` (fenced, fence markers stripped from the text); with none, the prompt must stay byte-identical (`test_answer_preparation.py`).
+- **Prompts live in `generation/prompt_specs.py`** (Day 25): the repo copy is the source of truth, rendered through `core/prompts.py` (Langfuse version when it keeps the prompt's contract, else the repo copy). Never write prompt wording elsewhere; a change updates `tests/samples/prompts_frozen_day24.json` on purpose, passes the generation eval, and reaches Langfuse only through `scripts/sync_prompts.py` (the only setter of `production`). Code that depends on an exact string in a prompt adds it to that prompt's contract. Nothing fetches a prompt on the request path.
 - **Keep the prompt prefix stable.** Don't add new per-turn variation to the system instruction or the start of history; variable content belongs in the final user turn (CO4).
 - **Eval and experiment code must not `import main`.** It gets its objects from `build_services()` (`services/container.py`) or constructs `IndexBuilder` / `RetrievalService` directly — `app.main` no longer exposes any of them.
 - **Tests run only on Postgres** (Day 14 in CI; the only way since Day 15). `TEST_DATABASE_URL` + `TEST_DATABASE_SCHEMA` are required (conftest stops with a setup message without them), and conftest accepts only a database named `*_test` because it wipes it (`downgrade base` + `upgrade head`) every run. Tests that need a database use the suite's (`SessionLocal`, or the `client` fixture), never fixed ids: the database is shared, so give rows unique emails and let the sequence assign ids. `test_migrations.py` runs on the same database, and every test that downgrades it upgrades back to head. conftest pins `STORAGE_BACKEND=local` and fakes S3 (`FakeS3Client`), so no test reaches a real bucket.
@@ -540,7 +561,8 @@ gh run list --workflow release.yml --limit 3              # releases: tag → de
 gh workflow run post-deploy.yml -f target=api-staging     # smoke what staging runs now
 gh workflow run post-deploy.yml -f target=api-production  # /health of production now
 cd backend; python -m scripts.langfuse_check             # Langfuse keys of this shell / .env: "auth ok" or the failure class
-python -m scripts.langfuse_check --last-trace            # + the newest trace's span tree: names, types, ms (never input/output)
+python -m scripts.langfuse_check --last-trace            # + the newest trace's span tree: names, types, ms, usage, linked prompt, trace id (never input/output)
+python -m scripts.sync_prompts                           # repo prompts vs `production` in this shell's Langfuse project; --apply pushes (Day 25, runbook "Prompts")
 gh issue list --label deploy-check                        # open deploy problems
 cd backend; python -m scripts.changelog version ../CHANGELOG.md   # the version release.yml would tag
 # The smoke by hand against a local backend (web search off; a throwaway local account):
@@ -639,6 +661,8 @@ with one `ValidationError` that lists all of them.
 | `LANGFUSE_HOST` | no | default `https://cloud.langfuse.com` (EU, Decision 4A). Must be `https://` (plain `http://` only for localhost) |
 | `LANGFUSE_ENVIRONMENT` | no | default `development`; staging `staging` (`render.yaml`), production `production` (at v0.5.0). Langfuse's rule: 1–40 of `a-z 0-9 - _`, not starting with `langfuse` |
 | `LANGFUSE_CAPTURE_CONTENT` | no | default **`false`**: traces keep ids, scores, counts and timings, and the question / passages / prompt / answer / file names become their lengths. `true` in `.env` (dev) and on staging; production `false` until the owner decides at v0.5.0 (`docs/runbooks/deploy.md`, Tracing) |
+| `LANGFUSE_PROMPT_LABEL`, `LANGFUSE_PROMPT_CACHE_TTL` | no | Day 25: the label the prompt registry reads (default `production`, set on no deployed service; a dev shell sets e.g. `experiment` to try a UI-edited version) and how old a fetched prompt may get before a background refresh (default 60 s, 5–3600). Without Langfuse keys the app serves the repo copies |
+| `LOG_FORMAT` | no | Day 25: `text` (default, venv) or `json` (one object per line with `request_id` + `trace_id`); the Docker image sets `json`, so Render and compose log JSON |
 | `DATABASE_URL` | **yes** (no default since Day 15) | `SecretStr`. Postgres only: it must use `postgresql+psycopg://` — `postgresql://` is refused with the corrected prefix; Supabase via the **session pooler** (`<role>.<project-ref>@aws-0-<region>.pooler.supabase.com:5432/postgres`). Read by `db/session.py` and `alembic/env.py`. **Render** (from v0.2.2): `rag_app`'s session-pooler URL. **Venv**: `.env`, `rag_app@localhost:5433/rag`. **Docker**: compose sets `postgresql+psycopg://rag_app@postgres:5432/rag` with **no password in the URL** — libpq reads `PGPASSWORD` (compose sets it from `RAG_APP_PASSWORD`), so no credential-shaped string is tracked (GitGuardian flagged the `user:${VAR}@host` form, Day 14) |
 | `DATABASE_SCHEMA` | **yes** (since Day 15) | the schema the role's `search_path` resolves to (`rag`, `rag_staging`); Alembic and the app refuse a connection whose `current_schema()` differs, and `alembic_version` lives in it. `rag` on Render, in `.env` and in compose |
 | `TEST_DATABASE_URL`, `TEST_DATABASE_SCHEMA` | for tests | not `Settings` fields: read by `backend/tests/conftest.py`; required since Day 15 (the suite runs only on Postgres). The database name must end in `_test` (it is wiped every run). CI: `rag_app@localhost:5432/rag_test`, schema `rag`; `dev.ps1 test`: `rag_app@postgres:5432/rag_test` (password from `PGPASSWORD`). Never put them in `.env` |

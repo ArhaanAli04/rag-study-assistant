@@ -166,6 +166,7 @@ def test_last_trace_prints_names_types_and_ms_and_never_asks_for_io(
     assert code == 0
     lines = output.splitlines()
     assert any("Newest trace: chat, 5 spans" in line for line in lines)
+    assert any(line.endswith("UTC, trace id trace-1") for line in lines)  # matches the JSON logs' trace_id
     assert "chat (chain) 4200 ms" in output
     assert "  guardrail (guardrail) 1 ms" in output
     assert "  retrieve (retriever) 890 ms" in output
@@ -173,7 +174,7 @@ def test_last_trace_prints_names_types_and_ms_and_never_asks_for_io(
     assert "  generation (generation) 3100 ms" in output
     assert_nothing_secret(output)
     # Input, output and metadata are never even requested from the API (usage = counts and cost only).
-    assert api.calls and all(call["fields"] == "core,basic,usage" for call in api.calls)
+    assert api.calls and all(call["fields"] == "core,basic,usage,prompt" for call in api.calls)
 
 
 def test_a_generation_shows_its_usage_buckets_and_cost() -> None:
@@ -198,3 +199,14 @@ def test_usage_without_a_model_price_says_cost_n_a() -> None:
     assert langfuse_check.tree_lines([generation]) == [
         "generation (generation) 100 ms | input 10, cached 0, output 5, thinking 0, cost n/a",
     ]
+
+
+def test_a_generation_shows_the_prompt_version_it_linked() -> None:
+    # Day 25: the relabel check reads "prompt topic-classifier v2" from here.
+    linked = observation("t", "topic_tagging", "GENERATION", 0, 200)
+    linked.prompt_name, linked.prompt_version = "topic-classifier", 2
+    repo_copy = observation("gen", "generation", "GENERATION", 300, 900)  # repo copy: never linked
+
+    lines = langfuse_check.tree_lines([linked, repo_copy])
+
+    assert lines == ["topic_tagging (generation) 200 ms | prompt topic-classifier v2", "generation (generation) 600 ms"]

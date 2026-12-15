@@ -1,0 +1,63 @@
+{
+  "$langfuseWidget": true,
+  "version": 2,
+  "name": "Generation cost per day",
+  "description": "Total cost (USD) of GENERATION observations per day.",
+  "view": "observations",
+  "dimensions": [],
+  "metrics": [
+    {
+      "measure": "totalCost",
+      "agg": "sum"
+    }
+  ],
+  "filters": [
+    {
+      "column": "type",
+      "operator": "=",
+      "value": "GENERATION",
+      "type": "string"
+    }
+  ],
+  "chartType": "BAR_TIME_SERIES",
+  "chartConfig": {
+    "type": "BAR_TIME_SERIES"
+  },
+  "minVersion": 1,
+  "definition": {
+    "schemaVersion": 1,
+    "kind": "multiQuery",
+    "config": {
+      "queries": [
+        {
+          "id": "A",
+          "label": "Generation cost",
+          "view": "observations",
+          "metrics": [
+            {
+              "measure": "totalCost",
+              "aggregation": "sum",
+              "id": "cost",
+              "label": "Total cost (USD)"
+            }
+          ],
+          "dimensions": [],
+          "filters": [
+            {
+              "column": "type",
+              "operator": "=",
+              "value": "GENERATION",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "display": {
+        "chartType": "BAR_TIME_SERIES",
+        "timeBuckets": "auto"
+      },
+      "title": "Generation cost per day",
+      "description": "Total cost (USD) of GENERATION observations per day."
+    }
+  }
+}

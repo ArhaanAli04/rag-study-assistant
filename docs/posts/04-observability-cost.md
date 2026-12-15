@@ -98,3 +98,37 @@ that before adding tracing — and one prompt-layout change cut the bill by Y%.
 - Lesson / quote: "The model only reuses what starts the same, so one changing sentence at the top of the
   prompt was costing the whole conversation."
 - Concept source: docs/briefs/day24.md#the-concept
+
+### Day 25 — 2026-12-15 — Prompt management, structured logs and dashboards
+- Takeaway: the assistant's instructions now live in a versioned prompt store with the repo as the source of
+  truth, so a wording change is reviewed, measured and then rolled out (or rolled back) without redeploying
+  the app — and every answer records which wording version produced it.
+- Numbers:
+  - relabel without a deploy (`rag-dev`, 2026-12-15): topic tag "Machine Learning" on v1 → "DATA STRUCTURES"
+    once the `experiment` label moved to v2 (no restart) → "Data Structures" after moving it back;
+  - moving the prompts into the store changed nothing the model sees: 32 frozen prompt renderings identical,
+    and a 3-question eval re-run answered entirely from its cache (9 hits, 0 misses, 0 model calls);
+  - prompt fetches cost 0 Langfuse units (5 prompts every 60 s ≈ 7,200 fetches a day per instance, unlimited
+    on the free plan);
+  - logs: one JSON line per event carrying `request_id` and `trace_id`; a Gemini 503 ("high demand") showed
+    up as one ERROR line whose `trace_id` led straight to its trace;
+  - dashboard, Dec 12–15: chat latency p50/p95, time to first token, 1 ERROR (that 503), notional cost
+    ≈ $0.030 on Dec 13, thumbs average 0 on n = 1;
+  - tests 657 → 768.
+- Capture now (only what depends on today's app state and can't be recreated later):
+  - [ ] Langfuse `rag-dev` → Dashboards → Operations with Dec 12–15 data (crop the URL / project id)
+  - [ ] Langfuse `rag-dev` → Prompts → `topic-classifier`: the version list (v1 `production` + `experiment`,
+        v2 with the UPPERCASE rule and no label) and `chat-answer` → Metrics showing v1
+  - [ ] the sidebar with "DATA STRUCTURES" next to normal-case tags, if those chats still exist (demo account)
+- Make when writing the post (recreatable any time from git, the brief or this log):
+  - [ ] diagram: repo copy → `sync_prompts --apply` (only setter of `production`) → Langfuse versions + labels
+        → background fetch every 60 s → contract check → served version or repo copy
+  - [ ] code card: a prompt's contract (`PromptSpec` for `chat-answer`: the refusal sentence, citation formats,
+        turn-rules header) and the single-pass `render`
+  - [ ] terminal card: `python -m scripts.sync_prompts` dry run → `--apply` → `unchanged` (re-runnable)
+  - [ ] terminal card: `langfuse_check --last-trace` showing `| prompt topic-classifier v2`
+  - [ ] code card: one JSON log line next to the trace id it points at
+- Lesson / quote: "Putting prompts in a web UI is the easy part; deciding that the repo stays the source of
+  truth, and that a fetched version must still say the exact sentences the code depends on, is what makes
+  it safe."
+- Concept source: docs/briefs/day25.md#the-concept

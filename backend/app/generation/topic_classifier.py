@@ -6,66 +6,42 @@ import logging
 from typing import Dict, Optional
 from google import genai
 
+from app.core.prompts import Prompts, ResolvedPrompt
 from app.core.tracing import UsageSink, record_usage
+from app.generation.prompt_specs import REPO_PROMPTS, TOPIC_CLASSIFIER, topic_prompt
 
 logger = logging.getLogger("rag_assistant")
 
 class TopicClassifier:
-    def __init__(self, client: genai.Client, model_name: str) -> None:
+    def __init__(self, client: genai.Client, model_name: str, prompts: Prompts = REPO_PROMPTS) -> None:
         self.client = client
         self.model_name = model_name
+        self.prompts = prompts
 
-    def classify_topic(self, text: str, usage: Optional[UsageSink] = None) -> Dict:
+    def prompt(self) -> ResolvedPrompt:
+        """The managed `topic-classifier` version to use (Day 25); resolve it before the span opens so the
+        span can link it."""
+        return self.prompts.get(TOPIC_CLASSIFIER)
+
+    def classify_topic(self, text: str, usage: Optional[UsageSink] = None, prompt: Optional[ResolvedPrompt] = None) -> Dict:
         """
         Extract the primary academic subject/topic from user query
 
         Args:
             text: User query text
             usage: receives the call's token counts (Day 24); stays None if the call failed
+            prompt: the managed prompt version (Day 25); None = resolve it now
 
         Returns:
             dict with 'topic', 'confidence', and 'method' keys
         """
         
-        prompt = f"""Extract the primary academic subject from this student query.
-
-Query: "{text}"
-
-Return ONLY the broad academic subject category. Choose from common study domains like:
-- Machine Learning
-- Deep Learning
-- Natural Language Processing
-- Computer Vision
-- Data Structures
-- Algorithms
-- Python Programming
-- Web Development
-- Database Systems
-- Operating Systems
-- Computer Networks
-- Software Engineering
-- Mathematics
-- Statistics
-- Physics
-- Chemistry
-- Biology
-- History
-- Literature
-- Economics
-- etc.
-
-Rules:
-- Return ONLY the category name (2-4 words maximum)
-- If it's a greeting or general chat, return "General"
-- If unclear, return "General"
-- Be specific but concise
-
-Topic:"""
+        prompt_text = topic_prompt(prompt or self.prompt(), text)
 
         try:
             response = self.client.models.generate_content(
                 model=self.model_name,
-                contents=prompt,
+                contents=prompt_text,
             )
             record_usage("topic_tagging", self.model_name, response, usage)
 

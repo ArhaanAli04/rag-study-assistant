@@ -380,3 +380,112 @@ def test_a_failing_tracer_never_breaks_a_refusal(
     events = chat(client, account, INJECTION)
     assert [e if isinstance(e, str) else e["type"] for e in events] == ["metadata", "token", "[DONE]"]
     assert events[0]["data"]["refused"] is True
+
+
+# --- prompt versions on generations (Day 25) -------------------------------------------------------
+class LinkedPrompts:
+    """Every prompt as Langfuse version 7, with a real SDK prompt object to link; wording = the repo copy."""
+
+    def __init__(self) -> None:
+        from langfuse.api import Prompt_Text
+        from langfuse.model import TextPromptClient
+
+        from app.core.prompts import ResolvedPrompt
+        from app.generation.prompt_specs import PROMPT_SPECS
+
+        self._prompts = {
+            spec.name: ResolvedPrompt(
+                name=spec.name, text=spec.text, config=spec.config, source="langfuse", version=7,
+                link=TextPromptClient(Prompt_Text(
+                    name=spec.name, version=7, prompt=spec.text, config=dict(spec.config), labels=["production"], tags=[],
+                )),
+            )
+            for spec in PROMPT_SPECS
+        }
+
+    def get(self, name: str) -> Any:
+        return self._prompts[name]
+
+    def warm(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+
+@pytest.fixture
+def linked(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    services = client.app.state.services
+    prompts = LinkedPrompts()
+    for owner in (services, services.llm_client, services.chat_pipeline.topic_classifier,
+                  services.concept_map_service.extractor):
+        monkeypatch.setattr(owner, "prompts", prompts)
+
+
+def linked_prompt(span: ReadableSpan) -> Tuple[Any, Any]:
+    return (span.attributes.get("langfuse.observation.prompt.name"),
+            span.attributes.get("langfuse.observation.prompt.version"))
+
+
+@pytest.mark.usefixtures("linked")
+def test_the_answer_and_the_topic_tag_link_their_prompt_versions(
+    client: Any, account: Account, traced: Tuple[LangfuseTracer, InMemorySpanExporter],
+) -> None:
+    tracer, exporter = traced
+    assert upload(client, account).status_code == 200
+    forget_so_far(tracer, exporter)
+
+    assert_contract(chat(client, account))
+    (spans,) = traces(tracer, exporter)
+    generation = next(s for s in spans if s.name == "generation")
+    topic = next(s for s in spans if s.name == "topic_tagging")
+
+    assert linked_prompt(generation) == ("chat-answer", 7)
+    assert linked_prompt(topic) == ("topic-classifier", 7)
+    assert metadata_of(generation, "prompt_source") == "langfuse"
+    assert metadata_of(generation, "prompt_matches_repo") is True
+
+
+def test_repo_copies_are_recorded_but_never_linked(
+    client: Any, account: Account, traced: Tuple[LangfuseTracer, InMemorySpanExporter],
+) -> None:
+    tracer, exporter = traced  # the suite has no Langfuse keys: the app serves the repo copies
+    assert upload(client, account).status_code == 200
+    forget_so_far(tracer, exporter)
+
+    assert_contract(chat(client, account))
+    (spans,) = traces(tracer, exporter)
+    generation = next(s for s in spans if s.name == "generation")
+
+    assert linked_prompt(generation) == (None, None)
+    assert metadata_of(generation, "prompt_name") == "chat-answer"
+    assert metadata_of(generation, "prompt_version") == "repo"
+    assert metadata_of(generation, "prompt_source") == "repo"
+
+
+@pytest.mark.usefixtures("linked")
+def test_a_quiz_is_one_trace_whose_generation_links_the_quiz_prompt(
+    client: Any, account: Account, traced: Tuple[LangfuseTracer, InMemorySpanExporter], gemini: FakeGemini,
+) -> None:
+    from tests.test_concept_maps import three_files
+    from tests.test_quiz import quiz
+
+    tracer, exporter = traced
+    project_a, _ = three_files(client, account)
+    forget_so_far(tracer, exporter)
+
+    assert quiz(client, account).status_code == 200
+    assert quiz(client, account, project_id=project_a).status_code == 200
+    general, project = traces(tracer, exporter)
+
+    for spans in (general, project):
+        root = root_of(spans)
+        assert root.name == "quiz" and root.attributes["langfuse.trace.tags"] == ("quiz",)
+        generation = next(s for s in spans if s.name == "generation")
+        assert linked_prompt(generation) == ("quiz", 7)
+        assert "langfuse.observation.usage_details" in generation.attributes
+        assert gemini.default_reply not in attribute_text(spans)  # counts only: a quiz can quote documents
+    project_generation = next(s for s in project if s.name == "generation")
+    assert metadata_of(project_generation, "quiz-project-rules.prompt_version") == 7
+    # The project's retrieval runs inside the quiz trace (hybrid_retrieve's own spans, no chat "retrieve").
+    assert {"vector_search", "keyword_search", "generation"} <= set(names_under(project, root_of(project)))

@@ -44,7 +44,8 @@ def generate_quiz(
     try:
         if project is None:
             questions = generate_quiz_text(
-                services.llm_client, body.topic, body.num_questions, body.difficulty.value, body.include_answers
+                services.llm_client, body.topic, body.num_questions, body.difficulty.value, body.include_answers,
+                user_id=user_id, prompts=services.prompts, tracer=services.tracer,
             )
         else:
             quiz = generate_project_quiz(
@@ -58,6 +59,8 @@ def generate_quiz(
                 num_questions=body.num_questions,
                 difficulty=body.difficulty.value,
                 include_answers=body.include_answers,
+                prompts=services.prompts,
+                tracer=services.tracer,
             )
             questions = quiz.text
             sources = [QuizSourceOut(file_name=s.file_name, pages=s.pages) for s in quiz.sources]

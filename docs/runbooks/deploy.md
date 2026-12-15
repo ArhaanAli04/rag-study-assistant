@@ -240,9 +240,15 @@ v0.5.0 checklist:
       Otherwise the release fails its own `/health` check the moment production is traced.
       (`grep -rn "expect-tracing" .github backend/scripts` lists them; the tests in `test_smoke.py` pass
       either value explicitly and need no change.)
-- [ ] Langfuse → `rag-prod` → Settings → Models: the `gemini-3.5-flash-lite` definition, as in `rag-dev`
-      and `rag-staging` (match `(?i)^gemini-3\.5-flash-lite$`; prices for `input`, `input_cached_tokens`,
-      `output`, `output_reasoning_tokens` = output). Without it production traces show usage but no cost.
+- [ ] Langfuse → `rag-prod` → Settings → Models: confirm Langfuse's built-in `gemini-3.5-flash-lite`
+      definition (maintained by Langfuse, pattern `(?i)^(google(ai)?/)?(gemini-3.5-flash-lite)$`) covers the
+      four usage keys `input`, `input_cached_tokens`, `output`, `output_reasoning_tokens` (on 2026-12-14:
+      $0.30 / $0.03 / $2.50 per 1M, reasoning at the output price). No custom entry is needed while it does;
+      without a matching definition production traces show usage but no cost.
+- [ ] **Prompts in `rag-prod`** (Day 25, Prompts below): before the release PR merges, sync the release's
+      repo copies with `rag-prod`'s keys (`python -m scripts.sync_prompts`, then `--apply`). Without it
+      production serves the repo copies and logs one "not synced yet" warning per prompt: harmless, but
+      no generation is linked to a version.
 - [ ] Then `gh workflow run post-deploy.yml -f target=api-production`, one chat on production, and its
       trace in `rag-prod`.
 
@@ -252,7 +258,8 @@ carries Gemini's token counts as Langfuse usage, in exclusive buckets: `input` (
 call whose usage never arrived (a stream that failed or was closed by a disconnect, a response without
 counts) has no usage and metadata `usage: unknown`, never zeros. Quizzes aren't traced: their counts are
 only in the log (`Gemini usage quiz (…)`, logger `rag_assistant.usage`, counts only). Cost needs a model
-definition in each Langfuse project that prices exactly these four keys (Decision 3A, docs/briefs/day24.md);
+definition in each Langfuse project that prices exactly these four keys (Decision 3A, docs/briefs/day24.md;
+Langfuse's built-in `gemini-3.5-flash-lite` definition does, checked 2026-12-14);
 costs are notional (the free tier costs $0).
 
 **`/health` reports the tracer** (Day 24): `{"status", "commit", "tracing": "on"|"off"}`. `on` means the
@@ -263,6 +270,132 @@ passes no expectation until then, because v0.4.1's `/health` has no `tracing` fi
 
 Check the keys of the environment you're in, without printing them:
 `cd backend; python -m scripts.langfuse_check` (add `--last-trace` for the newest trace's span tree).
+
+## Prompts (Langfuse prompt management, Day 25)
+
+Five managed prompts: `chat-answer` (the system instruction, with the grounding directives, answer modes
+and closing line in its config), `topic-classifier`, `concept-extractor`, `quiz`, `quiz-project-rules`.
+Every service reads the version labelled `production` in its own project (`LANGFUSE_PROMPT_LABEL`, default
+`production`; no deployed service sets it). Fetches run in the background, never on a request; a prompt is
+refreshed once it is older than `LANGFUSE_PROMPT_CACHE_TTL` (60 s). Prompt fetches are not Langfuse units
+and have no rate limit (docs/briefs/day25.md, Risks).
+
+### Governance
+- **The repo copy is the source of truth**: `backend/app/generation/prompt_specs.py`, reviewed in a PR
+  like code. Langfuse holds copies of it.
+- **Only `scripts/sync_prompts.py` sets `production`.** It pushes committed text only (it refuses
+  uncommitted changes to the prompt module), creates one new version per changed prompt, and prints the
+  prompt, the version and the git commit; each version's commit message names that commit.
+- **The Langfuse UI is for experiments**: a version edited there gets another label (e.g. `experiment`),
+  read only by a dev shell that sets `LANGFUSE_PROMPT_LABEL`. Never move `production` in the UI.
+- **A prompt change that reaches production must have passed the generation eval**, as on Day 24: the
+  `before-…` / `after-…` runs on the eval project, judged, with the numbers in the PR. The eval always
+  renders the repo copies and records `prompt chat-answer version repo` in its results, so the result
+  belongs to the commit.
+
+### Changing a prompt
+1. Edit `prompt_specs.py` on a feature branch. `tests/test_prompts.py` checks each prompt's contract
+   (the strings code depends on: the strict refusal, `NOT_COVERED`, the concept-map JSON keys, the quiz
+   line format, the variables) and pins the rendered text (`tests/samples/prompts_frozen_day24.json`:
+   update it on purpose, in the same PR, when the wording changes).
+2. Run the generation eval before and after; numbers in the PR.
+3. Merge into `develop`. Then sync `rag-staging` (commands below) and check one staging chat's trace links
+   the new version.
+4. At the release, sync `rag-prod` (v0.5.0 checklist above; every release after it).
+
+Sync the project whose keys the shell has. **`rag-dev`** (keys in `.env`), from the repo root:
+```powershell
+cd backend
+python -m scripts.sync_prompts
+python -m scripts.sync_prompts --apply
+cd ..
+```
+**`rag-staging` / `rag-prod`**: their keys never go into `.env`. Type them into hidden prompts for this
+shell only (real environment variables win over `.env`), then remove them:
+```powershell
+$pk = Read-Host "rag-staging PUBLIC key (pk-lf-...)"
+$sk = Read-Host "rag-staging SECRET key (sk-lf-...)" -AsSecureString
+$env:LANGFUSE_PUBLIC_KEY = $pk
+$env:LANGFUSE_SECRET_KEY = [System.Net.NetworkCredential]::new("", $sk).Password
+$env:LANGFUSE_ENVIRONMENT = "staging"
+Remove-Variable pk, sk
+cd backend
+python -m scripts.sync_prompts
+python -m scripts.sync_prompts --apply
+cd ..
+Remove-Item Env:LANGFUSE_PUBLIC_KEY, Env:LANGFUSE_SECRET_KEY, Env:LANGFUSE_ENVIRONMENT
+```
+The first line of the output names the project (`Langfuse project rag-staging …`): stop if it isn't the
+one you meant.
+
+### Rolling back a prompt
+- Normal: revert the commit, merge, sync. The sync creates a new version equal to the old text.
+- Emergency (a bad wording live, no time for a PR): in the Langfuse UI move `production` back to the
+  previous version. Every instance serves it within the TTL (60 s) plus one refresh. Record it in the
+  next brief, and bring the repo back in line (revert + sync) the same day: until then the app logs
+  "differs from the repo copy" once per version.
+
+### What the logs mean
+- `Prompt X has no version labelled production in this Langfuse project (not synced yet …)`: once per
+  prompt per outage; the repo copy is served. Run the sync for that project.
+- `Prompt X has no version labelled <other label> … (add the label to a version in the Langfuse UI, or
+  unset LANGFUSE_PROMPT_LABEL)`: a dev shell reads an experiment label that this prompt doesn't carry;
+  expected for every prompt you aren't experimenting on (the sync only ever sets `production`).
+- `Prompt X could not be fetched from Langfuse (error)`: network / auth / Langfuse down; the last good
+  version (or the repo copy) is served; Langfuse is asked again after 60 s.
+- `Prompt X version N … breaks its contract, serving the repo copy: <problems>`: someone edited a version
+  that drops something code depends on; once per version. Fix the version or move the label back.
+- `Prompt X version N … differs from the repo copy`: what is served isn't what the repo holds (synced
+  from another commit, or edited in the UI). Expected for an `experiment` label; on `production` it means
+  the governance rule was bypassed or a sync is missing.
+- Each generation span records `prompt_name`, `prompt_version` (`repo` for a repo copy) and
+  `prompt_source`; a Langfuse version is also linked (`langfuse_check --last-trace` prints
+  `| prompt chat-answer v3`).
+
+## Logs (JSON, Day 25)
+
+The Docker image sets `LOG_FORMAT=json` (Render staging and production, compose): one object per line,
+`{"ts", "level", "logger", "message", "request_id", "trace_id"}` plus `exc_type` for an exception (its
+class only: never the traceback). The venv keeps text: `… - [request_id] [trace_id] - message`. G8
+redaction runs first: JWTs, `*token=` parameters and emails are replaced in both formats.
+
+- `request_id` is the response's `X-Request-ID` header (the client's, if it sent a safe one); `-` outside a
+  request. `trace_id` is the Langfuse trace of that request, from the moment it opens (so a route's first
+  line can show `-`); `-` when the request has no trace or tracing is off.
+- **From a log line to its trace**: Langfuse → the environment's project → Traces → search the
+  `trace_id`.
+- **From a trace to its log lines**: the trace's metadata has `request_id`; search it in Render → the
+  service → Logs.
+
+## Dashboards (Langfuse, Day 25)
+
+One dashboard named **Operations** per project (`rag-dev` built 2026-12-15; `rag-staging` after the Day 25
+merge; `rag-prod` at v0.5.0). `rag-dev`'s was built with Langfuse's assistant (Halo), one sentence per
+widget, plus the error-rate widget by hand. Langfuse Cloud's dashboards run on its v4 data model: widgets
+query **observations** (a trace's latency is its root observation's; "count traces" is `uniq(trace_id)`),
+and new widgets can no longer use the old Traces view. Costs are notional: Gemini's free tier costs $0, the
+numbers are what the tokens would cost at paid-tier prices.
+
+**The widget definitions are in the repo**, exported from `rag-dev` (`$langfuseWidget`, version 2; no project
+ids, URLs or keys): `docs/runbooks/dashboards/`. To build the dashboard in another project: Langfuse → that
+project → Dashboards → New dashboard `Operations`, then **drop each file onto the dashboard** (Langfuse:
+"To import a widget or dashboard JSON file exported from Langfuse, drop it onto a dashboard."). The files
+are also the exact spec if an import fails. A widget changed in the UI is exported again into the same
+file, in the same PR as anything that depends on it.
+
+| Widget (title) | File | Query (observations) | Measure, chart | How to read it |
+|---|---|---|---|---|
+| Chat trace latency (p50 / p95) | `chat-trace-latency.json` | trace name `chat`, root observation | latency p50, p95 per day; line | a turn's whole time, retrieval through the last token |
+| Time to first token (p50 / p95) – generation | `ttft.json` | name `generation` | time to first token p50, p95 per day; line | what the student waits before text appears |
+| Chat error rate (%) | `chat-error-rate.json` | A = name `chat`, root; B = A + level `ERROR` | `B.count / A.count * 100` per day; line | **the error rate per chat turn** (a failed turn ends its root `chat` span ERROR, Day 23; a refusal is WARNING, not counted) |
+| Chat observations by level per day | `chat-observations-by-level.json` | trace name `chat`, level not DEBUG | count by `level` per day; stacked bars | **span health, not an error rate**: a turn has 13–20 observations, and one failed turn adds ERROR on both its `generation` and its root. Use it to see *where* errors and warnings sit |
+| Generation cost per day | `generation-cost-per-day.json` | type `GENERATION` (chat, topic tags, concept maps, quizzes) | total cost, sum per day; bars | notional; 2026-12-13 ≈ $0.030 in `rag-dev` |
+| User feedback: average & count per day | `user-feedback.json` | scores (numeric view) named `user_feedback` | average (1 = up, 0 = down) and count per day; line | read the ratio with its count: on 2026-12-15 the average was 0 with n = 1 |
+| (built in) per prompt version | — | Prompts → a prompt → Metrics | latency, tokens, cost, scores per version | `chat-answer` lists v1 since the first sync |
+
+A multi-query widget (the error rate) can be authored only in the UI or through Langfuse's MCP server, not
+its REST API (https://langfuse.com/docs/metrics/features/custom-dashboards); importing its exported file
+works.
 
 ## Commands
 
@@ -275,5 +408,6 @@ gh workflow run post-deploy.yml -f target=api-staging     # smoke what staging r
 gh workflow run post-deploy.yml -f target=api-production  # /health of production now (any commit)
 gh issue list --label deploy-check                    # open deploy problems
 gh release list --limit 5
-cd backend; python -m scripts.langfuse_check --last-trace   # Langfuse keys + newest trace (names, types, ms only)
+cd backend; python -m scripts.langfuse_check --last-trace   # Langfuse keys + newest trace (names, types, ms, usage, linked prompt)
+cd backend; python -m scripts.sync_prompts                  # repo prompts vs production in this shell's project (dry run; --apply pushes)
 ```

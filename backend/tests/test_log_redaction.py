@@ -1,5 +1,6 @@
 """G8: no log record may ever carry a bearer token."""
 import io
+import json
 import logging
 from pathlib import Path
 from typing import Any, Iterator, Optional, Tuple
@@ -182,3 +183,39 @@ def test_redaction_reaches_root_and_uvicorn_handlers() -> None:
         assert sum(isinstance(f, RedactSecretsFilter) for f in handler.filters) == 1
     access_filters = logging.getLogger("uvicorn.access").filters
     assert sum(isinstance(f, StripQueryStringFilter) for f in access_filters) == 1
+
+
+@pytest.mark.usefixtures("isolated_logging")
+def test_json_format_writes_json_lines_and_reaches_uvicorn(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Day 25: what the Docker image (LOG_FORMAT=json) does on Render. The token and the email in the
+    # message must be gone from the JSON line too (G8).
+    from app.core.config import settings
+    from app.core.logging import JsonLogFormatter
+
+    monkeypatch.setattr(settings, "LOG_FORMAT", "json")
+    uvicorn_handler = logging.StreamHandler(io.StringIO())
+    logging.getLogger("uvicorn.access").addHandler(uvicorn_handler)
+    email = "jane.doe" + "@" + "uni.example.edu"
+
+    logger = setup_logging()
+    logger.info(f"GET /chat/stream?query=hi&token={JWT} for {email}")
+    for h in logger.handlers:
+        h.flush()
+
+    lines = Path("logs/app.log").read_text(encoding="utf-8").splitlines()
+    entry = json.loads(lines[-1])
+    assert entry["logger"] == "rag_assistant" and entry["request_id"] == "-" and entry["trace_id"] == "-"
+    _assert_clean(lines[-1])
+    assert email not in lines[-1]
+    assert isinstance(uvicorn_handler.formatter, JsonLogFormatter)
+
+
+@pytest.mark.usefixtures("isolated_logging")
+def test_text_format_carries_both_ids() -> None:
+    logger = setup_logging()  # LOG_FORMAT defaults to text
+    logger.info("plain line")
+    for h in logger.handlers:
+        h.flush()
+
+    line = Path("logs/app.log").read_text(encoding="utf-8").splitlines()[-1]
+    assert line.endswith("- INFO - rag_assistant - [-] [-] - plain line")

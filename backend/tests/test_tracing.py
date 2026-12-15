@@ -17,8 +17,8 @@ from pydantic import SecretStr
 
 from app.core import tracing
 from app.core.config import settings
+from app.core.logging import EMAIL_REDACTED
 from app.core.tracing import (
-    EMAIL_REDACTED,
     KEY_REDACTED,
     MAX_LIST_ITEMS,
     MAX_STRING_CHARS,
@@ -26,6 +26,7 @@ from app.core.tracing import (
     NOOP_TRACER,
     LangfuseTracer,
     build_tracer,
+    child_span,
     mask_payload,
     mask_text,
     omit_content,
@@ -403,3 +404,117 @@ def test_trace_attributes_that_fail_still_run_the_block(
             ran.append("body")
     assert ran == ["body"]
     assert "trace attributes failed (RuntimeError)" in caplog.text
+
+
+def test_a_trace_records_the_request_id_and_the_request_logs_the_trace_id(make_tracer: Any) -> None:
+    # Day 25: the join both ways. The trace's metadata has the request id; the request's log lines
+    # (RequestIdFilter reads current_trace_id) have the trace id.
+    from app.core.request_id import NO_TRACE_ID, RequestContext, current_trace_id, request_context_var
+
+    tracer, exporter = make_tracer()
+    token = request_context_var.set(RequestContext(request_id="req-day25"))
+    try:
+        with tracer.open_trace("chat") as root:
+            with tracer.trace_attributes(user_id="42"):
+                with tracer.span("guardrail"):
+                    pass
+        root.end()
+        logged_trace_id = current_trace_id()
+    finally:
+        request_context_var.reset(token)
+    spans = finished(tracer, exporter)
+
+    assert logged_trace_id == root.trace_id and logged_trace_id != NO_TRACE_ID
+    # Langfuse v5 stores metadata values JSON-encoded.
+    request_ids = [json.loads(v) for k, v in spans["guardrail"].attributes.items() if k.endswith("metadata.request_id")]
+    assert request_ids == ["req-day25"]
+    assert current_trace_id() == NO_TRACE_ID  # outside the request again
+
+
+# --- prompt management (Day 25) --------------------------------------------------------------------
+def _text_prompt(name: str, version: int, text: str) -> Any:
+    from langfuse.api import Prompt_Text
+    from langfuse.model import TextPromptClient
+
+    return TextPromptClient(Prompt_Text(
+        name=name, version=version, prompt=text, config={"k": "v"}, labels=["production"], tags=[],
+    ))
+
+
+def test_fetch_prompt_reads_text_config_and_version_without_the_sdk_cache(
+    make_tracer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracer, _ = make_tracer()
+    seen: Dict[str, Any] = {}
+
+    def get_prompt(name: str, **kwargs: Any) -> Any:
+        seen.update(kwargs, name=name)
+        return _text_prompt(name, 4, "Hello {{query}}")
+
+    monkeypatch.setattr(tracer._client, "get_prompt", get_prompt)
+    fetched = tracer.fetch_prompt("topic-classifier", label="experiment")
+
+    assert fetched is not None
+    assert (fetched.text, fetched.config, fetched.version) == ("Hello {{query}}", {"k": "v"}, 4)
+    assert seen["name"] == "topic-classifier" and seen["label"] == "experiment" and seen["type"] == "text"
+    assert seen["cache_ttl_seconds"] == 0  # core/prompts.py caches; the SDK's cold start would block
+
+
+def test_a_failed_prompt_fetch_returns_none(make_tracer: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    tracer, _ = make_tracer()
+
+    def get_prompt(name: str, **kwargs: Any) -> Any:
+        raise ConnectionError("langfuse unreachable")
+
+    monkeypatch.setattr(tracer._client, "get_prompt", get_prompt)
+    assert tracer.fetch_prompt("quiz", label="production") == tracing.PROMPT_FETCH_ERROR
+
+
+def test_a_generation_links_its_prompt_version(make_tracer: Any) -> None:
+    tracer, exporter = make_tracer()
+    link = _text_prompt("chat-answer", 3, "system text")
+    with tracer.open_trace("chat") as root:
+        pass
+    with child_span(root, "generation", as_type="generation", model="gemini-test", prompt=link):
+        pass
+    with tracer.span("extract_concepts", as_type="generation", prompt=None):  # a repo copy: no link
+        pass
+    root.end()
+    spans = finished(tracer, exporter)
+
+    linked = spans["generation"].attributes
+    assert linked["langfuse.observation.prompt.name"] == "chat-answer"
+    assert linked["langfuse.observation.prompt.version"] == 3
+    assert "langfuse.observation.prompt.name" not in spans["extract_concepts"].attributes
+
+
+def test_a_prompt_missing_in_the_project_is_missing_and_logs_nothing_here(
+    make_tracer: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Before the first sync every prompt 404s; core/prompts.py reports that once per prompt, so neither
+    # the tracer's guarded() nor (below) the SDK's own logger may add a line per retry.
+    from langfuse.api import NotFoundError
+
+    tracer, _ = make_tracer()
+
+    def get_prompt(name: str, **kwargs: Any) -> Any:
+        raise NotFoundError(body={"message": "Prompt not found"})
+
+    monkeypatch.setattr(tracer._client, "get_prompt", get_prompt)
+    for _ in range(3):
+        assert tracer.fetch_prompt("quiz", label="production") == tracing.PROMPT_MISSING
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_the_sdks_per_fetch_prompt_logs_are_dropped(
+    make_tracer: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_tracer()  # installs the filter on the "langfuse" logger
+    sdk_logger = logging.getLogger("langfuse")
+    monkeypatch.setattr(sdk_logger, "level", logging.INFO)  # scripts' tests quiet it; the filter is what's tested
+    sdk_logger.warning("Prompt '%s' not found during refresh, evicting from cache.", "quiz-label:production")
+    sdk_logger.error("Error while fetching prompt '%s': %s", "quiz-label:production", "timeout")
+    sdk_logger.warning("Some other SDK warning")
+
+    messages = [r.getMessage() for r in caplog.records if r.name == "langfuse"]
+    assert messages == ["Some other SDK warning"]

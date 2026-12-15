@@ -28,11 +28,13 @@ from datetime import date, datetime
 from typing import Any, Callable, ContextManager, Dict, Iterator, List, Literal, Optional, Protocol, Set, Tuple, TypeVar
 
 from langfuse import Langfuse, is_langfuse_span, propagate_attributes
+from langfuse.api import NotFoundError
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SpanExporter
 
 from app.core.config import Settings
 from app.core.logging import redact_secrets
+from app.core.request_id import NO_REQUEST_ID, current_request_id, set_trace_id
 
 logger = logging.getLogger("rag_assistant.tracing")
 
@@ -48,12 +50,10 @@ MAX_DEPTH = 8
 # Langfuse drops a propagated trace attribute longer than this, with only a log line of its own.
 MAX_TRACE_ATTRIBUTE_CHARS = 200
 
-EMAIL_REDACTED = "[email redacted]"
 KEY_REDACTED = "[key redacted]"
 TOO_DEEP = "[nested too deep]"
 ARRAY_OMITTED = "[array omitted]"
 
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 # Gemini, Langfuse and Tavily key shapes: the keys this app holds.
 _KEY = re.compile(
     r"\b(?:AIza[0-9A-Za-z_-]{20,}|sk-lf-[0-9A-Za-z-]{8,}|pk-lf-[0-9A-Za-z-]{8,}|tvly-[0-9A-Za-z_-]{8,})"
@@ -61,7 +61,8 @@ _KEY = re.compile(
 
 
 def mask_text(text: str) -> str:
-    masked = _EMAIL.sub(EMAIL_REDACTED, _KEY.sub(KEY_REDACTED, redact_secrets(text)))
+    # redact_secrets covers JWTs, *token= parameters and emails (the log filter's rules, G8).
+    masked = _KEY.sub(KEY_REDACTED, redact_secrets(text))
     if len(masked) > MAX_STRING_CHARS:
         return f"{masked[:MAX_STRING_CHARS]}… [+{len(masked) - MAX_STRING_CHARS} chars]"
     return masked
@@ -295,7 +296,11 @@ class Span(Protocol):
         input: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
-    ) -> "Span": ...
+        prompt: Any = None,
+    ) -> "Span":
+        """``prompt``: a managed prompt's link (``ResolvedPrompt.link``, Day 25) on a generation; Langfuse
+        then counts the generation under that prompt version. None (a repo copy) links nothing."""
+        ...
 
     def record_exception(self, exc: BaseException) -> None: ...
 
@@ -308,6 +313,48 @@ class Span(Protocol):
 
 
 ScoreDataType = Literal["NUMERIC", "BOOLEAN", "CATEGORICAL"]
+
+# A prompt fetch runs in a background thread (core/prompts.py), never on a request; these only bound
+# how long that thread waits on Langfuse.
+PROMPT_FETCH_TIMEOUT_SECONDS = 5
+PROMPT_FETCH_RETRIES = 1
+
+
+@dataclass(frozen=True)
+class PromptUnavailable:
+    """No version to serve: ``missing`` = this project has no such prompt or nothing under the label (not
+    synced yet); ``error`` = the fetch failed (network, auth, Langfuse down); ``off`` = no tracer."""
+
+    reason: Literal["missing", "error", "off"]
+
+
+PROMPT_MISSING = PromptUnavailable("missing")
+PROMPT_FETCH_ERROR = PromptUnavailable("error")
+PROMPT_TRACING_OFF = PromptUnavailable("off")
+
+# The SDK logs each failed prompt fetch itself (a WARNING for 404, an ERROR with the exception text
+# otherwise), on every retry. core/prompts.py reports each prompt's outage once instead, so these two
+# records are dropped (PromptFetchLogFilter, installed on the "langfuse" logger by build_tracer).
+_SDK_PROMPT_FETCH_MESSAGES = frozenset({
+    "Prompt '%s' not found during refresh, evicting from cache.",
+    "Error while fetching prompt '%s': %s",
+})
+
+
+class PromptFetchLogFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.msg not in _SDK_PROMPT_FETCH_MESSAGES
+
+
+@dataclass(frozen=True)
+class FetchedPrompt:
+    """A prompt version as Langfuse served it (Day 25), unchecked: core/prompts.py validates it against
+    the prompt's contract before anything uses it. ``link`` is the SDK object, for generation spans."""
+
+    text: Any
+    config: Any
+    version: Optional[int]
+    link: Any
 
 
 class Tracer(Protocol):
@@ -326,6 +373,7 @@ class Tracer(Protocol):
         input: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
+        prompt: Any = None,
     ) -> ContextManager["Span"]: ...
 
     def open_trace(
@@ -356,6 +404,13 @@ class Tracer(Protocol):
         exporter: the caller never waits on Langfuse, and a failure is swallowed (``guarded``)."""
         ...
 
+    def fetch_prompt(self, name: str, *, label: str) -> "FetchedPrompt | PromptUnavailable":
+        """The version of prompt ``name`` that ``label`` points at, straight from Langfuse (a blocking
+        HTTP call: only core/prompts.py's background threads call it), or why there is none. A missing
+        prompt is an expected state before the first sync and logs nothing here; any other failure is
+        logged once per process (``guarded``). core/prompts.py reports each prompt's outage once."""
+        ...
+
     def flush(self) -> None: ...
 
     def shutdown(self) -> None: ...
@@ -384,6 +439,7 @@ class NoopSpan:
         input: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
+        prompt: Any = None,
     ) -> "NoopSpan":
         return self
 
@@ -419,6 +475,7 @@ class NoopTracer:
         input: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
+        prompt: Any = None,
     ) -> Iterator[NoopSpan]:
         yield NOOP_SPAN
 
@@ -451,6 +508,9 @@ class NoopTracer:
     ) -> None:
         return None
 
+    def fetch_prompt(self, name: str, *, label: str) -> "FetchedPrompt | PromptUnavailable":
+        return PROMPT_TRACING_OFF
+
     def flush(self) -> None:
         return None
 
@@ -472,13 +532,14 @@ def child_span(
     input: Any = None,
     metadata: Optional[Dict[str, Any]] = None,
     model: Optional[str] = None,
+    prompt: Any = None,
 ) -> Iterator[Span]:
     """An explicit child of ``parent`` that is always ended, recording how the block exited.
 
     Unlike ``Tracer.span`` it doesn't use the current context, so it may contain ``yield``s: an SSE
     generator resumes in a different copy of the context on every frame (The concept, Day 23 brief).
     """
-    span = parent.child(name, as_type=as_type, input=input, metadata=metadata, model=model)
+    span = parent.child(name, as_type=as_type, input=input, metadata=metadata, model=model, prompt=prompt)
     try:
         yield span
     except BaseException as exc:
@@ -531,9 +592,11 @@ class _LangfuseSpan:
         input: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
+        prompt: Any = None,
     ) -> Span:
         return guarded("span start", lambda: _LangfuseSpan(self._observation.start_observation(**_only_set(
             name=name, as_type=as_type, input=mask_payload(input), metadata=mask_payload(metadata), model=model,
+            prompt=prompt,
         ))), NOOP_SPAN)
 
     def record_exception(self, exc: BaseException) -> None:
@@ -574,6 +637,7 @@ class LangfuseTracer:
         metadata: Optional[Dict[str, Any]],
         model: Optional[str],
         end_on_exit: bool,
+        prompt: Any = None,
     ) -> Iterator[Span]:
         """The span is the current one inside the block, so spans started there nest under it."""
         stack = ExitStack()
@@ -581,10 +645,13 @@ class LangfuseTracer:
         def start() -> Span:
             return _LangfuseSpan(stack.enter_context(self._client.start_as_current_observation(**_only_set(
                 name=name, as_type=as_type, input=mask_payload(input), metadata=mask_payload(metadata),
-                model=model, end_on_exit=end_on_exit,
+                model=model, end_on_exit=end_on_exit, prompt=prompt,
             ))))
 
         handle: Span = guarded("span start", start, NOOP_SPAN)
+        # Log lines of this request carry the trace id from here on (Day 25). Only the first trace of a
+        # request is kept, so a nested span (same trace) changes nothing.
+        set_trace_id(handle.trace_id)
         try:
             yield handle
         except BaseException as exc:
@@ -606,9 +673,10 @@ class LangfuseTracer:
         input: Any = None,
         metadata: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
+        prompt: Any = None,
     ) -> ContextManager[Span]:
         """A span that ends with the block; with no current span it starts a new trace."""
-        return self._current(name, as_type, input, metadata, model, end_on_exit=True)
+        return self._current(name, as_type, input, metadata, model, end_on_exit=True, prompt=prompt)
 
     def open_trace(
         self, name: str, *, input: Any = None, metadata: Optional[Dict[str, Any]] = None
@@ -631,6 +699,11 @@ class LangfuseTracer:
         """Trace-level attributes (Users / Sessions views, filters) on the current span and every span
         started inside the block. Values are strings of at most 200 characters (Langfuse's limit)."""
         stack = ExitStack()
+
+        # The request id joins a trace to its log lines (Day 25); outside a request there is none.
+        request_id = current_request_id()
+        if request_id != NO_REQUEST_ID:
+            metadata = {**(metadata or {}), "request_id": request_id}
 
         def enter() -> None:
             propagated = None
@@ -668,6 +741,25 @@ class LangfuseTracer:
             comment=mask_text(str(self.content(comment))) if comment else None,
         )), None)
 
+    def fetch_prompt(self, name: str, *, label: str) -> "FetchedPrompt | PromptUnavailable":
+        def fetch() -> "FetchedPrompt | PromptUnavailable":
+            # cache_ttl_seconds=0: core/prompts.py keeps its own cache with its own refresh rules, so the
+            # SDK's cache (whose cold start blocks and whose fallback isn't remembered) stays out of it.
+            try:
+                prompt = self._client.get_prompt(
+                    name, label=label, type="text", cache_ttl_seconds=0,
+                    max_retries=PROMPT_FETCH_RETRIES, fetch_timeout_seconds=PROMPT_FETCH_TIMEOUT_SECONDS,
+                )
+            except NotFoundError:
+                # Not synced to this project yet (or the label points nowhere): the repo copy is served.
+                return PROMPT_MISSING
+            return FetchedPrompt(
+                text=getattr(prompt, "prompt", None), config=getattr(prompt, "config", None),
+                version=getattr(prompt, "version", None), link=prompt,
+            )
+
+        return guarded("fetching a prompt", fetch, PROMPT_FETCH_ERROR)
+
     def flush(self) -> None:
         guarded("flush", self._client.flush, None)
 
@@ -686,6 +778,9 @@ def build_tracer(settings: Settings, span_exporter: Optional[SpanExporter] = Non
         return NOOP_TRACER
 
     def build() -> Tracer:
+        sdk_logger = logging.getLogger("langfuse")
+        if not any(isinstance(f, PromptFetchLogFilter) for f in sdk_logger.filters):
+            sdk_logger.addFilter(PromptFetchLogFilter())
         client = Langfuse(
             public_key=settings.LANGFUSE_PUBLIC_KEY,
             secret_key=settings.LANGFUSE_SECRET_KEY.get_secret_value(),

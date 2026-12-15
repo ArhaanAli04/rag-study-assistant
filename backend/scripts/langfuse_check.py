@@ -3,15 +3,16 @@
     cd backend
     python -m scripts.langfuse_check                 # Langfuse auth: ok (environment development, content on)
     python -m scripts.langfuse_check --last-trace    # + the newest trace: span names, types, milliseconds,
-                                                     #   and token usage / cost on generations (Day 24)
+                                                     #   token usage / cost on generations (Day 24) and the
+                                                     #   prompt version a generation used (Day 25)
 
 Reads the keys through Settings (.env locally), like the app. What it prints is meant to be pasted into
 a chat or a brief, so it prints only:
 - "ok" or the failure's exception class (never its message, which can echo the request);
 - the environment name and whether content capture is on (switches, not secrets);
-- span names, types and durations, and a generation's token counts and cost (Day 24). Input, output
-  and metadata are never even requested from the API (``fields="core,basic,usage"``), so they can't be
-  printed.
+- span names, types and durations, a generation's token counts and cost (Day 24) and the name and
+  version of the managed prompt it linked (Day 25). Input, output and metadata are never even requested
+  from the API (``fields="core,basic,usage,prompt"``), so they can't be printed.
 Never a key, the host, a URL, a span's input / output / metadata, or any other .env value.
 """
 import argparse
@@ -30,9 +31,10 @@ from app.core.config import Settings, settings
 
 logger = logging.getLogger("langfuse_check")
 
-# Core (ids, times, parent, type) + basic (name, level, …) + usage (token counts and cost, Day 24).
-# Deliberately not "io" or "metadata": no content can be printed.
-OBSERVATION_FIELDS = "core,basic,usage"
+# Core (ids, times, parent, type) + basic (name, level, …) + usage (token counts and cost, Day 24) + prompt
+# (the linked prompt's name and version, Day 25). Deliberately not "io" or "metadata": no content can be
+# printed.
+OBSERVATION_FIELDS = "core,basic,usage,prompt"
 # The buckets the app sends (core/tracing.py, TokenUsage.as_langfuse_usage), in reading order.
 USAGE_COLUMNS = (("input", "input"), ("input_cached_tokens", "cached"), ("output", "output"),
                  ("output_reasoning_tokens", "thinking"))
@@ -106,6 +108,15 @@ def _usage(observation: Any) -> str:
     return " | " + ", ".join(parts)
 
 
+def _prompt(observation: Any) -> str:
+    """" | prompt chat-answer v3" for a generation linked to a managed prompt version (Day 25), else "": a
+    repo copy is never linked, so its absence means the generation used the repo copy."""
+    name = getattr(observation, "prompt_name", None)
+    if not name:
+        return ""
+    return f" | prompt {name} v{getattr(observation, 'prompt_version', None)}"
+
+
 def tree_lines(observations: List[Any]) -> List[str]:
     """One line per span, children indented under their parent, in start order."""
     children: Dict[Optional[str], List[Any]] = defaultdict(list)
@@ -117,7 +128,7 @@ def tree_lines(observations: List[Any]) -> List[str]:
 
     def walk(parent: Optional[str], depth: int) -> None:
         for o in sorted(children[parent], key=_start_order):
-            lines.append(f"{'  ' * depth}{o.name} ({o.type.lower()}) {_millis(o)}{_usage(o)}")
+            lines.append(f"{'  ' * depth}{o.name} ({o.type.lower()}) {_millis(o)}{_usage(o)}{_prompt(o)}")
             walk(o.id, depth + 1)
 
     walk(None, 0)
@@ -139,8 +150,10 @@ def show_last_trace(client: Any, config: Settings) -> bool:
         logger.info("Reading the trace failed (%s)", type(exc).__name__)
         return False
     logger.info(
-        "Newest trace: %s, %d spans, started %s UTC",
+        "Newest trace: %s, %d spans, started %s UTC, trace id %s",
         newest.name, len(spans), newest.start_time.astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        # An id, not content: the JSON logs carry the same one (Day 25), so a log line can be matched to it.
+        newest.trace_id,
     )
     for line in tree_lines(spans):
         logger.info("%s", line)

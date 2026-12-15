@@ -141,9 +141,11 @@ class ConceptMapService:
             root.update(level="WARNING", status_message="no passages found")
             raise NoConceptContext(no_context_message(use_documents, use_web))
 
+        extraction_prompt = self.extractor.prompt()
         with self.tracer.span(
             "extract_concepts", as_type="generation", model=self.extractor.model_name,
-            metadata={"passages": sources["total"], "max_concepts": max_concepts},
+            metadata={"passages": sources["total"], "max_concepts": max_concepts, **extraction_prompt.span_metadata()},
+            prompt=extraction_prompt.link,
         ) as span:
             usage = UsageSink()
             concept_map_data = self.extractor.extract_concepts_from_hybrid_sources(
@@ -152,6 +154,7 @@ class ConceptMapService:
                 max_concepts=max_concepts,
                 max_edges=max_edges,
                 usage=usage,
+                prompt=extraction_prompt,
             )
             span.update(**usage_span_fields(usage))
             # Counts only: the prompt and the model's JSON hold document text (brief, "What goes to Langfuse").

@@ -31,10 +31,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=builder /opt/venv /opt/venv
 
+# LOG_FORMAT (Day 25): one JSON object per log line wherever the image runs (Render staging and
+# production, compose), so lines can be filtered by request_id / trace_id. The venv keeps text.
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    TESSERACT_PATH=/usr/bin/tesseract
+    TESSERACT_PATH=/usr/bin/tesseract \
+    LOG_FORMAT=json
 
 # Unprivileged user: a compromised parser can't modify the code or the rest of the container.
 RUN useradd --create-home --uid 1000 app

@@ -585,6 +585,33 @@ CLAUDE.md).
 - Live outage and broken-version checks: covered by tests only (owner-steps note).
 - The quiz route's first log line ("Generating a … quiz") shows trace `-`: written before the trace opens.
 
+### After the merge — staging, and a latency finding (2026-12-15)
+- Merged as `e14c927` (PR #41). Staging smoke 49576254258 **PASSED** on `e14c927`, `tracing on`; staging logs
+  are JSON. The five "Prompt … not synced yet" warnings were logged together at 15:28:04 (background fetch
+  done, repo copies served), as designed.
+- **Finding (pre-existing, not Day 25): the topic tag can hold the whole answer back.** That smoke's chat
+  took 52.2 s (earlier smokes 3–4.5 s); 46.45 s of it was `topic_tagging` (its usage line at 15:29:29: 179
+  in / 2 out), i.e. one slow Gemini call. Topic tagging runs synchronously in `ChatPipeline._answer`
+  (`services/chat_pipeline.py`, `_classify_topic`) *before* retrieval and the stream, and nothing bounds it:
+  `core/gemini.py` builds the client with no `HttpOptions`, so google-genai makes a single attempt (no
+  retries: "If None, the 'never retry' stop strategy will be used") with **no request timeout**. A cosmetic
+  sidebar label can therefore delay the answer by as long as Gemini takes. Options for the latency day:
+  (a) a short per-call timeout and a single attempt, falling back to "General"; (b) tag after the answer
+  has streamed (or in parallel with retrieval). Not fixed today; recorded on the CO2 row.
+- **`rag-staging` synced (owner):** dry run 5 `missing` → `--apply` created v1 of all five, labelled
+  `production`, from commit `e14c927` → final dry run 5 `unchanged`; the keys came from hidden prompts and
+  were removed afterwards. Prompt links confirmed on staging traces: `topic_tagging` → `topic-classifier` v1,
+  `generation` → `chat-answer` v1 (shown in the span's detail panel, not in the tree).
+- **Operations dashboard in `rag-staging`:** built by dropping the six files from `docs/runbooks/dashboards/`
+  onto a new dashboard; all six imported. Finding: "Chat error rate (%)" is **empty when there are no failed
+  turns** (query B returns no rows, so the formula has no value) — empty means 0 errors, not missing data;
+  documented in the runbook.
+- **Manual staging smokes (Gemini slow all evening):** 49579064438 PASSED (chat 20.8 s); 49580972241 FAILED at
+  the chat on a Gemini `503 UNAVAILABLE` ("high demand"; trace `030ffeacb2a2…`) → issue #42 opened
+  automatically → 49581800020 PASSED (chat 16.3 s) → #42 closed automatically. The Day 22 loop worked as
+  designed; the failure was the provider, not the release. Together with the merge smoke's 46 s topic tag,
+  this is the evidence for the CO2-row finding above.
+
 ### Numbers for the tracker (O1 notes)
 Suite 657 → 768; eval spot run 9 / 9 cache hits, 0 Gemini calls (prompts byte-identical); live: prompt
 relabel took effect without a restart (topic-classifier v1 → v2 → v1), 4 + 1 prompt warnings exactly as

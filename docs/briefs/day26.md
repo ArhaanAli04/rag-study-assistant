@@ -295,6 +295,30 @@ boolean. gs-19: no change, a note that point 3's formula was rebuilt from garble
 gs-19's faithfulness verdict in the first golden run (Checkpoint 3).** The rest were accepted as drafted.
 `check`: 40 items, no problems (the gs-18 rewrite tripped the copy check once and was reworded).
 
+### Checkpoint 3 decisions (owner, 2026-12-19)
+- **Scripted history counts as support.** For items with history, the faithfulness material is the history,
+  labelled "Conversation history (earlier turns, also given to the assistant; counts as support)", followed by
+  `judge_material`'s passages and question. faith-v2's template already calls its material "exactly what the
+  assistant received", which the history is, so the template and its version are unchanged. Items without
+  history get exactly `judge_material`, so their verdicts share the generation eval's cache. Relevance and
+  coverage see the same history ahead of "Current question:", because "How does a GRU differ from it?" can't
+  be judged without knowing what "it" is (tests). Each report says so in its "How to read this".
+- **Replicas in numbers:** a pass splits claims differently, so there is no per-claim majority. An item's
+  faithfulness and coverage are the **median** of its passes' scores, its relevance and each point's verdict
+  the **majority**, and every disagreeing item / point is listed. `python -m eval.generation --replicas N`
+  does the same; with 1 pass its output is unchanged (test).
+- **cov-v1 spot check (Decision 5), an explicit stop:** after the first run, `python -m eval.golden spotcheck`
+  writes 10 items (4 single, 2 conversation, 2 opinion, 2 negative, drawn with a fixed seed) with the
+  expected points, cov-v1's per-point verdicts and evidence, and the answer
+  (`datasets/golden_v1.coverage-spotcheck.sheet.md`, gitignored, personal lines dropped). Coverage is reported
+  as "not yet trusted" until the owner has checked it. If more than 2 points are wrong, or any point is
+  marked present that the answer doesn't make, it is revised (cov-v2) and re-checked.
+- **Gemini plan (eval key, 500 requests/day on gemini-3.5-flash-lite):** run A = 1 pass (screening):
+  40 answers + 40 faithfulness + 40 relevance + 40 coverage = **160**; then the spot check (stop); then
+  run B = `--replicas 3`, passes 1–2 new (pass 0 and the answers from the cache): 2 × 120 = **240**. Used
+  earlier today: 40 (calibration pass 2). Day total 440, leaving 60 for retries. Embeddings (separate
+  quota, 1,000/day): the 40 questions plus any decomposed sub-queries.
+
 ### 12. Experiment traces and the Operations dashboard (owner addition 4)
 Checkpoint 4 checks whether experiment traces (Langfuse's experiment environment) appear in the Day 25
 Operations widgets (cost per day, latency, TTFT, error rate; `docs/runbooks/dashboards/`). If they do, the

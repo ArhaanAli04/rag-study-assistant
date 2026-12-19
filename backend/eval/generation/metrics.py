@@ -6,7 +6,7 @@ invented fact behind many true ones any more than a short one can. Claim-level r
 """
 import random
 from collections import Counter
-from statistics import fmean
+from statistics import fmean, median
 from typing import Dict, Hashable, List, Optional, Sequence, Tuple
 
 from eval.generation.judge import FaithfulnessVerdict
@@ -19,6 +19,38 @@ def faithfulness_score(verdict: FaithfulnessVerdict) -> Optional[float]:
     if not verdict.claims:
         return None
     return sum(1 for c in verdict.claims if c.verdict == "supported") / len(verdict.claims)
+
+
+def faithfulness_label(verdict: FaithfulnessVerdict) -> str:
+    """The answer's worst claim: the label calibration compares with the references and replicas are
+    compared on."""
+    verdicts = {c.verdict for c in verdict.claims}
+    if not verdicts:
+        return "no_claims"
+    if "contradicted" in verdicts:
+        return "contradicted"
+    if "not_in_context" in verdicts:
+        return "not_in_context"
+    return "supported"
+
+
+COVERAGE_WEIGHTS: Dict[str, float] = {"present": 1.0, "partial": 0.5, "missing": 0.0}
+
+
+def coverage_score(verdicts: Sequence[str]) -> float:
+    """Share of expected points the answer covers, a partial point counting half (cov-v1, Decision 5A)."""
+    if not verdicts:
+        raise ValueError("coverage of no points")
+    return sum(COVERAGE_WEIGHTS[v] for v in verdicts) / len(verdicts)
+
+
+def median_of(values: Sequence[Optional[float]]) -> Optional[float]:
+    """The decision value of several judge passes' scores (Day 26). Claims are split differently on each
+    pass, so there is no per-claim majority; the median of the per-answer scores is what a majority of
+    passes reach (with 3 passes, the middle one). Passes with no score (a refusal has no claims) are
+    left out; None when none scored."""
+    scored = [v for v in values if v is not None]
+    return median(scored) if scored else None
 
 
 def rate(numerator: int, denominator: int) -> Optional[float]:

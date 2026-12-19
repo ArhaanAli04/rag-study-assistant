@@ -73,6 +73,10 @@ def main() -> None:
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     parser.add_argument("--probe", metavar="MODEL", help="make one call to MODEL, report, and exit")
     parser.add_argument("--force", action="store_true", help="overwrite an existing results file for this date/model/label")
+    parser.add_argument(
+        "--replicas", type=int, default=1, choices=range(1, 6), metavar="{1..5}",
+        help="judge passes per answer: 1 screens; 3 for a decision (median faithfulness, majority relevance)",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -96,7 +100,7 @@ def main() -> None:
         problems = problems_against_corpus(questions, corpus.page_texts())
         if problems:
             raise SystemExit("dataset does not match the corpus:\n  " + "\n  ".join(problems))
-        ctx = build_context(client, corpus, cache, args.model, args.judge_model, args.mode)
+        ctx = build_context(client, corpus, cache, args.model, args.judge_model, args.mode, replicas=args.replicas)
         meta = {"dataset": {"path": args.dataset.name, "sha256": sha256_of(args.dataset), "questions": len(questions)}}
         result = run(ctx, questions, meta)
         result.meta["embedding_cache"] = {"hits": embeddings.hits, "api_calls": embeddings.api_calls}

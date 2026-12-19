@@ -67,6 +67,9 @@ class EvalContext:
     user_id: str
     mode: str = DEFAULT_MODE
     sleep: Callable[[float], None] = time.sleep
+    # Judge passes per answer (Day 26): 1 is a screening run; DECISION_REPLICAS (3) for anything that
+    # decides something (the strict-band gate, a before/after faithfulness claim).
+    replicas: int = 1
 
 
 @dataclass
@@ -86,11 +89,18 @@ class QuestionResult:
     relevance_reason: str = ""
     citations: Dict[str, int] = field(default_factory=dict)
     error: Optional[str] = None
+    # Day 26, one entry per judge pass. With one pass they repeat `faithfulness` / `relevance`; with
+    # more, `faithfulness` is their median and `relevance` their majority (NO_MAJORITY on a split),
+    # while `claims` stay pass 0's (claim-level rates are pooled over claims, and passes split claims
+    # differently, so they can't be merged).
+    faithfulness_replicas: List[Optional[float]] = field(default_factory=list)
+    faithfulness_labels: List[str] = field(default_factory=list)
+    relevance_labels: List[str] = field(default_factory=list)
 
 
 def build_context(
     client: genai.Client, corpus: IndexedCorpus, cache: ResultCache, model: str, judge_model: str, mode: str,
-    faithfulness_version: str = FAITHFULNESS_PROMPT_VERSION,
+    faithfulness_version: str = FAITHFULNESS_PROMPT_VERSION, replicas: int = 1, config_name: str = "baseline",
 ) -> EvalContext:
     # One limiter per model: when the generator and the judge are the same model they share its
     # per-minute quota.
@@ -98,7 +108,7 @@ def build_context(
     for name in (model, judge_model):
         limiters.setdefault(name, RateLimiter(GENERATION_RPM))
     return EvalContext(
-        retrieval_service=build_retrieval_service(CONFIGS["baseline"], corpus),
+        retrieval_service=build_retrieval_service(CONFIGS[config_name], corpus),
         # The repo copies, explicitly (Day 25): a result belongs to a commit, never to whatever a Langfuse
         # label points at on the day it ran.
         llm_client=LLMClient(client, model, prompts=REPO_PROMPTS),
@@ -107,6 +117,7 @@ def build_context(
         generation_limiter=limiters[model],
         user_id=corpus.user_id,
         mode=mode,
+        replicas=replicas,
     )
 
 
@@ -186,19 +197,41 @@ def evaluate_question(ctx: EvalContext, question: EvalQuestion) -> QuestionResul
     result.citations = {
         "total": report.total, "valid": report.valid, "fabricated": report.fabricated, "malformed": len(report.malformed),
     }
+    # Day 24: built from the passages and the question, not taken from the prompt (CO4 changes the
+    # prompt's instructions; the judge must see the same material before and after).
+    material = judge_material(chunks, question.question)
     try:
-        # Day 24: built from the passages and the question, not taken from the prompt (CO4 changes the
-        # prompt's instructions; the judge must see the same material before and after).
-        faith = ctx.judge.faithfulness(judge_material(chunks, question.question), result.answer)
-        relevance = ctx.judge.relevance(question.question, result.answer)
+        passes = [
+            (ctx.judge.faithfulness(material, result.answer, replica=r), ctx.judge.relevance(question.question, result.answer, replica=r))
+            for r in range(ctx.replicas)
+        ]
     except JudgeFailure as exc:
         result.error = f"judge: {exc}"
         return result
-    result.faithfulness = metrics.faithfulness_score(faith)
-    result.claims = [c.model_dump() for c in faith.claims]
-    result.relevance = relevance.label
-    result.relevance_reason = relevance.reason
+    first_faith, first_relevance = passes[0]
+    result.claims = [c.model_dump() for c in first_faith.claims]
+    result.relevance_reason = first_relevance.reason
+    result.faithfulness_replicas = [metrics.faithfulness_score(f) for f, _ in passes]
+    result.faithfulness_labels = [metrics.faithfulness_label(f) for f, _ in passes]
+    result.relevance_labels = [r.label for _, r in passes]
+    result.faithfulness = metrics.median_of(result.faithfulness_replicas)
+    result.relevance = (
+        result.relevance_labels[0] if ctx.replicas == 1 else metrics.majority(result.relevance_labels)[0]
+    )
     return result
+
+
+def replica_block(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
+    """Per dimension, the answers whose passes didn't all agree (Day 26: report splits, never hide them)."""
+    def splits(labels_of: Callable[[QuestionResult], List[str]]) -> List[Dict[str, Any]]:
+        return [
+            {"id": r.id, "passes": labels_of(r), "agreement": metrics.majority(labels_of(r))[1]}
+            for r in rows if labels_of(r) and len(set(labels_of(r))) > 1
+        ]
+    return {
+        "faithfulness": splits(lambda r: r.faithfulness_labels),
+        "relevance": splits(lambda r: r.relevance_labels),
+    }
 
 
 # ---------- aggregation ----------
@@ -302,6 +335,7 @@ def aggregate(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
             "judge_support_rate": metrics.rate(cited_claims.get("cited_supported", 0), cited_claims.get("cited", 0)),
         },
         "absolute_gate": gate,
+        "replicas": replica_block(judged),
     }
 
 
@@ -343,6 +377,7 @@ def run(ctx: EvalContext, questions: Sequence[EvalQuestion], meta: Dict[str, Any
         "judge": {
             "model": ctx.judge.model, "temperature": TEMPERATURE_SETTING,
             "prompts": {"faithfulness": ctx.judge.faithfulness_version, "relevance": RELEVANCE_PROMPT_VERSION},
+            "replicas": ctx.replicas,
         },
         "retrieval": f"baseline config (web off, L1 off), top_k={SERVED_TOP_K}",
         "complete": complete,
@@ -443,14 +478,28 @@ def render_markdown(result: RunResult) -> str:
         "",
     ]
     gate = s["absolute_gate"]
+    replicas = m["judge"].get("replicas", 1)
     lines += [
         "## Absolute gate (used when no paired comparison is possible)",
         "",
         f"Strict-band faithfulness {_fmt(gate['strict_faithfulness'])} (≥ {gate['strict_faithfulness_min']}), "
         f"contradicted-claim rate {_fmt(gate['contradicted_rate'])} (≤ {gate['contradicted_rate_max']}), "
         f"full relevance on answerable {_fmt(gate['full_relevance_answerable'])} (≥ {gate['full_relevance_min']}): "
-        f"**{'pass' if gate['passes'] else 'fail'}**.",
+        f"**{'pass' if gate['passes'] else 'fail'}**"
+        + (
+            f" (decision-grade: {replicas} judge passes, faithfulness = their median, relevance = their majority)."
+            if replicas >= metrics.DECISION_REPLICAS
+            else f" (screening only: {replicas} judge pass{'es' if replicas > 1 else ''}; a decision needs "
+            f"{metrics.DECISION_REPLICAS}, `--replicas {metrics.DECISION_REPLICAS}`)."
+        ),
         "",
+    ]
+    if replicas > 1:
+        lines += ["## Split answers (judge passes disagreed)", ""]
+        splits = [(d, row) for d in ("faithfulness", "relevance") for row in s.get("replicas", {}).get(d, [])]
+        lines += [f"- {row['id']} — {d}: {' / '.join(row['passes'])} ({row['agreement']})" for d, row in splits] or ["- none"]
+        lines.append("")
+    lines += [
         "## Per question",
         "",
         "| Id | Type | Band | Faithfulness | Claims (s/n/c) | Relevance | Citations valid/total |\n|---|---|---|---|---|---|---|",

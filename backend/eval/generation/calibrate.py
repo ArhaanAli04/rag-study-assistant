@@ -128,16 +128,7 @@ REFERENCE_AGREEMENT_MIN_WHEN_NO_KAPPA = 0.80
 
 # ---------- labels from a verdict ----------
 
-def faithfulness_label(verdict: FaithfulnessVerdict) -> str:
-    """The answer's worst claim."""
-    verdicts = {c.verdict for c in verdict.claims}
-    if not verdicts:
-        return "no_claims"
-    if "contradicted" in verdicts:
-        return "contradicted"
-    if "not_in_context" in verdicts:
-        return "not_in_context"
-    return "supported"
+faithfulness_label = metrics.faithfulness_label
 
 
 def citations_label(verdict: FaithfulnessVerdict) -> str:

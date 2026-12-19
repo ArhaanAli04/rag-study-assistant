@@ -26,7 +26,7 @@ from app.retrieval.retrieval_service import RetrievalService
 from app.services.answer_preparation import PreparedAnswer, prepare_answer
 from eval.generation import metrics
 from eval.generation.answer_cache import ResultCache, cache_key
-from eval.generation.citations import check_citations
+from eval.generation.citations import check_citations, chunks_from_context_pages, citation_counts
 from eval.generation.judge import (
     FAITHFULNESS_PROMPT_VERSION,
     RELEVANCE_PROMPT_VERSION,
@@ -193,10 +193,7 @@ def evaluate_question(ctx: EvalContext, question: EvalQuestion) -> QuestionResul
         result.error = f"generation: {exc}"
         return result
 
-    report = check_citations(result.answer, chunks)
-    result.citations = {
-        "total": report.total, "valid": report.valid, "fabricated": report.fabricated, "malformed": len(report.malformed),
-    }
+    result.citations = citation_counts(check_citations(result.answer, chunks))
     # Day 24: built from the passages and the question, not taken from the prompt (CO4 changes the
     # prompt's instructions; the judge must see the same material before and after).
     material = judge_material(chunks, question.question)
@@ -513,6 +510,26 @@ def render_markdown(result: RunResult) -> str:
         )
     lines.append("")
     return "\n".join(lines)
+
+
+def rerender(json_path: Path, label_suffix: str) -> List[Path]:
+    """Recount citations from the stored answers and context labels, re-aggregate, and write
+    `{stem}-{label_suffix}.{json,md}` beside the original, which stays as it was (a committed summary
+    can carry hand-written sections). No key, no corpus, no API call."""
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    rows = [QuestionResult(**q) for q in payload["questions"]]
+    for r in rows:
+        if r.answer:
+            r.citations = citation_counts(check_citations(r.answer, chunks_from_context_pages(r.context_pages)))
+    meta = {**payload["meta"], "rerendered_from": json_path.name}
+    result = RunResult(meta, aggregate(rows), rows, bool(meta.get("complete", True)))
+    stem = json_path.name.removesuffix(".json") + f"-{label_suffix}"
+    out_json, out_md = json_path.with_name(f"{stem}.json"), json_path.with_name(f"{stem}.md")
+    out_json.write_text(json.dumps(
+        {"meta": meta, "summary": result.summary, "questions": [asdict(q) for q in rows]}, indent=2, ensure_ascii=False,
+    ) + "\n", encoding="utf-8")
+    out_md.write_text(render_markdown(result), encoding="utf-8")
+    return [out_json, out_md]
 
 
 class ResultsExist(FileExistsError):

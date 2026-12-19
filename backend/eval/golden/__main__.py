@@ -3,6 +3,7 @@
 python -m eval.golden sheet      the owner's review sheet: datasets/golden_v1.sheet.md (gitignored)
 python -m eval.golden run --config baseline [--replicas N] [--ids gs-01,gs-02] [--label …] [--force]
                                  answer and judge the set: results/{date}-golden-{config}[-label].{json,md}
+python -m eval.golden render <results.json>    re-aggregate and re-render a run from its stored passes (no calls)
 python -m eval.golden spotcheck <results.json>
                                  the owner's cov-v1 spot check: 10 items with every point's verdicts and the
                                  answer, datasets/golden_v1.coverage-spotcheck.sheet.md (gitignored)
@@ -26,7 +27,7 @@ from eval.generation.answer_cache import ResultCache
 from eval.generation.judge import DEFAULT_JUDGE_MODEL
 from eval.generation.runner import build_context
 from eval.golden.dataset import DEFAULT_PATH, GoldenItem, load_items, problems_against_corpus
-from eval.golden.runner import GoldenContext, judged_question, result_paths, run, write_results
+from eval.golden.runner import GoldenContext, judged_question, rerender, result_paths, run, write_results
 from eval.retrieval.configs import CONFIGS
 from eval.retrieval.corpus import SINGLE_DOC_FILE, index_corpus, indexed_page_texts, sha256_of
 from eval.retrieval.database import eval_session_factory
@@ -197,8 +198,8 @@ def run_step(args: argparse.Namespace, items: List[GoldenItem]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m eval.golden", description="Golden eval set (E3)")
-    parser.add_argument("step", choices=["check", "sheet", "run", "spotcheck"])
-    parser.add_argument("results", nargs="?", type=Path, help="spotcheck: the run's results JSON")
+    parser.add_argument("step", choices=["check", "sheet", "run", "spotcheck", "render"])
+    parser.add_argument("results", nargs="?", type=Path, help="spotcheck / render: the run's results JSON")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_PATH)
     parser.add_argument("--config", default="baseline", choices=sorted(c for c in CONFIGS if c != "web"))
     parser.add_argument("--model", default="gemini-3.5-flash-lite", help="the answering model")
@@ -210,6 +211,12 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
+    if args.step == "render":
+        if args.results is None:
+            raise SystemExit("render needs the run's results JSON")
+        for path in rerender(args.results):
+            logger.info("wrote %s", path)
+        return
     items = load_items(args.dataset)
     if args.step == "run":
         run_step(args, items)

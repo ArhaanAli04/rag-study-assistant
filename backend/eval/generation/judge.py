@@ -34,7 +34,14 @@ DEFAULT_JUDGE_MODEL = "gemini-3.5-flash-lite"
 TEMPERATURE_SETTING = "default (1.0; 3.5 Flash-Lite ignores custom values)"
 FAITHFULNESS_PROMPT_VERSION = "faith-v2"  # the default; faith-v1 stays selectable to reproduce Day 12's calibration
 RELEVANCE_PROMPT_VERSION = "rel-v1"
-COVERAGE_PROMPT_VERSION = "cov-v1"  # Day 26 (E3, Decision 5A): untrusted until the owner's spot check
+COVERAGE_PROMPT_VERSION = "cov-v1"
+# Decision 5A's spot check, printed in every golden report. A new coverage prompt version starts untrusted.
+COVERAGE_TRUST = (
+    "**trusted**: owner spot check 2026-12-19, 10 items of run 2026-12-19-golden-baseline-screen (4 single, "
+    "2 conversation, 2 opinion, 2 negative), 0 of 30 point verdicts wrong; one borderline (gs-38 point 2 "
+    "present on an uncited answer that never says the scope lacks LSTMs) ruled acceptable because point 1 "
+    "catches it"
+)
 MAX_CLAIMS = 25
 MAX_ATTEMPTS = 4
 

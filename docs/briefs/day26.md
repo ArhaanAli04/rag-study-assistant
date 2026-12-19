@@ -319,6 +319,101 @@ gs-19's faithfulness verdict in the first golden run (Checkpoint 3).** The rest 
   earlier today: 40 (calibration pass 2). Day total 440, leaving 60 for retries. Embeddings (separate
   quota, 1,000/day): the 40 questions plus any decomposed sub-queries.
 
+### Run A (2026-12-19, `golden-baseline-screen`, 1 judge pass) — findings, and Checkpoint 5's before numbers
+Calls: 40 answers + 121 judge requests (1 retry); 65 embedding calls (questions + sub-queries), 419 cache hits.
+
+**cov-v1 spot check (Decision 5): passed, so cov-v1 is trusted.** Owner, 10 items (4 single, 2 conversation,
+2 opinion, 2 negative): 0 of 30 point verdicts wrong. One borderline: gs-38 point 2 ("presented as general
+knowledge, without citing") was marked present on an uncited answer that never says the scope lacks LSTMs.
+It was ruled acceptable because point 1 catches it (missing). Recorded in `judge.COVERAGE_TRUST`, printed in
+every golden report. **For golden_v2** (v1 stays frozen): the negatives' points 1 and 2 overlap; point 2 should
+require the general-knowledge framing, not just the absence of citations.
+
+1. **Confidence, before:** AUC **0.267** (Hit@5 items vs misses, 31 scored). Hit@5 by band: strict 0.950
+   (n=20), loose 1.000 (n=11): ordered backwards again. Negatives: **2 strict / 4 loose / 2 none**, gs-36 (Krebs
+   cycle) strict at **77.1**, gs-33 (World Cup) strict at 72.1.
+2. **Strict over-refusal: gs-06, gs-09, gs-29 refused (coverage 0), with two different causes:**
+   - **gs-29 is the confidence band:** strict at 76.9 with **no labelled page in the context**
+     (`context_hit` false; retrieval of "Which of the two would you pick…" alone misses the GRU / LSTM pages,
+     the C2 gap). The strict rules then forbid the general reasoning an opinion needs. A calibrated score
+     should put it at loose or none.
+   - **gs-06 and gs-09 are the refusal rule, not the band:** both strict (73.3, 72.2) *and* a labelled page
+     reached the context (gs-09: test_doc1 p. 4, the confusion-matrix answer itself; gs-06: the backward-pass
+     slides p. 21 / 23, without p. 13's g = (x + y) * z). Both are `step_by_step`. gs-15 and gs-21
+     (step_by_step, strict, context hit) answered, so it isn't the mode alone. The model applies the strict
+     refusal sentence when it judges the context incomplete for the full walkthrough. A confidence
+     replacement **won't fix these two** (they are correct hits, so they stay strict). The fix is in the
+     prompt's strict rule ("refuse only if the context holds none of the answer; otherwise answer what it
+     holds and say what is missing"). That is a prompt change with its own eval, outside today's plan:
+     **raised for the owner's decision**. All three are in Checkpoint 5's after-check.
+3. **Five items at exactly 30.0 (gs-25, 34, 35, 37, 40), confirmed:** `_fuse_and_score` caps a forced-web
+   score with `min(confidence, FORCED_WEB_CAP)`, and `FORCED_WEB_CAP == GROUNDING_LOOSE_MIN == 30`, so every
+   capped score at or above 30 lands *on* the loose threshold and grounds loose. Only scores already below 30
+   (gs-38 28.4, gs-39 23.8) reach none. **Replacement guard (Checkpoint 5):** the fitted score is a continuous
+   function of the signals with no clamp at a threshold value. The keyword / example heuristic no longer touches
+   the score (it only sets the web result count), and the one deliberate constant at a threshold,
+   `WEB_ONLY_CONFIDENCE = GROUNDING_LOOSE_MIN` (Decision 9), applies only when web chunks are in the top 5,
+   which never happens with web off. A test asserts that no forced or capped path returns a threshold value
+   with web off, and every golden report now lists items sitting exactly on a threshold (`at_threshold`).
+4. **gs-40 citations 0 / 1: an invented web citation.** Single-doc scope, loose (30.0): "France won … 3-0
+   [Web: en.wikipedia.org/wiki/1998_FIFA_World_Cup_Final]". Web search is off, so no web block exists. The
+   model attached a `[Web: …]` citation to its *general knowledge*. The checker counted it **malformed** (no
+   `http`), not fabricated, so the generation eval's "0 fabricated" would also miss this case. Two follow-ups,
+   neither changed today: the prompt should say general-knowledge sentences carry no citation (prompt
+   change, same decision as 2), and `citations.py` should count a web citation with no web block in the
+   material as fabricated whatever its form (changes the generation eval's metric, so it goes with a
+   before/after).
+5. **Faithfulness reported apart where general knowledge is allowed** (negatives, "none" grounding): the
+   golden report now has two columns, grounded and general-knowledge-allowed. Run A re-rendered from its
+   stored passes (`python -m eval.golden render`, 0 calls): grounded faithfulness **0.965** (all) / 0.980
+   strict / 0.944 loose. General-knowledge-allowed 0.000 is expected: those claims are not in the context by
+   definition.
+6. **gs-10** (strict 79.6, faithfulness 0.67, coverage 0.33: "fit on the training set, then apply to
+   validation / test" and "why scale at all" missing; the unsupported claim is "ensures the model is evaluated
+   fairly on unseen data without prior exposure"): on the watch list for Run B's 3 passes.
+
+### Run B (2026-12-20, `golden-baseline-r3`, 3 judge passes, decision-grade): the golden baseline
+Calls: 246 judge requests (240 new verdicts + 6 retries), answers and pass 0 from the cache, 0 embedding calls.
+Eval-key quota day: 447 requests used (resets 1:30 PM IST); no other use of the key (owner).
+
+- **Grounded faithfulness 0.983** (strict 0.980, loose 0.986), contradicted 0, full relevance on
+  answerable 0.906: **absolute gate passes, decision-grade.** Coverage (answerable) 0.815. Hit@5 0.968 (31
+  scored), MRR@5 0.930. **AUC 0.267 stays the Checkpoint 5 before number**; negatives 2 strict / 4 loose /
+  2 none; five items on 30.0.
+- **Watch items:** gs-19 faithful on all three passes (the rebuilt formula is fine). gs-10's unsupported claim
+  is unanimous (0.67 × 3), a small embellishment: no action (owner).
+- **Splits:** faithfulness gs-04 and gs-08 (2–1 each); coverage gs-16 point 2, gs-33 point 2, gs-36 point 2
+  (2–1) and **gs-24 point 3 with no majority** (partial / missing / present). gs-24's point 3 ("folds the forget
+  and input gates into one update gate *and* merges the cell state into the hidden state") holds two facts,
+  the same flaw gs-18 had. **For golden_v2:** split it.
+- **Negatives' coverage is not used for decisions (owner).** gs-33 and gs-36 split exactly on point 2, the
+  point 1 / point 2 overlap the spot check found. Reports now leave negatives out of slice coverage, show
+  their coverage on their own row marked "not used for decisions", and list each negative's grounding,
+  confidence, relevance and citations: **negatives are judged by grounding and refusal.**
+
+### B16 (tracked follow-up, not Day 26): the strict refusal rule and invented web citations (owner, 2026-12-20)
+Not changed today. Checkpoint 5 changes who gets strict, and changing the rule on the same day would confound
+the before / after. It also touches `SYSTEM_INSTRUCTION` (CO4's cached prefix), the frozen renderings,
+`sync_prompts` and the generation eval. Tracker row **B16** (P1): refuse only when the context holds none of
+the answer, otherwise answer the part it holds and say what is missing; never cite web sources when no web
+results were given. **Test cases: gs-06, gs-09, gs-40.**
+
+**The measurement is fixed today:** `citations.check_citations` counts a `[Web: …]` citation as **fabricated**
+whenever the context held no web results, whatever its form (before: one without `http` was "malformed",
+so "0 fabricated" hid gs-40's invented source). It is used by both the golden runner and `eval.generation`
+(test). Re-rendered from stored answers, 0 calls (`python -m eval.golden render`, `python -m eval.generation
+--rerender … --label …`; both recount citations from the stored answer and context labels):
+
+| Run | Fabricated before → after | Malformed before → after | Valid |
+|---|---|---|---|
+| golden Run A (`2026-12-19-golden-baseline-screen`) | 0 → **1** (gs-40) | 1 → 0 | 162 / 163 (unchanged) |
+| golden Run B (`2026-12-20-golden-baseline-r3`) | 0 → **1** (gs-40) | 1 → 0 | 162 / 163 (unchanged) |
+| generation 2026-12-13 after-co4 (quick / detailed / step_by_step) | 0 → 0 | 0 → 0 | 178 / 43 / 23 (unchanged) |
+| generation 2026-12-15 day25-smoke | 0 → 0 | 0 → 0 | 11 (unchanged) |
+
+The recount from stored labels reproduces every earlier valid count, which shows it matches the run-time check.
+The generation re-renders changed nothing, so their `-citefix` copies were deleted, not committed.
+
 ### 12. Experiment traces and the Operations dashboard (owner addition 4)
 Checkpoint 4 checks whether experiment traces (Langfuse's experiment environment) appear in the Day 25
 Operations widgets (cost per day, latency, TTFT, error rate; `docs/runbooks/dashboards/`). If they do, the
@@ -415,6 +510,10 @@ New dependencies: **none** (logistic regression and AUC in plain Python, like `e
   n-04 "explain photosynthesis in plants" (BCT mining / module lists); only n-06 (self-attention) got none.
   After the replacement, n-01, n-02 and n-04 should score none. (n-04 also refused under loose, which the
   prompt allows to be answered from general knowledge.)
+- **Checkpoint 5 after-check, golden items (from Run A):** gs-29 leaves strict (loose or none) and answers;
+  gs-06 and gs-09 are reported (expected to stay strict and still refuse unless the strict-rule prompt change
+  is approved); gs-33 and gs-36 leave strict; no item sits exactly on a threshold (`at_threshold` empty with
+  web off); negatives mostly none. Grounded faithfulness and coverage don't drop beyond the 3-pass spread.
 - **Live (owner):** the Day 16 repro: one small document + the World Cup question → not strict, logged to
   failed_queries. A covered question → strict.
 

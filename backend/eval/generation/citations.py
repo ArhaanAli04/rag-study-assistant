@@ -108,10 +108,41 @@ def context_labels(context_chunks: Sequence[Dict[str, Any]]) -> Tuple[Set[Tuple[
     return pages, urls
 
 
+def citation_counts(report: CitationReport) -> Dict[str, int]:
+    """The counts every result file stores per answer."""
+    return {"total": report.total, "valid": report.valid, "fabricated": report.fabricated, "malformed": len(report.malformed)}
+
+
+def chunks_from_context_pages(context_pages: Sequence[str]) -> List[Dict[str, Any]]:
+    """The context labels a result file stored ("file.pdf p12", "web:https://…") as chunks with just the
+    metadata check_citations reads, so citations can be recounted from stored answers without a call."""
+    chunks: List[Dict[str, Any]] = []
+    for label in context_pages:
+        if label.startswith("web:"):
+            chunks.append({"metadata": {"source_type": "web", "url": label[len("web:"):]}})
+            continue
+        file_name, _, page = label.rpartition(" p")
+        chunks.append({"metadata": {"source_type": "local", "file_name": file_name,
+                                    "page_num": int(page) if page.isdigit() else None}})
+    return chunks
+
+
+def _is_web_bracket(raw: str) -> bool:
+    return raw.lstrip("[ \t").lower().startswith("web")
+
+
 def check_citations(answer: str, context_chunks: Sequence[Dict[str, Any]]) -> CitationReport:
+    """A citation outside the context's labels is fabricated. Day 26: so is any `[Web: …]` citation when the
+    context held no web results, whatever its form. On gs-40 the model cited
+    "[Web: en.wikipedia.org/…]" for its general knowledge with web search off; with no "http" it used to
+    count as malformed, so "0 fabricated" hid an invented source."""
     citations, malformed = parse_citations(answer)
     pages, urls = context_labels(context_chunks)
     report = CitationReport(citations=citations, malformed=malformed)
+    if not urls:
+        invented = [raw for raw in malformed if _is_web_bracket(raw)]
+        report.malformed = [raw for raw in malformed if not _is_web_bracket(raw)]
+        report.fabricated += len(invented)
     for c in citations:
         if c.kind == "web":
             ok = _normalize_url(c.url or "") in urls

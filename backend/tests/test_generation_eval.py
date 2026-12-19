@@ -89,6 +89,20 @@ def test_validity_uses_the_labels_build_prompt_shows_including_parent_page() -> 
     assert (report.valid, report.fabricated, report.total) == (3, 1, 4)  # page 13 was never shown
 
 
+def test_a_web_citation_with_no_web_results_in_the_context_is_fabricated_whatever_its_form() -> None:
+    local_only = [_chunk()]
+    gs_40 = "France won the 1998 final 3-0 [Web: en.wikipedia.org/wiki/1998_FIFA_World_Cup_Final]."
+
+    report = check_citations(gs_40, local_only)  # the Day 26 case: no "http", web search off
+    assert (report.valid, report.fabricated, report.malformed, report.total) == (0, 1, [], 1)
+    assert check_citations("[Web: https://en.wikipedia.org/wiki/LSTM]", local_only).fabricated == 1
+
+    # With web results shown, a web bracket without a URL is still only malformed, and a local one is unchanged.
+    with_web = [_chunk(), _chunk(url="https://en.wikipedia.org/wiki/LSTM")]
+    assert check_citations("[Web: wikipedia]", with_web).malformed == ["[Web: wikipedia]"]
+    assert check_citations("[Source: DL_Unit5_RNN.pdf]", local_only).malformed == ["[Source: DL_Unit5_RNN.pdf]"]
+
+
 # ---------- agreement statistics ----------
 
 def test_cohen_kappa_on_a_hand_worked_table() -> None:

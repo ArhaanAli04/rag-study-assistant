@@ -27,13 +27,14 @@ from statistics import fmean
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from app.generation.llm_client import judge_material
+from app.retrieval import confidence as confidence_scale
 from app.retrieval.context_assembly import RERANK_TOP_K
 from app.retrieval.context_compressor import SimpleContextCompressor
 from app.retrieval.query_decomposer import QueryDecomposer
 from app.services.answer_preparation import prepare_answer
 from eval.generation import metrics
-from eval.generation.citations import check_citations
-from eval.generation.judge import COVERAGE_PROMPT_VERSION, RELEVANCE_PROMPT_VERSION, JudgeFailure
+from eval.generation.citations import check_citations, chunks_from_context_pages, citation_counts
+from eval.generation.judge import COVERAGE_PROMPT_VERSION, COVERAGE_TRUST, RELEVANCE_PROMPT_VERSION, JudgeFailure
 from eval.generation.runner import (
     GATE_CONTRADICTED_RATE_MAX,
     GATE_FULL_RELEVANCE_MIN,
@@ -54,7 +55,10 @@ logger = logging.getLogger("eval.golden")
 
 HISTORY_LABEL = "Conversation history (earlier turns, also given to the assistant; counts as support):"
 # Items the owner asked to watch in the first run (owner review, Day 26).
-WATCH = {"gs-19": "point 3's formula was rebuilt from garbled extracted text: check its faithfulness verdict"}
+WATCH = {
+    "gs-19": "point 3's formula was rebuilt from garbled extracted text: check its faithfulness verdict",
+    "gs-10": "run A (1 pass): strict, faithfulness 0.67, coverage 0.33 (points 2 and 3 missing): check it with 3 passes",
+}
 
 
 def history_block(item: GoldenItem) -> str:
@@ -156,10 +160,7 @@ def evaluate_item(ctx: GoldenContext, item: GoldenItem) -> GoldenResult:
         result.error = f"generation: {exc}"
         return result
 
-    report = check_citations(result.answer, chunks)
-    result.citations = {
-        "total": report.total, "valid": report.valid, "fabricated": report.fabricated, "malformed": len(report.malformed),
-    }
+    result.citations = citation_counts(check_citations(result.answer, chunks))
     judge = ctx.eval.judge
     material, question = faithfulness_material(item, chunks), judged_question(item)
     try:
@@ -194,6 +195,13 @@ def _mean(values: Sequence[Optional[float]]) -> Optional[float]:
     return fmean(present) if present else None
 
 
+def general_knowledge_allowed(r: GoldenResult) -> bool:
+    """A negative (nothing in scope answers it) or a "none"-grounded answer: the prompt allows general
+    knowledge there, so a not_in_context claim is no violation and its faithfulness is reported apart
+    (owner, Day 26: kept out of the all / scope / type averages)."""
+    return r.type == "negative" or r.grounding == "none"
+
+
 def _block(rows: Sequence[GoldenResult]) -> Dict[str, Any]:
     judged = [r for r in rows if r.error is None]
     relevance = [r.relevance for r in judged if r.relevance is not None]
@@ -204,8 +212,12 @@ def _block(rows: Sequence[GoldenResult]) -> Dict[str, Any]:
         "recall_at_5": _mean([r.recall_at_5 for r in rows]),
         "mrr_at_5": _mean([r.mrr_at_5 for r in rows]),
         "retrieval_scored": sum(1 for r in rows if r.hit_at_5 is not None),
-        "faithfulness": _mean([r.faithfulness for r in judged]),
-        "coverage": _mean([r.coverage for r in judged]),
+        "faithfulness": _mean([r.faithfulness for r in judged if not general_knowledge_allowed(r)]),
+        "faithfulness_general_knowledge": _mean([r.faithfulness for r in judged if general_knowledge_allowed(r)]),
+        # Negatives' coverage is reported but not used for decisions (owner, Day 26): their points 1 and 2
+        # overlap, and Run B split exactly on point 2 (gs-33, gs-36). Negatives are judged by grounding / refusal.
+        "coverage": _mean([r.coverage for r in judged if r.type != "negative"]),
+        "coverage_negatives": _mean([r.coverage for r in judged if r.type == "negative"]),
         "full_relevance": metrics.rate(relevance.count("full"), len(relevance)),
         "refusals": relevance.count("refusal"),
     }
@@ -248,6 +260,12 @@ def _confidence_block(rows: Sequence[GoldenResult]) -> Dict[str, Any]:
             "grounding": {band: sum(1 for r in negatives if r.grounding == band) for band in metrics.GROUNDING_BANDS},
             "max_confidence": max((r.confidence for r in negatives), default=None),
         },
+        # Run A found five items at exactly 30.0: the forced-web cap equals the loose threshold, so a capped
+        # score always lands on loose. Any item sitting exactly on a grounding threshold is listed.
+        "at_threshold": [
+            {"id": r.id, "confidence": r.confidence, "grounding": r.grounding}
+            for r in rows if r.confidence in (confidence_scale.GROUNDING_STRICT_MIN, confidence_scale.GROUNDING_LOOSE_MIN)
+        ],
     }
 
 
@@ -351,16 +369,22 @@ def render_markdown(run_result: GoldenRun) -> str:
     replicas = m["judge"]["replicas"]
     gate = s["gate"]
 
+    def coverage_cell(b: Dict[str, Any]) -> str:
+        if b["coverage"] is not None or b.get("coverage_negatives") is None:
+            return _fmt(b["coverage"])
+        return f"{_fmt(b['coverage_negatives'])} (negatives: not used for decisions)"
+
     def row(label: str, b: Dict[str, Any]) -> str:
         return (
             f"| {label} | {b['items']} | {_fmt(b['hit_at_5'])} ({b['retrieval_scored']}) | {_fmt(b['recall_at_5'])} | "
-            f"{_fmt(b['mrr_at_5'])} | {_fmt(b['faithfulness'])} | {_fmt(b['coverage'])} | {_fmt(b['full_relevance'])} | "
-            f"{b['refusals']} |"
+            f"{_fmt(b['mrr_at_5'])} | {_fmt(b['faithfulness'])} | {_fmt(b.get('faithfulness_general_knowledge'))} | "
+            f"{coverage_cell(b)} | {_fmt(b['full_relevance'])} | {b['refusals']} |"
         )
 
     header = (
-        "| Slice | Items | Hit@5 (scored) | Recall@5 | MRR@5 | Faithfulness | Coverage | Full relevance | Refusals |\n"
-        "|---|---|---|---|---|---|---|---|---|"
+        "| Slice | Items | Hit@5 (scored) | Recall@5 | MRR@5 | Faithfulness (grounded) | Faithfulness (general "
+        "knowledge allowed) | Coverage | Full relevance | Refusals |\n"
+        "|---|---|---|---|---|---|---|---|---|---|"
     )
     conf = s["confidence"]
     lines = [
@@ -379,9 +403,12 @@ def render_markdown(run_result: GoldenRun) -> str:
         "**How to read this.** Hit@5 / Recall@5 / MRR@5 from a served retrieval pass in the item's scope, for items "
         "where retrieval can miss (not negatives, not gs-25's history summary). Faithfulness: supported claims / all "
         "claims, judged against the passages plus, for multi-turn items, the scripted conversation history, which "
-        "**counts as support** (the assistant was given it). Coverage (cov-v1, **not yet trusted: owner spot check "
-        "pending**): expected points present = 1, partial = 0.5. With several passes an item's scores are the median "
-        "of its passes and its relevance the majority.",
+        "**counts as support** (the assistant was given it). It is split: **grounded** answers (strict / loose, "
+        "answerable) and answers where **general knowledge is allowed** (negatives, \"none\" grounding), where a "
+        "not_in_context claim is no violation. Coverage (cov-v1): expected points present = 1, partial = 0.5; "
+        f"{COVERAGE_TRUST}. Slice coverage leaves out negatives; their coverage is shown on their own row and is "
+        "**not used for decisions** (their points 1 and 2 overlap): negatives are judged by grounding and refusal "
+        "(below). With several passes an item's scores are the median of its passes and its relevance the majority.",
         "",
         "## By slice",
         "",
@@ -396,7 +423,22 @@ def render_markdown(run_result: GoldenRun) -> str:
         f"AUC of confidence, Hit@5 items vs misses: **{_fmt(conf['auc_hit_vs_miss'])}** (0.5 = no signal). "
         "Hit@5 rate per band: "
         + ", ".join(f"{band} {_fmt(b['hit_at_5_rate'])} (n={b['items']})" for band, b in conf["bands"].items())
-        + f". Negatives' grounding: {conf['negatives']['grounding']}, max confidence {_fmt(conf['negatives']['max_confidence'], 1)}.",
+        + f". Negatives' grounding: {conf['negatives']['grounding']}, max confidence {_fmt(conf['negatives']['max_confidence'], 1)}. "
+        + (
+            "Exactly on a grounding threshold: "
+            + ", ".join(f"{x['id']} ({x['confidence']:.1f} → {x['grounding']})" for x in conf.get("at_threshold", []))
+            + "."
+            if conf.get("at_threshold") else "No item sits exactly on a grounding threshold."
+        ),
+        "",
+        "## Negatives (judged by grounding and refusal)",
+        "",
+        *[
+            f"- {r.id} ({r.scope}): {r.grounding} at {r.confidence:.1f}, relevance {r.relevance or '–'}, citations "
+            f"{r.citations.get('valid', 0)}/{r.citations.get('total', 0)} valid"
+            + (f", {r.citations['fabricated']} fabricated" if r.citations.get("fabricated") else "")
+            for r in run_result.results if r.type == "negative"
+        ],
         "",
         "## Absolute gate",
         "",
@@ -404,6 +446,10 @@ def render_markdown(run_result: GoldenRun) -> str:
         f"contradicted-claim rate {_fmt(gate['contradicted_rate'])} (≤ {gate['contradicted_rate_max']}), "
         f"full relevance on answerable {_fmt(gate['full_relevance_answerable'])} (≥ {gate['full_relevance_min']}): "
         f"**{'pass' if gate['passes'] else 'fail'}** ({'decision-grade' if gate['decision_grade'] else 'screening only'}).",
+        "",
+        f"Citations: {s['citations']['valid']} valid, {s['citations']['fabricated']} fabricated, "
+        f"{s['citations']['malformed']} malformed of {s['citations']['total']} (a `[Web: …]` citation with no web "
+        "results in the context counts as fabricated, Day 26).",
         "",
         "## Split items (judge passes disagreed)",
         "",
@@ -433,6 +479,28 @@ def render_markdown(run_result: GoldenRun) -> str:
         lines += ["", f"Errors: {len(s['errors'])} (see the JSON)."]
     lines.append("")
     return "\n".join(lines)
+
+
+def rerender(json_path: Path) -> List[Path]:
+    """Re-aggregate a run from its stored passes and rewrite its JSON + Markdown: no key, no corpus, no API
+    call. For a change to the summary or the report after the passes were paid for."""
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    results = [GoldenResult(**{k: v for k, v in r.items() if k != "point_majority"}) for r in payload["results"]]
+    for r in results:
+        # Citations are derived from the stored answer and context labels, so a fix to the check (Day 26: a
+        # web citation with no web results is fabricated) reaches stored runs too.
+        if r.answer:
+            r.citations = citation_counts(check_citations(r.answer, chunks_from_context_pages(r.context_pages)))
+    meta = payload["meta"]
+    run_result = GoldenRun(meta, aggregate(results, meta["judge"]["replicas"]), results, meta["complete"])
+    md_path = json_path.with_name(json_path.name.removesuffix(".json") + ".md")
+    json_path.write_text(json.dumps(
+        {"meta": meta, "summary": run_result.summary,
+         "results": [{**asdict(r), "point_majority": r.point_majority} for r in results]},
+        indent=2, ensure_ascii=False,
+    ) + "\n", encoding="utf-8")
+    md_path.write_text(render_markdown(run_result), encoding="utf-8")
+    return [json_path, md_path]
 
 
 def result_paths(results_dir: Path, date: str, config: str, label: Optional[str]) -> Tuple[Path, Path]:

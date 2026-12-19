@@ -21,6 +21,7 @@ from eval.generation.runner import (
     ResultsExist,
     build_context,
     refuse_existing,
+    rerender,
     result_paths,
     run,
     write_results,
@@ -77,8 +78,19 @@ def main() -> None:
         "--replicas", type=int, default=1, choices=range(1, 6), metavar="{1..5}",
         help="judge passes per answer: 1 screens; 3 for a decision (median faithfulness, majority relevance)",
     )
+    parser.add_argument(
+        "--rerender", type=Path, metavar="RESULTS_JSON",
+        help="recount citations from a stored run and write it beside the original as -<label> (no calls)",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+    if args.rerender:
+        if not args.label:
+            raise SystemExit("--rerender needs --label for the new files (the original is kept)")
+        for path in rerender(args.rerender, args.label):
+            logger.info("wrote %s", path)
+        return
 
     if not args.probe and not args.force:
         # Checked before spending any quota, not only when writing.

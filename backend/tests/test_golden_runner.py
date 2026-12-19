@@ -11,6 +11,7 @@ from app.db.scope import DocumentScope
 from app.generation.llm_client import LLMClient, judge_material
 from eval.generation import metrics
 from eval.generation.answer_cache import ResultCache
+from eval.generation.citations import chunks_from_context_pages
 from eval.generation.judge import CoverageVerdict, Judge, JudgeFailure, coverage_problem
 from eval.generation.runner import EvalContext, evaluate_question, replica_block
 from eval.golden.__main__ import SPOTCHECK_MIX, pick_spotcheck, render_spotcheck
@@ -18,12 +19,15 @@ from eval.golden.dataset import GoldenItem, Turn
 from eval.golden.runner import (
     HISTORY_LABEL,
     GoldenContext,
+    GoldenResult,
     aggregate,
     evaluate_item,
     faithfulness_material,
     judged_question,
     render_markdown,
+    rerender,
     run,
+    write_results,
 )
 from eval.retrieval.dataset import RelevantPage
 from tests.fakes import FakeGenaiClient
@@ -219,7 +223,84 @@ def test_a_run_writes_ids_and_numbers_only_and_lists_the_watch_item(tmp_path: Pa
     assert "| gs-19 | single | quick | all | strict |" in report
     assert "gs-19: point 3's formula was rebuilt" in report
     assert "Amdahl's law limits speedup" not in report  # answers stay in the gitignored JSON
-    assert "not yet trusted" in report and "screening only" in report
+    assert "**trusted**: owner spot check 2026-12-19" in report and "screening only" in report
+
+
+def _result(item_id: str, item_type: str, grounding: str, faithfulness: Optional[float], confidence: float = 50.0) -> GoldenResult:
+    return GoldenResult(
+        id=item_id, type=item_type, mode="quick", scope="all", source="written", grounding=grounding,
+        confidence=confidence, served_pages=[], context_pages=[], context_hit=None, hit_at_5=None, recall_at_5=None,
+        mrr_at_5=None, faithfulness=faithfulness, faithfulness_replicas=[faithfulness], relevance="full",
+        relevance_labels=["full"], coverage=1.0, coverage_replicas=[1.0], point_verdicts=[["present"]],
+    )
+
+
+def test_faithfulness_where_general_knowledge_is_allowed_is_kept_out_of_the_grounded_average() -> None:
+    rows = [
+        _result("gs-01", "single", "strict", 1.0),
+        _result("gs-02", "single", "none", 0.0),     # "none": general knowledge allowed
+        _result("gs-33", "negative", "loose", 0.0),  # a negative at loose: still allowed
+    ]
+
+    block = aggregate(rows, replicas=1)["overall"]
+
+    assert block["faithfulness"] == 1.0
+    assert block["faithfulness_general_knowledge"] == 0.0
+
+
+def test_items_exactly_on_a_grounding_threshold_are_listed() -> None:
+    rows = [_result("gs-34", "negative", "loose", None, 30.0), _result("gs-01", "single", "strict", 1.0, 70.0),
+            _result("gs-02", "single", "loose", 1.0, 30.1)]
+
+    at = aggregate(rows, replicas=1)["confidence"]["at_threshold"]
+
+    assert [(x["id"], x["grounding"]) for x in at] == [("gs-34", "loose"), ("gs-01", "strict")]
+
+
+def test_negatives_coverage_is_reported_apart_and_kept_out_of_the_slice_average() -> None:
+    rows = [_result("gs-01", "single", "strict", 1.0), _result("gs-33", "negative", "strict", None)]
+    rows[0].coverage, rows[1].coverage = 0.8, 0.5
+
+    block = aggregate(rows, replicas=1)
+
+    assert (block["overall"]["coverage"], block["overall"]["coverage_negatives"]) == (0.8, 0.5)
+    assert block["by_type"]["negative"]["coverage"] is None
+
+
+def test_a_rerender_recounts_citations_from_the_stored_answer_and_context_labels(tmp_path: Path) -> None:
+    _stream("France won 3-0 [Web: en.wikipedia.org/wiki/1998_FIFA_World_Cup_Final].")
+    ctx = _golden(tmp_path, [json.dumps({"claims": []}), RELEVANCE_REPLY, _coverage("present", "present")])
+    first = run(ctx, [_item(id="gs-40", type="negative", relevant=())], {"dataset": {"path": "g", "sha256": "0" * 64, "items": 1}})
+    assert first.results[0].citations["fabricated"] == 1  # counted right at run time
+    json_path, _ = write_results(first, tmp_path / "results", label="t")
+    stored = json.loads(json_path.read_text(encoding="utf-8"))
+    stored["results"][0]["citations"] = {"total": 1, "valid": 0, "fabricated": 0, "malformed": 1}  # the old count
+    json_path.write_text(json.dumps(stored), encoding="utf-8")
+
+    _, md_path = rerender(json_path)
+
+    assert json.loads(json_path.read_text(encoding="utf-8"))["summary"]["citations"]["fabricated"] == 1
+    assert "0 valid, 1 fabricated, 0 malformed of 1" in md_path.read_text(encoding="utf-8")
+    assert chunks_from_context_pages(["BCT mod2,3,6.pdf p23", "web:https://x.org/a"]) == [
+        {"metadata": {"source_type": "local", "file_name": "BCT mod2,3,6.pdf", "page_num": 23}},
+        {"metadata": {"source_type": "web", "url": "https://x.org/a"}},
+    ]
+
+
+def test_render_rebuilds_a_run_from_its_stored_passes(tmp_path: Path) -> None:
+    _stream("Amdahl's law limits speedup [Source: DL_Unit5_RNN.pdf, Page 78].")
+    ctx = _golden(tmp_path, [FAITH_REPLY, RELEVANCE_REPLY, _coverage("present", "present")])
+    first = run(ctx, [_item(id="gs-19")], {"dataset": {"path": "golden_v1.jsonl", "sha256": "0" * 64, "items": 1}})
+    json_path, _ = write_results(first, tmp_path / "results", label="t")
+    stored = json.loads(json_path.read_text(encoding="utf-8"))
+    stored["summary"] = {}  # as if written by an older aggregate
+    json_path.write_text(json.dumps(stored), encoding="utf-8")
+
+    _, md_path = rerender(json_path)
+
+    rebuilt = json.loads(json_path.read_text(encoding="utf-8"))
+    assert rebuilt["summary"] == first.summary and rebuilt["results"][0]["point_majority"] == ["present", "present"]
+    assert md_path.read_text(encoding="utf-8") == render_markdown(first)
 
 
 def test_the_spot_check_draws_the_agreed_mix_with_a_fixed_seed() -> None:

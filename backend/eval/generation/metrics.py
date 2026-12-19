@@ -25,6 +25,30 @@ def rate(numerator: int, denominator: int) -> Optional[float]:
     return numerator / denominator if denominator else None
 
 
+# ---------- judge replicas (Day 26) ----------
+
+# One judge pass is a screening number; anything that decides something (the strict-band gate, a
+# before/after faithfulness claim) takes the majority of DECISION_REPLICAS passes (owner, Day 26:
+# calibration v2 passed at exactly 0.85 with one pass, and both "stricter" disagreements were one
+# pass that its replica didn't repeat).
+DECISION_REPLICAS = 3
+NO_MAJORITY = "no_majority"
+Agreement = str  # "unanimous" | "majority" | "no_majority"
+
+
+def majority(labels: Sequence[str]) -> Tuple[str, Agreement]:
+    """The label more than half the replicas gave, or NO_MAJORITY. A tie never picks a side: with
+    an even count or three different labels there is no majority, and the item is reported as split."""
+    if not labels:
+        raise ValueError("majority of no labels")
+    label, count = Counter(labels).most_common(1)[0]
+    if count == len(labels):
+        return label, "unanimous"
+    if count * 2 > len(labels):
+        return label, "majority"
+    return NO_MAJORITY, "no_majority"
+
+
 # ---------- agreement ----------
 
 def percent_agreement(a: Sequence[Hashable], b: Sequence[Hashable]) -> float:

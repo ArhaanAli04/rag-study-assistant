@@ -1,0 +1,395 @@
+# Day 26 — Golden eval set as a Langfuse dataset (E3)
+Date: 2026-12-19 · Phase 9 — Evaluation at scale · Items: E3, B2 (threshold validation, the open half)
+Branch: feature/day26-e3-golden-set
+
+Carried in (Day 24 findings for today): stale calibration labels (4 of 20), the judge's replica split
+(g-020), the confidence heuristic (strict refusal on an opinion question; an off-topic question at loose).
+First commit on the branch: `98e8d04` (Day 25 post-merge record).
+
+## Scope
+
+1. **Golden set, 30–50 items from the real course material** (the six eval-corpus files): question, expected
+   answer points, expected document + page, answer mode, and multi-turn conversations.
+2. **Langfuse dataset + runner**: upload the set as a Langfuse dataset; a runner executes the chat's own
+   pipeline per item, links each run to its dataset item, and attaches the Day 12 judge scores and the Day 11
+   retrieval metrics as scores.
+3. **Confidence calibration (closes B2)**: measure confidence vs Recall@5 / Hit@5, then **replace** the
+   heuristic (the timeline says replace, not re-tune) and re-derive the 70 / 30 grounding thresholds from
+   data.
+4. **Verify**: two runs on different configs can be compared side by side in Langfuse.
+5. **Carried in, needed before the judge can be trusted for 1–2**: relabel the 20 calibration references
+   blind (Claude) with owner adjudication (Day 24 decision), and have the runner report replica agreement
+   instead of one judge pass (Day 24 g-020 finding).
+
+Not today: the CI gate and cache threshold (Day 27), a real reranker (Day 28), history-aware retrieval
+(C2). The golden set will *measure* the follow-up-question gap C2 fixes; it won't fix it.
+
+## Current behavior
+
+- **Question sets.** `backend/eval/datasets/retrieval_v1.jsonl` has 61 items (43 generated, 12 hard,
+  6 negative), single-turn, labelled (document, page) + an evidence quote. There are no expected answer
+  points, no modes and no conversations (`eval/retrieval/dataset.py:3-14`). The calibration set is 20 ids
+  with three labels each (`eval/datasets/generation_calibration_v1.labels.jsonl`). It was labelled on
+  2026-11-10, before Day 15's pgvector retrieval.
+- **Runners.** `eval/retrieval/runner.py:141-185` runs a served pass (top 5), a deep pass (top 10) and
+  `assemble_context` per question, then writes local JSON/MD. `eval/generation/runner.py:164-201` runs
+  `prepare_answer` → `stream_answer` → citation check → faithfulness + relevance judge, one pass,
+  `recent_messages=[]` (line 118), so no multi-turn. Both use `NoopTracer` (no Langfuse) and write files
+  only.
+- **Langfuse.** `core/tracing.py` is the only door to the SDK (`build_tracer`, line 770; the client has its
+  own `TracerProvider`, line 792). Nothing creates datasets or experiments. langfuse 5.3.0 has
+  `create_dataset`, `create_dataset_item`, `get_dataset` and `run_experiment`. There is **no
+  dataset-run-item endpoint in its low-level API** (`langfuse.api` has `datasets`, `dataset_items`,
+  `experiments`, but no `dataset_run_items`), and a run is linked to its item by OTel attributes that
+  `_process_experiment_item` sets on an `experiment-item-run` span. So linking goes through
+  `run_experiment`, or through hand-written HTTP.
+- **Confidence.** `retrieval_service._fuse_and_score` (`retrieval/retrieval_service.py:466-532`) builds
+  0–100 from **min-max-normalised** fused scores: best × 50 + count above 0.3 × 30 + top-3 spread × 20,
+  then ×0.5 / ×0.6 and a cap of 30 from a keyword / example heuristic. `hybrid_retrieve` lifts it into
+  40–75 when web chunks make the top 5 (lines 365-383). `context_assembly.py:77` takes the max over
+  sub-queries. `confidence.grounding_level` (`retrieval/confidence.py:30`) maps it to strict ≥ 70 /
+  loose ≥ 30 / none. The latest baseline (`eval/results/2026-12-13-baseline-after-co4.md`): **AUC 0.328**,
+  strict band Hit@5 0.840 vs loose 0.967 (ordered backwards), negatives mean 41.0 / max 65.4, 4 of 6 loose.
+- **Where confidence is used.** Grounding level (`answer_preparation`), web result count (3 below 60),
+  `failed_queries` below 30 (`chat_pipeline.py:426`), the Day 24 failed_query score, and concept maps' stored
+  confidence. The UI shows it only on maps: "N% confident" (`MapListView.js:147`, `ConceptMapViewer.js:352`,
+  `utils/formatConfidence.js`). The chat's SSE `metadata` frame carries `confidence` and `grounding_level`
+  (`chat_pipeline.py:416-424`). `ChatWindow.js:200` keeps confidence in message state but renders nothing,
+  and ignores `grounding_level`.
+
+## Why it matters
+
+- **No golden set:** a prompt or retrieval change is judged on `retrieval_v1`. Those are paraphrased
+  questions with page labels only, so "did the answer say the right things?" is never asked. The eval also
+  never sends a follow-up, which is how students actually talk. "What about its gates?" after an LSTM answer
+  is retrieved on "What about its gates?" alone. Nothing measures that today.
+- **Local files only:** two runs are compared by diffing Markdown. There is no per-item drill-down from a
+  bad score to the trace that produced it.
+- **Confidence:** a user with one small document asks "Which team won the 1998 World Cup?" and gets
+  **72 → strict** (Day 16). The model is told to answer only from unrelated notes, and the question never
+  reaches `failed_queries`. The other way round, a map fully covered by its PDF shows "46% confident"
+  (Day 17), and Day 24's opinion question ("Which would you pick for a small dataset?") got the strict
+  refusal. The score is relative to its own candidates, so it can't express "nothing here is about this".
+- **Stale labels / replica split:** the judge would grade the golden set against references for answers the
+  pipeline no longer produces. A single-claim flip (g-020) can look like a regression.
+
+## The concept
+
+**Golden sets vs generated sets.** A retrieval set built by an LLM from sampled chunks (Day 11) measures
+whether search finds a page. A *golden* set is curated: every item says what a good answer must contain
+("expected answer points"), where it lives, in which answer mode, and sometimes the conversation before it.
+It is small (30–50) on purpose. Every item is reviewed by a person, and its value is stability: the same
+items, versioned, run against every change, so a number moving means the system moved. Common pitfalls:
+items copied verbatim from the text (keyword search looks brilliant), only easy questions, no negatives
+(you never test refusal), and editing a released version in place (old runs stop being comparable). Version
+it (`golden_v1`); never edit, only supersede.
+
+**Reference-based vs reference-free metrics.** Faithfulness (Day 12) is reference-free: are the answer's
+claims supported by the *retrieved* context? It can't catch an answer that is faithful to the wrong page.
+**Key-point coverage** is reference-based: the judge checks each expected point (present / partial /
+missing) against the answer, giving recall over what a teacher would want said. RAGAS calls the family
+"answer correctness" / "context recall". The two are complementary: faithfulness catches invention,
+coverage catches omission and wrong-page answers.
+
+**Multi-turn evaluation.** Two ways to give the final turn its history. *Scripted*: the earlier turns,
+including fixed assistant replies, are part of the item, so every run sees the same history and only the
+scored turn varies. That is reproducible and cheap. *Live*: the pipeline answers each turn in turn, which is
+realistic but compounds variance (a different turn-1 answer changes turn 2's input). Most teams use scripted
+history for regression sets and live replay for exploratory tests.
+
+**Experiments in Langfuse.** A *dataset* holds items (input, expected output, metadata). An *experiment run*
+executes a task per item, and each execution is a trace linked to its item. *Scores* on those traces (numeric,
+categorical, boolean) are aggregated per run, so two runs sit side by side with per-item diffs, and a low
+score opens the exact trace. In SDK v5 the link is made by OTel attributes on the run's root span, which is
+why the pipeline's own spans must be created by the same client, inside that span.
+
+**Judge noise and replicas.** An LLM judge is a stochastic measuring instrument. On g-020 the same answer
+was split into 3 or 4 claims and flipped verdicts across replicas. Treat the judge like a noisy sensor:
+repeat it (k replicas), report the spread or the agreement, and decide only on changes larger than the
+spread. Calibrating against human references (Day 12) measures *bias*; replicas measure *variance*. You
+need both. References go stale when the system under test changes, because they describe *answers*, so they
+must be refreshed after retrieval changes (Day 15's pgvector move did exactly that).
+
+**Calibration of a confidence score.** A score is *discriminative* if it ranks good cases above bad ones
+(AUC). It is *calibrated* if "70" means about 70% of such cases are good (a reliability diagram). Ours is
+neither (AUC 0.33, below chance). The root cause is **within-list normalisation**: min-max scaling turns the
+best of a bad lot into 1.0, so the score always rises to "confident". Production systems use an
+**absolute** signal instead: the raw cosine of the best chunk, a cross-encoder / reranker relevance
+probability, or an LLM "is this answerable from the context?" check. They map it to a probability with
+logistic (Platt) or isotonic regression on labelled data, then choose thresholds from the trade-off they
+care about. Here a false "strict" makes the model refuse or answer from unrelated notes, and a false "none"
+lets it improvise. Pitfalls: fitting thresholds on the set you then report (use a held-out split), too few
+negatives, and labels that only say "relevant page in top 5" when the real question is "can this context
+answer it?".
+
+## Decisions
+
+### 1. Golden set authorship and shape
+- **A — Claude drafts from the corpus pages, the owner reviews:** ~40 items written from the six files'
+  page text (like Day 11), in student wording, each with points and pages, then reviewed on a sheet. Fast and
+  consistent, but Claude-written questions may be cleaner than real ones. The review and a few real questions
+  from `mine_feedback.py` offset that.
+- **B — The owner writes them:** the most realistic, but hours of owner time, and the day stalls on it.
+- **Recommendation:** A. Proposed mix of 40: 22 single-turn answerable (spread over all 6 files and the
+  three modes), 6 multi-turn conversations (2–3 turns, the last one scored, 3 of them with a pronoun
+  follow-up that needs history), 4 opinion / "which would you pick" questions (Day 24 finding), 8 negatives
+  (5 out-of-corpus, 3 in the **one small document** case: asked in an eval project holding only
+  `test_doc1.pdf`, 5 pages, so scope = that project, as Day 16 asked for).
+
+### 2. Multi-turn history
+- **A — Scripted:** earlier turns (user + a fixed assistant reply) are stored in the item and passed as
+  `recent_messages`; only the last turn is generated and scored. Reproducible and cacheable, one answer call
+  per item.
+- **B — Live:** the pipeline answers every turn. Realistic, but costs more calls, adds variance, and turn-1
+  drift changes turn 2.
+- **Recommendation:** A.
+
+### 3. Linking runs to the Langfuse dataset
+- **A — `run_experiment` through the tracing door:** `core/tracing.py` gets a small experiment entry point on
+  the Langfuse tracer, so the pipeline's spans (same client) nest under each item's run. Evaluators return the
+  judge and retrieval scores. It uses the SDK's supported path, with `max_concurrency=1` for free-tier pacing.
+  Risk: the span nesting has to be checked (Checkpoint 4, step 1).
+- **B — Our own loop + raw HTTP linking:** keep the current runners and post dataset-run items to the public
+  API by hand. Full control, but it is an undocumented-for-v5 path, and the SDK has no client for it.
+- **Recommendation:** A. If the nesting check fails, stop and report before trying B.
+
+### 4. Which Langfuse project holds the dataset
+- **A — `rag-dev`:** the dev shell's keys already reach it. Experiment traces carry the SDK's experiment
+  environment, so they filter apart from dev chats. Costs about 25 units an item, about 1,000 a run, against
+  the org's 50K a month.
+- **B — A new `rag-eval` project:** cleaner separation, but a fourth key pair to create and store.
+- **Recommendation:** A.
+
+### 5. Expected answer points → a score
+- **A — Add a coverage judge (`cov-v1`):** per point present / partial / missing, score = (present +
+  0.5 × partial) / points. Spot-checked against the owner's review of 10 items before it's trusted. One more
+  call per item.
+- **B — Store the points, defer the metric:** cheaper today, but the set's main new field goes unused.
+- **Recommendation:** A.
+
+### 6. Judge replicas
+- **A — Default 1, `--replicas N`:** comparison runs use 1. Any decision resting on the strict band or a
+  single claim re-runs with 3 and reports the per-item faithfulness spread and the share of items whose
+  verdicts agree.
+- **B — Always 3:** the most robust, but triples judge calls (two configs × 40 items would exceed the eval
+  key's 500 requests/day).
+- **Recommendation:** A.
+
+### 7. The confidence replacement
+- **A — A calibrated absolute signal:** features that are not normalised within the list (the best raw
+  cosine, the best `ts_rank_cd`, the cosine margin between top 1 and 5), fitted by logistic regression (plain
+  Python, no new dependency) to "a labelled page is in the served top 5", with negatives as 0. Output P × 100
+  keeps the 0–100 scale, the column and the UI. Fit on `retrieval_v1`, report on the golden set (held out).
+  Thresholds are chosen from the fitted curve, and the keyword / example heuristic only decides the web result
+  count, no longer the score. No extra calls or latency.
+- **B — An LLM answerability check:** one Flash-Lite call per turn ("can this context answer the
+  question?"). Likely the best signal, but +1 request a turn on production's free tier and ~1 s more latency
+  (topic tagging already blocks the answer, CO2).
+- **C — Keep the heuristic, re-tune 70 / 30:** cheapest, but an AUC below 0.5 can't be fixed by thresholds.
+- **Recommendation:** A. Step 1 measures whether raw cosine actually separates (AUC on both sets). If it
+  doesn't (AUC < 0.7), I stop and bring B back to you instead of shipping a weak replacement.
+
+### 8. UI for the new confidence
+- **A — Maps only:** the score's meaning changes ("how likely your documents hold the answer"), so the
+  map's "N% confident" gets a tooltip saying so. Nothing new in chat, because chat stores no grounding per
+  message and a chip that disappears on reload would repeat B15.
+- **B — A grounding chip in chat too:** "From your documents" / "Partly from your documents" / "General
+  knowledge" under each answer from the `grounding_level` the metadata frame already sends, plus a nullable
+  `messages.grounding_level` column (an add-only migration) so reloaded chats show it.
+- **Recommendation:** A today. B is a good feature but adds a migration and a frontend test file to an
+  already full day. I'd put it on the UI-overhaul list unless you want it now.
+
+### Approved (owner, 2026-12-19)
+All eight recommendations (1A with the 40-item mix, 2A, 3A, 4A, 5A, 6A, 7A, 8A), plus four additions:
+
+### 6, amended (owner, 2026-12-19, after calibration v2)
+Calibration v2 passed faithfulness at exactly the gate (17 / 20 = 0.85 after adjudication), and both of the
+judge's "stricter" disagreements (g-020, h-09) came from one pass that its replica didn't repeat. So:
+**3 replicas with a majority verdict for anything that decides something** (the strict-band gate, any
+before/after faithfulness claim); 1 pass only for screening; split items (2–1, or no majority) reported
+separately, never resolved silently. A tie or three different labels is `no_majority`, which counts as a
+disagreement (`eval/generation/metrics.py: majority`, `DECISION_REPLICAS = 3`). The trust check of the
+3-replica calibration is the majority against the references. faith-v2 is unchanged. Checkpoint 3 applies the
+same rule to the golden runner and to `python -m eval.generation` (`--replicas`), which Checkpoint 5's
+before/after needs.
+
+**Calibration v2 results (2026-12-19, commit 98e8d04, 20 items, references blind by Claude + owner-adjudicated:
+h-01 changed to supported; g-015, g-020, h-09 upheld).**
+
+| | 2 passes (judge = pass 0) | 3 passes (judge = majority) |
+|---|---|---|
+| Faithfulness: judge vs judge (pass 0 vs 1) / vs reference | 0.90 / 0.85 (κ 0.72) | 0.90 / 0.85 (κ 0.72) |
+| Relevance | 0.95 / 1.00 | 0.95 / 0.95 (n-01 majority off_topic) |
+| Citations | 0.90 / 0.90 | 0.90 / 0.90 |
+| Trusted | all three | all three |
+| Lenient / stricter (faithfulness) | g-015 / g-020, h-09 | g-015 / g-020, h-09 (2–1) |
+
+Split items with 3 passes: g-020 and h-09 (faithfulness and citations, both not_in_context / supported /
+not_in_context), n-01 (relevance full / off_topic / off_topic). No no-majority item; no contradicted-vs-supported flip.
+The third pass cost 40 judge calls (passes 0–1 from the cache). Reports:
+`eval/results/2026-12-19-calibration-gemini-3.5-flash-lite-faith-v2-labels-v2{,-r3}.md`.
+
+**Known judge lean (owner, recorded in every calibration report):** on g-020 and h-09 the third pass sided with
+not_in_context, so the majority is 2–1 against the reference. faith-v2 consistently over-applies its "first" rule
+(rule a) when the material states the order (p. 84's numbered step 1) or the answer hedges it ("the first …
+mentioned"). That is the strict direction (it understates faithfulness, never inflates it), so it is a known
+lean, not a reason to change faith-v2.
+
+**Bug found by the owner and fixed before the commit:** the first -r3 report compared the majority with pass 1 for
+judge-vs-judge (relevance 1.00 / κ 1.00), inflating self-agreement because the majority contains pass 1.
+Judge-vs-judge is now pass 0 vs pass 1 in every mode (`ScoredItem.first_pass`, test); the per-answer table shows
+every pass and the majority; `calibrate render <score.json>` rebuilt both reports from the stored passes
+(0 calls).
+
+### 9. Web chunks and the new confidence (owner addition 1)
+Today `hybrid_retrieve` lifts confidence into 40–75 when web chunks make the final top 5 and the local score
+is below 40 (`retrieval_service.py:365-383`). Production has web search on; the fit, the eval and staging have
+it off, so the fitted score alone would never see web.
+- **Decided:** the fitted score measures **the user's documents only** (it is fitted on local signals). After
+  the rerank, if one or more web chunks are in the served top 5 and the local score is below the loose
+  threshold, confidence becomes the **loose threshold exactly** (`WEB_ONLY_CONFIDENCE = GROUNDING_LOOSE_MIN`):
+  grounding "loose". So a question answered from web sources only never drops silently to "none", and is
+  never "strict" either: web pages are not the student's material, and the strict rules would then forbid
+  the general knowledge needed to bridge them. With no web chunks in the top 5 (web off, Tavily failure,
+  web chunks out-ranked), the local score stands, so an off-topic question with web unavailable can still
+  reach "none", which is the intended fix. The old 40–75 formula (count × 5 + average score × 20) goes,
+  because it scored the flat 0.5 web score, not relevance.
+- `failed_queries` is still written below `LOW_CONFIDENCE_BELOW` (= loose), so a web-only answer at exactly
+  loose is **not** logged as failed. Add `web_only: true` to the trace's retrieval metadata so those turns
+  stay findable in Langfuse.
+- **Checks:** a unit test on `hybrid_retrieve` with a fake chunk search plus fake web chunks (web in the top 5
+  + low local score → exactly loose; no web → the local score; high local + web → the local score), and a
+  small `python -m eval.retrieval --config web --limit 10` run before and after (owner-approved Tavily
+  spend: about 10 searches a run), reporting the bands and the web share.
+
+### 10. Old and new map scores (owner addition 2)
+Mixing old and new scores on the map list is accepted. No new field: the tooltip plus a line in the release
+notes (CHANGELOG `[Unreleased]`) saying maps made before the release keep their old confidence.
+
+### 11. Real questions in the golden set (owner addition 3)
+At least 4 items come from questions the owner actually asked in local chats (local `rag` user messages and
+`failed_queries`, including the Day 24–25 live-check chats), reworded where needed, read through
+`docker exec` with the query's output limited to message text (no connection strings printed). No item copies a
+sentence from a corpus page. The dataset test checks that no question shares a run of 8+ words with its
+labelled page.
+
+### 12. Experiment traces and the Operations dashboard (owner addition 4)
+Checkpoint 4 checks whether experiment traces (Langfuse's experiment environment) appear in the Day 25
+Operations widgets (cost per day, latency, TTFT, error rate; `docs/runbooks/dashboards/`). If they do, the
+widgets get an environment filter (`development`), or the brief says why it doesn't matter. Either way it is
+noted in the runbook's dashboard section.
+
+## Plan
+
+**Checkpoint 1 — Fresh calibration references (carried in), about 5 files**
+- `eval/generation/calibrate.py`: a `--version v2` name (no overwrite of v1, which stays the Day 12 record)
+- `eval/datasets/generation_calibration_v2.labels.jsonl` (+ the sheet, gitignored): the same 20 ids, fresh
+  answers, Claude's blind labels → the owner adjudicates disagreements
+- `eval/results/…-calibration-…-faith-v2-v2labels.md`: judge vs the new references
+- Gemini: 20 answers (cached where the prompt is unchanged) + 2 passes × 40 judge calls ≈ 100 requests
+
+**Checkpoint 2 — The golden set, about 6 files**
+- `eval/golden/__init__.py`, `eval/golden/dataset.py`: schema `golden_v1.jsonl`: `id`, `type`
+  (`single` / `conversation` / `opinion` / `negative`), `turns` (earlier `{user, assistant}` pairs + the
+  final `question`), `mode`, `expected_points` (2–5 short strings), `relevant` (document, page), `scope`
+  (`all` | `single_doc`), `notes`. Loader + validation against the corpus pages (reusing
+  `problems_against_corpus`). Released versions are never edited.
+- `eval/retrieval/corpus.py`: an optional eval project holding `test_doc1.pdf` for the `single_doc` scope
+  (scope `all` still searches everything, so `retrieval_v1` results don't move, which I'll check)
+- `eval/datasets/golden_v1.jsonl` (committed, like `retrieval_v1`) + a review sheet (gitignored) for the owner
+- `tests/test_golden_dataset.py`
+
+**Checkpoint 3 — Golden runner (local), about 6 files**
+- `eval/generation/judge.py`: `cov-v1` coverage prompt + verdict schema
+- `eval/golden/runner.py`: per item: `prepare_answer` with the scripted history and the item's mode + scope →
+  answer → citations → faithfulness, relevance, coverage (× replicas) + the served-pass retrieval metrics
+  (Hit@5, Recall@5, MRR@5) + confidence; aggregates by type; answers and verdicts cached like Day 12
+- `eval/golden/__main__.py`: `python -m eval.golden run --config baseline [--replicas N] [--label]`
+- `tests/test_golden_runner.py` (fake Gemini, fake judge)
+
+**Checkpoint 4 — Langfuse dataset + experiments, about 6 files**
+- Step 1 (gate for Decision 3): a one-item spike checking that pipeline spans nest under
+  `experiment-item-run` in rag-dev. Report before going on.
+- `core/tracing.py`: `Tracer.run_experiment(...)` (no-op on `NoopTracer`: runs the task locally and
+  returns the results) + `sync_dataset(name, items)` (idempotent: item id = golden id, so a re-sync
+  updates instead of duplicating), both `guarded` where they touch the network
+- `eval/golden/experiment.py`: task = the Checkpoint 3 item runner; evaluators → scores `faithfulness`,
+  `coverage`, `relevance` (categorical), `hit_at_5`, `recall_at_5`, `mrr_at_5`, `confidence`,
+  `grounding` (categorical); the run name is `{config}-{commit}[-label]`; run metadata = config,
+  commit, prompt versions, judge versions
+- `eval/golden/__main__.py`: `sync` and `run --langfuse`
+- `tests/test_tracing.py` / `tests/test_golden_experiment.py`: in-memory exporter, no network
+- Verify: `baseline` and `vector_only` runs side by side in rag-dev (owner screenshot)
+
+**Checkpoint 5 — Confidence replacement (B2), about 8 files**
+- Step 1 (gate for Decision 7): `eval/retrieval/runner.py` records the raw signals per question; a new
+  `eval/confidence_fit.py` reports the AUC of each signal on `retrieval_v1` and on the golden set. Report
+  before going on.
+- `retrieval/confidence.py`: the fitted coefficients + `score_from_signals()` + re-derived thresholds,
+  each with the run it came from in a comment
+- `retrieval/retrieval_service.py`: confidence from the raw signals. The keyword / example heuristic and the
+  web rescore decide only the web result count. Same return shape.
+- `tests/test_confidence.py`, `tests/test_retrieval_service.py` (or the existing equivalents): the World Cup
+  / one-small-document case scores below loose; an exact hit scores strict
+- Frontend: `MapListView.js` / `ConceptMapViewer.js` tooltip on "N% confident"; `MapListView.test.js`
+- Web (Decision 9): `WEB_ONLY_CONFIDENCE` in `confidence.py`, the unit test on `hybrid_retrieve` with fake
+  web chunks, `web_only` in the fusion/trace metadata, `--config web --limit 10` before and after
+- `CHANGELOG.md` `[Unreleased]`: the confidence change + "maps made before this release keep their old score"
+- Before / after: retrieval eval (AUC, bands, negatives), generation eval (the absolute gate), golden run
+
+**Checkpoint 6 — Close-out**
+- `## Outcome` in this brief, `docs/posts/` material logs, `docs/learning/ai-concepts.md`
+
+New dependencies: **none** (logistic regression and AUC in plain Python, like `eval/retrieval/metrics.py`).
+
+## UI integration
+
+| Deliverable | UI |
+|---|---|
+| Golden set, runner, Langfuse experiments, relabelled calibration | backend-only (eval tooling, not in the image, no endpoint) |
+| New confidence (same field, same 0–100 scale, new meaning) | Concept maps: "N% confident" on `MapListView.js` and `ConceptMapViewer.js` gets a tooltip, "How likely your documents hold this topic". There's no new loading, empty or error state (the value is always present on a map). Chat: grounding changes behaviour (refuses or answers more appropriately), no new control (Decision 8). |
+| Grounding thresholds | backend behaviour only. No field changes, the SSE contract is unchanged. |
+
+## Verification
+
+- **Tests:** dataset validation (malformed items, unknown scope, a page not in the corpus), the runner with
+  fakes (scripted history reaches `recent_messages`, mode and scope are honoured, replica aggregation), the
+  tracer's experiment no-op path and its spans on the in-memory exporter, and the confidence function
+  (monotone in cosine, the clamps, the Day 16 case). Whole suite + `ruff check .` + frontend tests/build.
+- **Calibration:** judge vs v2 references, faithfulness agreement ≥ 0.85 and no contradicted-vs-supported
+  flips, or I stop and report.
+- **Golden:** a full local run on `baseline`, then `--langfuse` on `baseline` and `vector_only`: both runs
+  in the rag-dev dataset view with per-item scores, and a low score opens its trace (owner screenshot).
+- **Confidence, before → after:** on `retrieval_v1` and the golden set: AUC (target ≥ 0.7), Hit@5 per band
+  (strict must be ≥ loose), negatives' grounding (target: none at strict, most at none). The generation eval
+  absolute gate must still pass. Hit@5 / MRR@5 must not move (ranking is untouched).
+- **Before example (Checkpoint 1, 2026-12-19, calibration v2 sample):** 3 of the 4 negatives in the sample got
+  **loose**, not none: n-01 "hello how are you" (passages: four BCT pages holding only "=>" and a GRU title
+  slide), n-02 "who won the 2022 football world cup" (DL title slides "MOVIE PREDICTION", "BACKWARD PASS"),
+  n-04 "explain photosynthesis in plants" (BCT mining / module lists); only n-06 (self-attention) got none.
+  After the replacement, n-01, n-02 and n-04 should score none. (n-04 also refused under loose, which the
+  prompt allows to be answered from general knowledge.)
+- **Live (owner):** the Day 16 repro: one small document + the World Cup question → not strict, logged to
+  failed_queries. A covered question → strict.
+
+## Risks & open questions
+
+- **Gemini budget (eval key, 500 requests/day on Flash-Lite).** Calibration ≈ 100, a golden run ≈ 40 answers
+  + 120 judge calls, a second config ≈ 160 more, and the before/after generation eval ≈ 180. That doesn't fit
+  in one day. The caches make every re-run free, so the work may span two calendar days. The quota stop
+  resumes.
+- **Span nesting under `run_experiment`** (Decision 3) is unverified. `run_experiment` is async with a
+  concurrency limit, and our tracer's spans rely on the OTel context. Checkpoint 4, step 1 checks it first.
+- **Fitting on 61 items with 6 negatives and 5 misses is thin.** The held-out golden set (8 negatives) is the
+  real check, and the coefficients must be re-fitted when a reranker lands (Day 28 changes the signals).
+- **Behaviour change in production:** more answers will become "none" or "loose" for users with few
+  documents, and more questions will reach `failed_queries`. That is intended, but it reaches users at the
+  next release. Release notes should say so.
+- **The keyword / example heuristic** stays for web result counts only. Removing it entirely is a separate
+  measurement (with `--config web`).
+- **Concept maps** reuse the same score, so stored maps keep their old confidence (snapshots). New maps get
+  the new one, and a list can mix both meanings. **Answered (owner):** acceptable, no new field; the tooltip +
+  a release-notes line (Decision 10).
+- **Langfuse units:** about 1,000 a run. Fine for Hobby, but don't loop runs.
+- Stop points kept (owner): Checkpoint 4 step 1 (span nesting) and Checkpoint 5 step 1 (AUC < 0.7), each
+  reported with its numbers.

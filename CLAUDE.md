@@ -31,13 +31,12 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  a2abe49 (Day 25 checkpoint 4) on feature/day25-prompts-dashboards, PR #41 (draft into develop);
-              the close-out commit (owner-step results, hint wording, Outcome + this block) follows.
-              develop = ff0d90d (PR #40, Day 24, merged)
+Last commit:  e14c927 on develop (merge of PR #41, Day 25; feature branch deleted)
 Pushed:       master = v0.4.1 (tag v0.4.1 on f4bab39, release PR #38, 2026-12-10 UTC — the first release
-              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = d58b6e3. Production =
+              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = e14c927. Production =
               v0.4.1 (Day 22's release automation + rollback-tolerant startup on top of v0.4.0's projects);
-              Supabase rag and rag_staging both at c9988b86e73e
+              Supabase rag at c9988b86e73e, rag_staging at 7987fdd4542d (Day 24's add-only revision, migrated
+              by staging's deploy after PR #40)
 Deploys:      Production rag-study-assistant-api (Render free, Singapore, master, dashboard-managed):
               Auto-Deploy OFF since 2026-12-10 (Day 22 owner runbook step 3, after the Deploy Hook was confirmed
               and stored). It deploys only through release.yml (after CI on master: tag → Render deploy hook
@@ -51,12 +50,11 @@ Deploys:      Production rag-study-assistant-api (Render free, Singapore, master
               web search off, email login only (Google values are placeholders). Vercel: Preview →
               REACT_APP_API_URL = staging; Production + Development → production (until Day 21 every preview
               called production). Render PR Previews off
-Uncommitted:  Day 25 close-out, for /pre-commit + /ship commit: backend/app/core/prompts.py (label-aware
-              missing-prompt hint) + test, docs/runbooks/deploy.md (Dashboards as built, error rate per turn,
-              widget JSON), docs/briefs/day25.md (eval-key correction, owner-step results, Outcome), the O1
-              tracker row, posts 04 / 09, this file, and docs/runbooks/dashboards/*.json (the six Operations
-              widgets, untracked until the commit). Local rag (dev) holds throwaway smoke accounts (ids 37, 38) and the Day 24
-              live-check account (its Day 25 chats: one on DL_Unit5_RNN.pdf, the relabel-check chats)
+Uncommitted:  Day 25 post-merge record, for Day 26's first commit (like Day 23's record): docs/briefs/day25.md
+              ("After the merge": staging results, the topic-tagging latency finding), docs/runbooks/deploy.md
+              (error-rate widget: empty = no errors), the tracker's CO2 note, this file. Local rag (dev) holds
+              throwaway smoke accounts (ids 37, 38) and the Day 24 live-check account (its Day 25 chats: one on
+              DL_Unit5_RNN.pdf, the relabel-check chats)
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
               Settings since Day 15), the v0.2.2 and v0.3.1 production dumps in backend/data/backups/, the Day 19 demo
               PDFs + generator in backend/data/demo/day19-live-check/;
@@ -162,8 +160,8 @@ Day 24:       Tokens, cost, cache-friendly prompts (CO4) + feedback scores — D
               Findings for Day 26: calibration labels stale since Day 15 (4 of 20), judge replica split, confidence
               heuristic (strict refusal on turn 10, off-topic at loose); ingestion: slide images in PDFs not OCR'd.
               Suite 577 → 657. Notes in docs/briefs/day24.md
-Day 25:       Prompt management, structured logs, dashboards (no tracker ID; notes on O1) — DONE on PR #41 (not
-              merged yet). core/prompts.py + generation/prompt_specs.py: the five prompts (chat-answer with turn
+Day 25:       Prompt management, structured logs, dashboards (no tracker ID; notes on O1) — DONE, PR #41 merged
+              as e14c927 (2026-12-15). core/prompts.py + generation/prompt_specs.py: the five prompts (chat-answer with turn
               rules in its config, topic-classifier, concept-extractor, quiz, quiz-project-rules) are Langfuse
               prompts; the repo copy is the source of truth and scripts/sync_prompts.py the only setter of
               `production` (committed text only; prints prompt, version, commit). Every service reads
@@ -180,12 +178,19 @@ Day 25:       Prompt management, structured logs, dashboards (no tracker ID; not
               with no restart; Operations dashboard (latency, TTFT, error rate per turn, by-level, cost,
               thumbs; definitions in docs/runbooks/dashboards/). Prompts
               byte-identical (32 frozen renderings; eval spot run 9/9 hits, 0 calls). Prompt fetches are not
-              units. Suite 657 → 768. Notes in docs/briefs/day25.md
-Next:         Merge PR #41 → after the merge: staging smoke PASS, sync rag-staging (hidden-prompt keys, runbook
-              "Prompts"), the Operations dashboard in rag-staging from docs/runbooks/dashboards/*.json (drop each
-              file onto the dashboard). Then Day 26 (golden set as a Langfuse dataset, E3). Render hours: last
-              scheduled look done 2026-12-15 — 4.93 / 750 h, pipeline 9 / 500 min, bandwidth 2 MB, no action,
-              staging stays (meter resets on the 1st). Open: B15 with B11 / B12
+              units. Suite 657 → 768. After the merge (owner, 2026-12-15): staging smoke 49576254258 PASSED on
+              e14c927 with tracing on (JSON logs; chat 52.2 s, 46.45 s of it topic tagging on a slow Gemini);
+              rag-staging synced (v1 ×5 from e14c927, keys via hidden prompts, removed), prompt links confirmed
+              on staging traces (topic-classifier v1, chat-answer v1); Operations dashboard imported from the six
+              files (error-rate widget empty = no errors); a manual smoke failed on a Gemini 503 → issue #42
+              opened, the next passed → #42 closed automatically. Notes in docs/briefs/day25.md
+Next:         Day 26 (golden eval set as a Langfuse dataset + the gate, E3), starting with this carry-over
+              (commit the uncommitted Day 25 record first). Findings for Day 26 to take on (from Day 24): the
+              calibration labels are stale since Day 15 (4 of 20); judge replicas split on the same claim (g-020
+              re-judged 1/3); the confidence heuristic (a strict refusal on opinion questions, off-topic answers
+              at loose). Stays on CO2 for a latency day: topic tagging blocks the answer (one Gemini call, no
+              timeout). Render hours: last scheduled look done 2026-12-15 — 4.93 / 750 h, pipeline 9 / 500 min,
+              bandwidth 2 MB, no action, staging stays (meter resets on the 1st). Open: B15 with B11 / B12
               on one day; doc_version per user (CO5); the silent scope miss in the semantic-cache log;
               manifest.json on previews (crossorigin="use-credentials"); staging's S3 key also reaches rag-prod
 Blockers:     none. Every `docker compose` command needs POSTGRES_PASSWORD and RAG_APP_PASSWORD in .env. Every

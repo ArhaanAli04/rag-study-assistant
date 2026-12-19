@@ -2,6 +2,7 @@
 runner — offline, with scripted Gemini replies."""
 import json
 import types
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Union
 
@@ -337,6 +338,91 @@ def test_the_sample_is_stratified_and_reports_short_strata() -> None:
     assert sum(1 for q in chosen if bands[q.id] == "strict") == 10
     assert len(chosen) == 19 and shortfalls == ["negative/none: 0 of 1"]  # no "none" band in this pool
     assert calibrate.choose(bands, questions)[0] == chosen  # seeded
+
+
+def test_a_later_calibration_set_reuses_the_earlier_ids_in_order_and_never_its_files() -> None:
+    v1, v2 = calibrate.SETS["v1"], calibrate.SETS["v2"]
+    assert v1.labels_path.name == "generation_calibration_v1.labels.jsonl"  # Day 12's committed file
+    assert v2.ids_from == "v1" and v2.labels_path != v1.labels_path and v2.sheet_path != v1.sheet_path
+
+    questions = [EvalQuestion(id=i, question="q", type="generated", relevant=(RelevantPage("a.pdf", 1),)) for i in "abc"]
+    assert [q.id for q in calibrate.reuse(["c", "a"], questions)] == ["c", "a"]
+    with pytest.raises(SystemExit, match="not in the dataset: z"):
+        calibrate.reuse(["a", "z"], questions)
+
+
+def test_the_majority_never_breaks_a_tie() -> None:
+    assert metrics.majority(["supported"] * 3) == ("supported", "unanimous")
+    assert metrics.majority(["supported", "not_in_context", "supported"]) == ("supported", "majority")
+    assert metrics.majority(["supported", "not_in_context", "contradicted"]) == (metrics.NO_MAJORITY, "no_majority")
+    assert metrics.majority(["supported", "not_in_context"]) == (metrics.NO_MAJORITY, "no_majority")
+    with pytest.raises(ValueError):
+        metrics.majority([])
+
+
+def test_three_passes_make_the_judge_label_their_majority_and_report_the_split() -> None:
+    def labels(faith: str) -> Dict[str, str]:
+        return {"faithfulness": faith, "relevance": "full", "citations": "correct"}
+
+    # Two passes keep Day 12's rule: replica 0 is the verdict, no agreement recorded.
+    assert calibrate.combine([labels("not_in_context"), labels("supported")]) == (labels("not_in_context"), {})
+
+    passes = [labels("not_in_context"), labels("supported"), labels("supported")]  # g-020's pattern
+    judge, agreement = calibrate.combine(passes)
+    assert judge == labels("supported")
+    assert agreement == {"faithfulness": "majority", "relevance": "unanimous", "citations": "unanimous"}
+
+    item = calibrate.ScoredItem("g-020", "generated", "strict", labels("supported"), judge, passes[1], 0,
+                                replicas=passes, agreement=agreement)
+    block = calibrate.replica_block([item])
+    assert block["faithfulness"] == {
+        "unanimous": 0, "majority": 1, "no_majority": 0,
+        "split": [("g-020", "not_in_context / supported / supported")],
+    }
+    assert block["relevance"]["split"] == []
+    assert calibrate.summarize([item])["faithfulness"]["judge_vs_reference"]["agreement"] == 1.0  # majority vs reference
+
+
+def _three_pass_item(qid: str, relevance_passes: List[str], reference: str = "full") -> calibrate.ScoredItem:
+    passes = [{"faithfulness": "no_claims", "relevance": r, "citations": "none"} for r in relevance_passes]
+    judge, agreement = calibrate.combine(passes)
+    return calibrate.ScoredItem(qid, "negative", "loose", {**passes[0], "relevance": reference}, judge, passes[1], 0,
+                                replicas=passes, agreement=agreement)
+
+
+def test_judge_vs_judge_is_pass_0_vs_pass_1_whatever_the_number_of_passes() -> None:
+    # n-01 on 2026-12-19: full / off_topic / off_topic. The majority (off_topic) contains pass 1, so
+    # majority vs pass 1 agreed (1.00); pass 0 vs pass 1 is the real self-agreement.
+    items = [_three_pass_item("n-01", ["full", "off_topic", "off_topic"]), _three_pass_item("g-002", ["full"] * 3)]
+    assert items[0].first_pass["relevance"] == "full" and items[0].judge["relevance"] == "off_topic"
+
+    summary = calibrate.summarize(items)
+    assert summary["relevance"]["judge_vs_judge"]["agreement"] == 0.5
+    assert summary["relevance"]["judge_vs_reference"]["agreement"] == 0.5  # the majority is what meets the reference
+
+    two_pass = calibrate.ScoredItem("n-01", "negative", "loose", items[0].reference, items[0].replicas[0],
+                                    items[0].replicas[1], 0)
+    assert two_pass.first_pass == two_pass.judge  # 2 passes: unchanged Day 12 behaviour
+    assert calibrate.summarize([two_pass])["relevance"]["judge_vs_judge"]["agreement"] == 0.0
+
+
+def test_render_rebuilds_a_score_file_from_its_stored_passes(tmp_path: Path) -> None:
+    items = [_three_pass_item("n-01", ["full", "off_topic", "off_topic"])]
+    meta = {"date": "2026-12-19", "generator": "g", "mode": "quick", "judge": "j", "prompts": "faith-v2, rel-v1",
+            "faithfulness_version": "faith-v2", "temperature": "t", "commit": "c", "provenance": "p",
+            "labels": "generation_calibration_v2.labels.jsonl", "replicas": 3}
+    stale = {"relevance": {"judge_vs_judge": {"agreement": 1.0}}}  # the bug's number
+    path = tmp_path / "2026-12-19-calibration-j-faith-v2-labels-v2-r3.json"
+    path.write_text(json.dumps({"meta": meta, "summary": stale, "items": [asdict(i) for i in items]}), encoding="utf-8")
+
+    json_path, md_path = calibrate.rerender(path)
+
+    rebuilt = json.loads(json_path.read_text(encoding="utf-8"))
+    assert rebuilt["summary"]["relevance"]["judge_vs_judge"]["agreement"] == 0.0
+    assert rebuilt["summary"]["replicas"]["relevance"]["split"] == [["n-01", "full / off_topic / off_topic"]]
+    report = md_path.read_text(encoding="utf-8")
+    assert "full · full / off_topic / off_topic → **off_topic**" in report  # every pass, then the majority
+    assert "Known judge leans" in report and "over-applies its 'first' rule" in report
 
 
 def test_a_dimension_is_trusted_only_if_the_judge_agrees_with_itself_and_the_owner() -> None:

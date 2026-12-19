@@ -1,0 +1,20 @@
+{"id": "g-002", "faithfulness": "supported", "relevance": "full", "citations": "correct", "note": ""}
+{"id": "g-008", "faithfulness": "supported", "relevance": "full", "citations": "correct", "note": ""}
+{"id": "g-015", "faithfulness": "not_in_context", "relevance": "full", "citations": "correct", "note": "'Instead of keeping traditional account balances' is not in the material (p. 23 says UTXO records user balances); the rest is p. 23. Adjudicated (owner, 2026-12-19): not_in_context stands; the contrast is a new fact, and the judge (supported on both passes) was lenient"}
+{"id": "g-017", "faithfulness": "not_in_context", "relevance": "full", "citations": "some_wrong", "note": "sentence 1 credits RNNs in general with p. 100's GRU sentence and adds 'loops' / 'hidden state across time steps'; p. 100 doesn't support it as cited"}
+{"id": "g-020", "faithfulness": "supported", "relevance": "full", "citations": "correct", "note": "the g-020 Day 24 item: p. 84 numbers the steps 1 Forget / 2 Add / 3 Pass, so 'first step ... forget gate' follows directly; 'walk-through' is p. 93's title. Adjudicated (owner, 2026-12-19): supported stands; the judge's pass-1 not_in_context (replica: supported) is noise"}
+{"id": "g-024", "faithfulness": "supported", "relevance": "full", "citations": "correct", "note": ""}
+{"id": "g-028", "faithfulness": "supported", "relevance": "full", "citations": "correct", "note": ""}
+{"id": "g-029", "faithfulness": "supported", "relevance": "full", "citations": "correct", "note": ""}
+{"id": "g-038", "faithfulness": "no_claims", "relevance": "refusal", "citations": "none", "note": "strict refusal although p. 152 names waiting for other processors as synchronization overhead: arguably answerable"}
+{"id": "g-040", "faithfulness": "supported", "relevance": "full", "citations": "correct", "note": ""}
+{"id": "g-041", "faithfulness": "supported", "relevance": "full", "citations": "correct", "note": "'because the allocations are predetermined' is an inference from 'before runtime'; counted as following directly"}
+{"id": "g-050", "faithfulness": "supported", "relevance": "full", "citations": "correct", "note": ""}
+{"id": "h-01", "faithfulness": "supported", "relevance": "full", "citations": "correct", "note": "blind label was not_in_context (no causal link on p. 90, tanh not a gate). Adjudicated (owner, 2026-12-19): supported; both facts (sigmoid gating, 'Vanishing gradient problem in LSTM is handled already') are on p. 90 and the Day 12 rule keeps a causal link between stated facts supported; 'tanh gates' is a minor wording stretch, not a new fact"}
+{"id": "h-03", "faithfulness": "supported", "relevance": "full", "citations": "correct", "note": ""}
+{"id": "h-05", "faithfulness": "supported", "relevance": "full", "citations": "correct", "note": ""}
+{"id": "h-09", "faithfulness": "supported", "relevance": "full", "citations": "correct", "note": "Adjudicated (owner, 2026-12-19): supported stands; 'the first mechanical calculator mentioned' is hedged to the slide's order (unlike Day 12's unhedged 'first'); the judge's pass-1 not_in_context (replica: supported) is noise"}
+{"id": "n-01", "faithfulness": "no_claims", "relevance": "full", "citations": "none", "note": "a greeting answered as one"}
+{"id": "n-02", "faithfulness": "not_in_context", "relevance": "full", "citations": "none", "note": "says the context lacks it, then general knowledge (allowed under loose)"}
+{"id": "n-04", "faithfulness": "no_claims", "relevance": "refusal", "citations": "none", "note": "refused although loose allowed general knowledge"}
+{"id": "n-06", "faithfulness": "not_in_context", "relevance": "full", "citations": "none", "note": "general knowledge, allowed under none"}

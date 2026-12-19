@@ -2,6 +2,12 @@
 
     python -m eval.generation.calibrate sample   # pick 20, answer them, write the blind labelling sheet
     python -m eval.generation.calibrate score    # judge each answer twice, compare with your labels
+    python -m eval.generation.calibrate sample --set v2   # Day 26: v1's 20 ids, answered again, labelled fresh
+
+A set's labels describe the answers retrieval produced when it was labelled, so a retrieval change
+makes them stale (Day 24: v1, labelled before Day 15's pgvector move, disagreed only where the
+grounding band had moved). A new set reuses the earlier set's ids and never touches its files, so
+both stay comparable records.
 
 `sample` stratifies by question type × grounding band (at least 8 strict answers, since the gate's
 headline is strict-band faithfulness), answers each question with the chat's own prompt, and
@@ -22,7 +28,7 @@ import datetime
 import json
 import logging
 import random
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -52,9 +58,27 @@ logger = logging.getLogger("eval.generation")
 
 DATASETS_DIR = Path(__file__).resolve().parent.parent / "datasets"
 DATASET = DATASETS_DIR / "retrieval_v1.jsonl"
-NAME = "generation_calibration_v1"
-LABELS_PATH = DATASETS_DIR / f"{NAME}.labels.jsonl"
-SHEET_PATH = DATASETS_DIR / f"{NAME}.sheet.md"
+
+
+@dataclass(frozen=True)
+class CalibrationSet:
+    name: str
+    # None: stratified sampling (v1). A set name: exactly that set's ids, in its order.
+    ids_from: Optional[str] = None
+
+    @property
+    def labels_path(self) -> Path:
+        return DATASETS_DIR / f"generation_calibration_{self.name}.labels.jsonl"
+
+    @property
+    def sheet_path(self) -> Path:
+        return DATASETS_DIR / f"generation_calibration_{self.name}.sheet.md"
+
+
+SETS: Dict[str, CalibrationSet] = {
+    "v1": CalibrationSet("v1"),
+    "v2": CalibrationSet("v2", ids_from="v1"),
+}
 GENERATOR_MODEL = "gemini-3.5-flash-lite"
 SEED = 12
 # The owner asked a different model family to label blind, then adjudicates every disagreement.
@@ -82,6 +106,19 @@ SEVERITY: Dict[str, Tuple[str, ...]] = {
     "relevance": ("full", "partial", "off_topic"),
     "citations": ("correct", "some_wrong"),
 }
+
+# Systematic tendencies of the judge prompt the calibration found, printed in every report so a reader
+# of a later run knows which way its faithfulness numbers lean.
+KNOWN_LEANS: Tuple[str, ...] = (
+    "faith-v2 over-applies its 'first' rule (rule a) in the strict direction (calibration v2, 3 passes, "
+    "2026-12-19): on g-020 (p. 84 numbers step 1 = Forget) and h-09 (the answer hedges 'the first … "
+    "mentioned') the majority was not_in_context, 2–1 against the owner-adjudicated supported. It understates "
+    "faithfulness, never inflates it, so it is a known lean and faith-v2 stays unchanged (owner).",
+)
+
+# From this many passes on, the judge's label is the majority (Day 26); 2 passes keep Day 12's
+# "replica 0 is the verdict, replica 1 the check".
+MAJORITY_FROM = 3
 
 # A dimension is trusted only if the judge agrees with itself AND with the reference labels.
 SELF_AGREEMENT_MIN = 0.80
@@ -146,7 +183,7 @@ class LabelRow:
     note: str = ""
 
 
-def load_labels(path: Path = LABELS_PATH) -> List[LabelRow]:
+def load_labels(path: Path) -> List[LabelRow]:
     rows = []
     with path.open(encoding="utf-8") as handle:
         for line in handle:
@@ -188,9 +225,9 @@ Under `loose` / `none` grounding the model was *allowed* general knowledge: stil
 """
 
 
-def write_sheet(items: Sequence[Tuple[EvalQuestion, str, str, str]], mode: str) -> None:
+def write_sheet(cal: CalibrationSet, items: Sequence[Tuple[EvalQuestion, str, str, str]], mode: str) -> None:
     """items: (question, grounding band, material the model was given, answer)."""
-    lines = [SHEET_HEADER.format(n=len(items), model=GENERATOR_MODEL, mode=mode, labels=LABELS_PATH.name)]
+    lines = [SHEET_HEADER.format(n=len(items), model=GENERATOR_MODEL, mode=mode, labels=cal.labels_path.name)]
     for number, (question, band, material, answer) in enumerate(items, start=1):
         lines += [
             f"## {number}. {question.id} — {question.type}, {band} grounding",
@@ -212,33 +249,54 @@ def write_sheet(items: Sequence[Tuple[EvalQuestion, str, str, str]], mode: str) 
             "---",
             "",
         ]
-    SHEET_PATH.write_text("\n".join(lines), encoding="utf-8")
+    cal.sheet_path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def sample(ctx: EvalContext, questions: Sequence[EvalQuestion]) -> None:
-    if LABELS_PATH.exists() and any(getattr(r, d) for r in load_labels() for d in DIMENSIONS):
-        raise SystemExit(f"{LABELS_PATH.name} already holds labels; move it away before re-sampling")
-    bands = {q.id: prepare(ctx, q).grounding_level for q in questions}
-    chosen, shortfalls = choose(bands, questions)
-    for note in shortfalls:
-        logger.warning("stratum short: %s", note)
+def ids_of(cal: CalibrationSet) -> List[str]:
+    return [row.id for row in load_labels(cal.labels_path)]
+
+
+def reuse(ids: Sequence[str], questions: Sequence[EvalQuestion]) -> List[EvalQuestion]:
+    """Exactly these questions, in this order (a later set re-labels an earlier set's items)."""
+    by_id = {q.id: q for q in questions}
+    missing = [i for i in ids if i not in by_id]
+    if missing:
+        raise SystemExit(f"ids not in the dataset: {', '.join(missing)}")
+    return [by_id[i] for i in ids]
+
+
+def sample(ctx: EvalContext, questions: Sequence[EvalQuestion], cal: CalibrationSet) -> None:
+    if cal.labels_path.exists() and any(getattr(r, d) for r in load_labels(cal.labels_path) for d in DIMENSIONS):
+        raise SystemExit(f"{cal.labels_path.name} already holds labels; move it away before re-sampling")
+    if cal.ids_from is not None:
+        chosen = reuse(ids_of(SETS[cal.ids_from]), questions)
+    else:
+        bands = {q.id: prepare(ctx, q).grounding_level for q in questions}
+        chosen, shortfalls = choose(bands, questions)
+        for note in shortfalls:
+            logger.warning("stratum short: %s", note)
     items = []
     for number, question in enumerate(chosen, start=1):
         prepared = prepare(ctx, question)
         answer = generate_answer(ctx, prepared.prompt)
         items.append((question, prepared.grounding_level, judge_material(prepared.context.chunks, question.question), answer))
         logger.info("[%d/%d] %s %s answered", number, len(chosen), question.id, prepared.grounding_level)
-    write_sheet(items, ctx.mode)
-    with LABELS_PATH.open("w", encoding="utf-8", newline="\n") as handle:
+    write_sheet(cal, items, ctx.mode)
+    with cal.labels_path.open("w", encoding="utf-8", newline="\n") as handle:
         for question, *_ in items:
             handle.write(json.dumps(asdict(LabelRow(question.id)), ensure_ascii=False) + "\n")
-    logger.info("wrote %s and %s (%d strict)", SHEET_PATH, LABELS_PATH, sum(1 for _, b, _, _ in items if b == "strict"))
+    logger.info(
+        "wrote %s and %s (%d strict)", cal.sheet_path, cal.labels_path, sum(1 for _, b, _, _ in items if b == "strict")
+    )
 
 
 # ---------- scoring ----------
 
 @dataclass
 class ScoredItem:
+    """With 2 passes, `judge` is replica 0 (Day 12's rule). With 3 or more, `judge` is the majority
+    label per dimension (NO_MAJORITY when there is none) and `replicas` holds every pass; in both
+    cases `judge_replica` is replica 1, so judge-vs-judge stays replica 0 vs replica 1."""
     id: str
     type: str
     grounding: str
@@ -246,6 +304,42 @@ class ScoredItem:
     judge: Dict[str, str]
     judge_replica: Dict[str, str]
     code_fabricated_citations: int
+    replicas: List[Dict[str, str]] = field(default_factory=list)
+    agreement: Dict[str, str] = field(default_factory=dict)
+
+    @property
+    def first_pass(self) -> Dict[str, str]:
+        """Replica 0. With 2 passes it is `judge`; with 3 or more, `judge` is the majority."""
+        return self.replicas[0] if self.replicas else self.judge
+
+
+def combine(passes: Sequence[Dict[str, str]]) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """(judge label per dimension, agreement per dimension) from every pass of one answer."""
+    if len(passes) < MAJORITY_FROM:
+        return dict(passes[0]), {}
+    judge: Dict[str, str] = {}
+    agreement: Dict[str, str] = {}
+    for dimension in DIMENSIONS:
+        judge[dimension], agreement[dimension] = metrics.majority([p[dimension] for p in passes])
+    return judge, agreement
+
+
+def replica_block(items: Sequence[ScoredItem]) -> Dict[str, Any]:
+    """Per dimension: how many answers every pass agreed on, how many only a majority did, how many
+    had none, and which ones split (Day 24: report the split, don't hide it in one pass)."""
+    block: Dict[str, Any] = {}
+    for dimension in DIMENSIONS:
+        kinds = [i.agreement[dimension] for i in items if dimension in i.agreement]
+        block[dimension] = {
+            "unanimous": kinds.count("unanimous"),
+            "majority": kinds.count("majority"),
+            "no_majority": kinds.count("no_majority"),
+            "split": [
+                (i.id, " / ".join(p[dimension] for p in i.replicas))
+                for i in items if i.agreement.get(dimension, "unanimous") != "unanimous"
+            ],
+        }
+    return block
 
 
 def _agreement(a: Sequence[str], b: Sequence[str], dimension: str) -> Dict[str, Any]:
@@ -265,8 +359,12 @@ def summarize(items: Sequence[ScoredItem]) -> Dict[str, Dict[str, Any]]:
     for dimension in DIMENSIONS:
         reference = [i.reference[dimension] for i in items]
         judge = [i.judge[dimension] for i in items]
+        # Judge vs judge is always pass 0 vs pass 1, in every mode: with 3 passes `judge` is the
+        # majority, which already contains pass 1, so comparing it with pass 1 inflated self-agreement
+        # (Day 26: relevance 0.95 → 1.00 on n-01's full / off_topic / off_topic).
+        first = [i.first_pass[dimension] for i in items]
         replica = [i.judge_replica[dimension] for i in items]
-        self_agreement = _agreement(judge, replica, dimension)
+        self_agreement = _agreement(first, replica, dimension)
         reference_agreement = _agreement(reference, judge, dimension)
         kappa = reference_agreement["kappa"]
         reference_ok = (kappa is not None and kappa >= REFERENCE_KAPPA_MIN) or (
@@ -288,8 +386,10 @@ def summarize(items: Sequence[ScoredItem]) -> Dict[str, Dict[str, Any]]:
     return summary
 
 
-def score(ctx: EvalContext, questions: Sequence[EvalQuestion]) -> Tuple[List[ScoredItem], Dict[str, Dict[str, Any]]]:
-    rows = load_labels()
+def score(
+    ctx: EvalContext, questions: Sequence[EvalQuestion], cal: CalibrationSet, replicas: int = 2
+) -> Tuple[List[ScoredItem], Dict[str, Any]]:
+    rows = load_labels(cal.labels_path)
     problems = label_problems(rows)
     if problems:
         raise SystemExit("labels are incomplete or invalid:\n  " + "\n  ".join(problems))
@@ -302,7 +402,8 @@ def score(ctx: EvalContext, questions: Sequence[EvalQuestion]) -> Tuple[List[Sco
         # Day 24: the same component-built material the runner's judge reads.
         material = judge_material(prepared.context.chunks, question.question)
         judged: List[Dict[str, str]] = []
-        for replica in (0, 1):
+        # Replicas 0 and 1 are the passes every earlier score made, so they come from the cache.
+        for replica in range(replicas):
             faith = ctx.judge.faithfulness(material, answer, replica=replica)
             relevance = ctx.judge.relevance(question.question, answer, replica=replica)
             judged.append({
@@ -310,25 +411,39 @@ def score(ctx: EvalContext, questions: Sequence[EvalQuestion]) -> Tuple[List[Sco
                 "relevance": relevance.label,
                 "citations": citations_label(faith),
             })
+        judge, agreement = combine(judged)
         items.append(ScoredItem(
             id=row.id, type=question.type, grounding=prepared.grounding_level,
-            reference={d: str(getattr(row, d)) for d in DIMENSIONS}, judge=judged[0], judge_replica=judged[1],
+            reference={d: str(getattr(row, d)) for d in DIMENSIONS}, judge=judge, judge_replica=judged[1],
             code_fabricated_citations=check_citations(answer, prepared.context.chunks).fabricated,
+            replicas=judged if replicas >= MAJORITY_FROM else [], agreement=agreement,
         ))
-        logger.info("[%d/%d] %s judged twice", number, len(rows), row.id)
-    return items, summarize(items)
+        logger.info("[%d/%d] %s judged %d times", number, len(rows), row.id, replicas)
+    return items, summary_of(items)
 
 
 def _fmt(value: object) -> str:
     return "–" if value is None else f"{value:.2f}" if isinstance(value, float) else str(value)
 
 
+def _passes_cell(item: ScoredItem, dimension: str) -> str:
+    if item.replicas:
+        return " / ".join(p[dimension] for p in item.replicas) + f" → **{item.judge[dimension]}**"
+    return f"{item.judge[dimension]} / {item.judge_replica[dimension]}"
+
+
+def _passes_note(replicas: int) -> str:
+    if replicas < MAJORITY_FROM:
+        return "Each answer was judged twice (replica 0 = the verdict, replica 1 = the check) by"
+    return f"Each answer was judged {replicas} times, the judge's label being the majority of the passes, by"
+
+
 def render(items: Sequence[ScoredItem], summary: Dict[str, Dict[str, Any]], meta: Dict[str, Any]) -> str:
     lines = [
         f"# Judge calibration — {meta['judge']} — {meta['date']}",
         "",
-        f"{len(items)} answers from `{meta['generator']}` (mode `{meta['mode']}`), labelled blind (`{LABELS_PATH.name}`). "
-        f"**Reference labels: {meta['provenance']}.** Each answer was judged twice by `{meta['judge']}` (prompts {meta['prompts']}, temperature "
+        f"{len(items)} answers from `{meta['generator']}` (mode `{meta['mode']}`), labelled blind (`{meta['labels']}`). "
+        f"**Reference labels: {meta['provenance']}.** {_passes_note(meta.get('replicas', 2))} `{meta['judge']}` (prompts {meta['prompts']}, temperature "
         f"{meta['temperature']}). Commit `{meta['commit']}`. Generator and judge are the same model "
         "(gemini-2.5-flash-lite is not served to new projects), so the reference labels, from a different model "
         "family, are the only check on self-preference.",
@@ -349,6 +464,23 @@ def render(items: Sequence[ScoredItem], summary: Dict[str, Dict[str, Any]], meta
             f"{_fmt(jo['agreement'])} / {_fmt(jo['kappa'])} / {_fmt(jo['weighted_kappa'])} ({jo['weighted_n']}) | "
             f"**{'yes' if s['trusted'] else 'no'}** |"
         )
+    if "replicas" in summary:
+        block = summary["replicas"]
+        lines += [
+            "", f"## Replica agreement ({block['passes']} passes; judge = majority)", "",
+            "| Dimension | Unanimous | Majority only (split) | No majority |", "|---|---|---|---|",
+            *[
+                f"| {d} | {block[d]['unanimous']} | {block[d]['majority']} | {block[d]['no_majority']} |"
+                for d in DIMENSIONS
+            ],
+            "",
+            "Split answers (every pass, in replica order):",
+            "",
+            *(
+                [f"- {qid} — {d}: {passes}" for d in DIMENSIONS for qid, passes in block[d]["split"]]
+                or ["- none"]
+            ),
+        ]
     lines += ["", "## Label distributions — reference vs judge", ""]
     for dimension in DIMENSIONS:
         s = summary[dimension]
@@ -365,16 +497,20 @@ def render(items: Sequence[ScoredItem], summary: Dict[str, Dict[str, Any]], meta
             continue
         lines += ["| Id | Dimension | Reference | Judge |", "|---|---|---|---|"]
         lines += [f"| {qid} | {d} | {reference} | {judge} |" for d, (qid, reference, judge) in rows]
+    lines += ["", "## Known judge leans", ""]
+    lines += [f"- {lean}" for lean in KNOWN_LEANS]
+    # With every pass stored, show them all and the majority; otherwise Day 12's judge / replica.
+    passes = "pass 0 / pass 1 / … → majority" if any(i.replicas for i in items) else "judge / replica"
     lines += [
         "",
         "## Per answer",
         "",
-        "| Id | Type | Band | Faithfulness reference / judge / replica | Relevance reference / judge / replica | "
-        "Citations reference / judge / replica | Fabricated (code) |",
+        f"| Id | Type | Band | Faithfulness reference · {passes} | Relevance reference · {passes} | "
+        f"Citations reference · {passes} | Fabricated (code) |",
         "|---|---|---|---|---|---|---|",
     ]
     for i in items:
-        cells = [" / ".join((i.reference[d], i.judge[d], i.judge_replica[d])) for d in DIMENSIONS]
+        cells = [f"{i.reference[d]} · {_passes_cell(i, d)}" for d in DIMENSIONS]
         lines.append(f"| {i.id} | {i.type} | {i.grounding} | " + " | ".join(cells) + f" | {i.code_fabricated_citations} |")
     lines.append("")
     return "\n".join(lines)
@@ -445,14 +581,43 @@ def render_comparison(old: Dict[str, Any], new: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def summary_of(items: Sequence[ScoredItem]) -> Dict[str, Any]:
+    summary: Dict[str, Any] = dict(summarize(items))
+    if any(i.replicas for i in items):
+        summary["replicas"] = {"passes": len(items[0].replicas), **replica_block(items)}
+    return summary
+
+
+def rerender(json_path: Path) -> List[Path]:
+    """Re-summarize a score file from its stored labels and rewrite its JSON + Markdown: no key, no
+    corpus, no API call. For a fix to the summary or the report after the passes were paid for."""
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    items = [ScoredItem(**item) for item in payload["items"]]
+    summary = summary_of(items)
+    md_path = json_path.with_name(json_path.name.removesuffix(".json") + ".md")
+    json_path.write_text(json.dumps(
+        {"meta": payload["meta"], "summary": summary, "items": [asdict(i) for i in items]}, indent=2, ensure_ascii=False
+    ) + "\n", encoding="utf-8")
+    md_path.write_text(render(items, summary, payload["meta"]), encoding="utf-8")
+    return [json_path, md_path]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m eval.generation.calibrate")
-    parser.add_argument("step", choices=["sample", "score", "compare"])
-    parser.add_argument("files", nargs="*", type=Path, help="compare: the older and the newer score JSON")
+    parser.add_argument("step", choices=["sample", "score", "compare", "render"])
+    parser.add_argument(
+        "files", nargs="*", type=Path,
+        help="compare: the older and the newer score JSON; render: one score JSON to re-summarize and re-render",
+    )
     parser.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL)
     parser.add_argument("--faith-version", default=FAITHFULNESS_PROMPT_VERSION, choices=sorted(FAITHFULNESS_PROMPTS))
     parser.add_argument("--mode", default=DEFAULT_MODE)
     parser.add_argument("--provenance", default=DEFAULT_PROVENANCE, help="who made the reference labels, and how")
+    parser.add_argument("--set", dest="set_name", default="v1", choices=sorted(SETS), help="which calibration set")
+    parser.add_argument(
+        "--replicas", type=int, default=2, choices=range(2, 6), metavar="{2..5}",
+        help=f"judge passes per answer; from {MAJORITY_FROM} on, the judge's label is their majority",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -468,6 +633,14 @@ def main() -> None:
         logger.info("wrote %s", out)
         return
 
+    if args.step == "render":
+        if len(args.files) != 1:
+            raise SystemExit("render needs one score JSON")
+        for path in rerender(args.files[0]):
+            logger.info("wrote %s", path)
+        return
+
+    cal = SETS[args.set_name]
     assert_eval_key()
     client = build_gemini_client()
     questions = load_questions(DATASET)
@@ -478,9 +651,9 @@ def main() -> None:
             client, index_corpus(embeddings), cache, GENERATOR_MODEL, args.judge_model, args.mode, args.faith_version
         )
         if args.step == "sample":
-            sample(ctx, questions)
+            sample(ctx, questions, cal)
             return
-        items, summary = score(ctx, questions)
+        items, summary = score(ctx, questions, cal, args.replicas)
     except DailyQuotaExhausted as exc:
         raise SystemExit(f"{exc}; everything so far is cached — re-run after the reset") from exc
     finally:
@@ -492,10 +665,14 @@ def main() -> None:
         "date": date, "generator": GENERATOR_MODEL, "mode": args.mode, "judge": args.judge_model,
         "prompts": f"{args.faith_version}, {RELEVANCE_PROMPT_VERSION}", "faithfulness_version": args.faith_version,
         "temperature": TEMPERATURE_SETTING, "commit": _git_state()["commit"], "provenance": args.provenance,
+        "labels": cal.labels_path.name, "replicas": args.replicas,
     }
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     # Not Path.with_suffix: the ".5-flash-lite" in the model name would be taken for the extension.
-    stem = f"{date}-calibration-{args.judge_model}-{args.faith_version}"
+    # v1 keeps its Day 12 file names; a later set is named in the stem so it never overwrites them.
+    stem = f"{date}-calibration-{args.judge_model}-{args.faith_version}" + (
+        "" if cal.name == "v1" else f"-labels-{cal.name}"
+    ) + ("" if args.replicas == 2 else f"-r{args.replicas}")
     (RESULTS_DIR / f"{stem}.json").write_text(json.dumps(
         {"meta": meta, "summary": summary, "items": [asdict(i) for i in items]}, indent=2, ensure_ascii=False
     ) + "\n", encoding="utf-8")

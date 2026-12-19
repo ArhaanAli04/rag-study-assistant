@@ -273,6 +273,28 @@ At least 4 items come from questions the owner actually asked in local chats (lo
 sentence from a corpus page. The dataset test checks that no question shares a run of 8+ words with its
 labelled page.
 
+**Checkpoint 2 (drafted 2026-12-19, awaiting owner review):** local `rag` held 23 user messages and 6
+failed queries, read as text only through `docker exec` (most from the Day 24 live-check conversation on
+DL_Unit5_RNN.pdf). **13 of the 40 items** come from them (`source: owner_chat`), reworded where needed: gs-01–04,
+gs-07, gs-23–25, gs-29 (the Day 24 strict-refusal opinion turn), gs-33/34 and gs-38/39. One question
+("Which applications of RNNs are mentioned in the notes?") was left out: its slide's list is an image the
+upload doesn't OCR (Day 24 finding), so the item would test the parser, not the pipeline. `python -m eval.golden
+check` refuses any question, scripted reply or expected point sharing 8+ consecutive words with its labelled
+pages. It caught one on the first draft (gs-07), now reworded. The review sheet drops header / footer lines by
+shape (name / batch / roll-number blocks, college / department lines, the lecturer's "DR." footer), so nothing
+personal reaches it (test; 58 lines removed, 0 hits for the names in the generated sheet). The eval database's
+current index predates the single-doc project. The next eval run creates it (`index_corpus`); `check` and
+`sheet` need only page texts.
+
+**Owner review (2026-12-19), applied:** gs-09 recall and F1 split into separate points; gs-16 the 2016-block
+difficulty adjustment and the first-solver reward split (5 points); gs-18 rewritten to one fact per point,
+the first five of the ten challenges (awareness, cost, privacy, scalability, standards; the other five not
+scored, noted); gs-25 gets `retrieval_scored: false`. It is answered from the history, so the runner skips
+Hit / Recall / MRR for it, and the loader accepts the flag only on conversation items and only as a JSON
+boolean. gs-19: no change, a note that point 3's formula was rebuilt from garbled extracted text. **Watch
+gs-19's faithfulness verdict in the first golden run (Checkpoint 3).** The rest were accepted as drafted.
+`check`: 40 items, no problems (the gs-18 rewrite tripped the copy check once and was reworded).
+
 ### 12. Experiment traces and the Operations dashboard (owner addition 4)
 Checkpoint 4 checks whether experiment traces (Langfuse's experiment environment) appear in the Day 25
 Operations widgets (cost per day, latency, TTFT, error rate; `docs/runbooks/dashboards/`). If they do, the

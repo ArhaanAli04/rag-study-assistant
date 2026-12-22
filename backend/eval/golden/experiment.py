@@ -5,10 +5,10 @@
   scores against (points, labelled pages). The golden set is committed text, written from the eval corpus
   and reworded owner questions with nothing personal, so it may live in rag-dev.
 - `run_experiment`: each item runs through `evaluate_item` (the same code as a plain run) inside the
-  tracer's experiment, so its trace holds the served retrieval, the pipeline's spans, the generation on a
-  cache miss, the answer and every judge verdict; its scores are the item's metrics. The run still writes
-  the usual results JSON / Markdown. Everything in an experiment trace has the environment `sdk-experiment`,
-  which the Operations dashboard filters out (docs/runbooks/deploy.md, Dashboards).
+  tracer's experiment, so its trace holds the served retrieval, the pipeline's spans, the answer call on a
+  cache miss (`eval_generation`), the answer and every judge verdict; its scores are the item's metrics. The
+  run still writes the usual results JSON / Markdown. How the Operations dashboard keeps these traces out:
+  docs/runbooks/deploy.md, Dashboards (widgets can't filter on environment).
 - `plan`: the exact Gemini calls a run would make, from the caches, without making any.
 """
 import logging
@@ -164,7 +164,7 @@ def run_experiment(
 # Observations per item, counted on the Day 26 spike's trace and the spans this module adds:
 # experiment-item-run, experiment-item-task, served_retrieval + its 6 retrieval spans, answer, decomposition,
 # compression, judge, experiment-item-evaluation + its evaluator span; 8 per sub-query (retrieve, its 6
-# spans, parent_expansion); 3 judge spans per pass; 1 generation per uncached answer.
+# spans, parent_expansion); 3 judge spans per pass; 1 eval_generation per uncached answer.
 FIXED_OBSERVATIONS = 15
 PER_SUB_QUERY = 8
 PER_JUDGE_PASS = 3

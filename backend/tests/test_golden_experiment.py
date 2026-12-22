@@ -223,8 +223,11 @@ def test_the_trace_holds_the_answer_the_generation_and_every_verdict(tmp_path: P
     result = evaluate_item(ctx, _item())
     spans = _spans(tracer, exporter)
 
-    assert {"served_retrieval", "answer", "generation", "judge", "faithfulness", "relevance", "coverage"} <= set(spans)
-    assert spans["generation"].parent.span_id == spans["answer"].context.span_id
+    assert {"served_retrieval", "answer", "eval_generation", "judge", "faithfulness", "relevance", "coverage"} <= set(spans)
+    # Never the chat's "generation": the Operations TTFT widget selects that name, and widgets can't filter on
+    # environment, so the name is what keeps eval calls out of it.
+    assert "generation" not in spans
+    assert spans["eval_generation"].parent.span_id == spans["answer"].context.span_id
     for name in ("faithfulness", "relevance", "coverage"):
         assert spans[name].parent.span_id == spans["judge"].context.span_id
     assert "It was invented in 1997 and drops old state." in _text(spans["answer"])
@@ -232,7 +235,7 @@ def test_the_trace_holds_the_answer_the_generation_and_every_verdict(tmp_path: P
     assert "It was invented in 1997." in faith and "not_in_context" in faith and "0.5" in faith
     coverage = _text(spans["coverage"])
     assert "uses a sigmoid" in coverage and "missing" in coverage
-    assert spans["generation"].attributes["langfuse.observation.type"] == "generation"
+    assert spans["eval_generation"].attributes["langfuse.observation.type"] == "generation"  # usage kept for drill-down
     assert result.faithfulness == 0.5 and result.coverage == 0.5
 
 
@@ -254,7 +257,7 @@ def test_a_cached_answer_makes_no_call_and_no_generation_span(tmp_path: Path, ma
     assert generate_answer(ctx, {"current_user_text": "q"}, tracer) == "An answer."  # miss: one span
     assert generate_answer(ctx, {"current_user_text": "q"}, tracer) == "An answer."  # hit: none
     tracer.flush()
-    assert [s.name for s in exporter.get_finished_spans()].count("generation") == 1
+    assert [s.name for s in exporter.get_finished_spans()].count("eval_generation") == 1
 
 
 # ---------- scores, run name, plan ----------

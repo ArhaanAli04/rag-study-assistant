@@ -434,10 +434,15 @@ the run under the dataset with the id the SDK derived. Owner's UI check: dataset
 filter, Operations dashboard: all as described.
 
 **Dashboard (owner addition 4, decided).** The chat widgets already exclude experiment traces by trace name,
-feedback by score name; TTFT (`name = generation`) and cost per day (`type = GENERATION`) would count an
-experiment's generation span, so both carry `environment none of [sdk-experiment]` (not `= development`, so
-the files still import into rag-staging / rag-prod). Files edited by hand in the export format; runbook
-Dashboards section says why.
+feedback by score name. A first fix (b6fefe8) hand-wrote `environment none of [sdk-experiment]` into the TTFT
+and cost widget files; the owner found that **Langfuse widgets cannot filter on environment** (only the
+dashboard can, for all widgets), so it was reverted (the two files are byte-identical to before b6fefe8).
+Instead: the experiment's answer call is named `eval_generation`, so TTFT's `name = generation` never matches
+it (usage kept for the drill-down); cost per day (`type = GENERATION`) gets `trace name does not contain
+experiment-item`, applied by the owner in the UI and exported into the file. The dashboard-level environment
+filter is the manual fallback. rag-staging needs nothing: experiments never run there. Runbook Dashboards
+section updated. Lesson: a widget file is only ever exported, never hand-written in a format not seen in an
+export.
 
 **Step 2.** `core/tracing.py`: `sync_dataset` and `run_experiment` on the `Tracer` protocol (no-op tracer:
 runs the task locally, syncs nothing; Langfuse: `guarded`, fail closed to a local untraced run of whatever
@@ -446,7 +451,7 @@ items after it aren't started). No new dependency, no new catch-all (`except Bas
 re-raises). The request path is unchanged: `git diff backend/app` is one file, additions only plus the
 `typing` import line, and nothing in `app/` calls the new methods. Drill-down (owner): the item trace has
 `served_retrieval` (pages, hit), `answer` (the pipeline's spans, the answer text, grounding, confidence,
-cached or not; a cache miss adds a `generation` span with usage and time to first token, like the chat's),
+cached or not; a cache miss adds an `eval_generation` span with usage and time to first token),
 `judge` → `faithfulness` / `relevance` / `coverage` per pass with every claim and point verdict and its
 evidence, all text through `tracer.content()`; labels and scores stay visible with content off. Scores:
 confidence, grounding, hit/recall/MRR@5 (where scored), faithfulness, relevance, coverage (not negatives),

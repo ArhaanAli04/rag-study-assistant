@@ -17,14 +17,6 @@
       "operator": "=",
       "value": "GENERATION",
       "type": "string"
-    },
-    {
-      "column": "environment",
-      "operator": "none of",
-      "value": [
-        "sdk-experiment"
-      ],
-      "type": "stringOptions"
     }
   ],
   "chartType": "BAR_TIME_SERIES",
@@ -56,14 +48,6 @@
               "operator": "=",
               "value": "GENERATION",
               "type": "string"
-            },
-            {
-              "column": "environment",
-              "operator": "none of",
-              "value": [
-                "sdk-experiment"
-              ],
-              "type": "stringOptions"
             }
           ]
         }

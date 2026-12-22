@@ -394,13 +394,23 @@ file, in the same PR as anything that depends on it.
 | (built in) per prompt version | — | Prompts → a prompt → Metrics | latency, tokens, cost, scores per version | `chat-answer` lists v1 since the first sync |
 
 **Experiment traces stay out (Day 26).** `python -m eval.golden run --langfuse` records Langfuse experiments in
-`rag-dev`; every span of an experiment trace has the environment `sdk-experiment` (the SDK sets it on the
-item's spans and everything started inside them, whatever the client's own environment). The three chat
-widgets already exclude them by trace name (`chat`; experiment traces are `experiment-item-run`), and
-feedback by score name. TTFT and cost per day match any `generation` / any `GENERATION` observation, and an
-experiment's answer call is a generation span, so those two carry a second filter, **environment none of
-[`sdk-experiment`]**: eval spend and latency would otherwise mix into the dev numbers. It is "none of", not
-"= development", so the same files still import into `rag-staging` (environment `staging`) and `rag-prod`.
+`rag-dev` only. Their spans have the environment `sdk-experiment` (the SDK sets it on the item's spans and
+everything started inside them), but **a widget cannot filter on environment**: that filter exists only at
+the dashboard level, for all widgets at once. So each widget keeps experiment traces out with a column it
+does have:
+
+- the three chat widgets: trace name `chat` (experiment traces are named `experiment-item-run`);
+- user feedback: score name `user_feedback` (experiment scores are faithfulness, coverage, …);
+- TTFT: name `generation`. The experiment's answer call is named **`eval_generation`**
+  (`eval/generation/runner.py`, `EVAL_GENERATION_SPAN`), so it never matches; it stays a generation with
+  usage for the drill-down;
+- cost per day (type `GENERATION`, which `eval_generation` is): a second filter, **trace name does not
+  contain `experiment-item`** (added in the UI, exported into `generation-cost-per-day.json`).
+
+Manual fallback: the dashboard's own environment filter, set to exclude `sdk-experiment`, covers every widget
+at once; use it when reading rag-dev's numbers on a day an experiment ran, or if a new widget matches eval
+spans. **rag-staging (and rag-prod) need nothing**: experiments never run there, so the widget files import
+unchanged.
 
 A multi-query widget (the error rate) can be authored only in the UI or through Langfuse's MCP server, not
 its REST API (https://langfuse.com/docs/metrics/features/custom-dashboards); importing its exported file

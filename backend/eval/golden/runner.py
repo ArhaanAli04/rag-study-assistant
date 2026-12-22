@@ -153,7 +153,7 @@ def _coverage_trace(tracer: Tracer, points: Sequence[str], coverage: CoverageVer
 
 def evaluate_item(ctx: GoldenContext, item: GoldenItem) -> GoldenResult:
     """One item. With a Langfuse tracer the trace shows why a score is low (owner, Day 26): served_retrieval
-    (pages, hit), answer (the pipeline's spans, the generation on a cache miss, the answer text) and judge
+    (pages, hit), answer (the pipeline's spans, eval_generation on a cache miss, the answer text) and judge
     (each pass's verdict per claim and per point), content through tracer.content()."""
     tracer = ctx.tracer
     service = ctx.eval.retrieval_service

@@ -34,6 +34,8 @@ from eval.retrieval.metrics import PageKey
 logger = logging.getLogger("eval.retrieval")
 
 RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
+# The same folder as a path from backend/ (the evals' working directory), for git pathspecs.
+RESULTS_SUBDIR = "eval/results"
 WEB_FLAT_SCORE = 0.5  # what hybrid_retrieve assigns every web chunk
 
 EvidenceStatus = Literal["no_evidence", "not_retrieved", "survived", "truncated", "dropped"]
@@ -291,9 +293,11 @@ def _git_state() -> Dict[str, Any]:
             ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True
         ).stdout.strip()
         # eval/ too: Day 12's runs used an uncommitted judge prompt while app/ was clean, so their
-        # headers named a commit that didn't hold the code that produced them.
+        # headers named a commit that didn't hold the code that produced them. Not eval/results/: that is
+        # the runs' own output, and a report written by one run made the next look dirty (Day 26).
         dirty = bool(subprocess.run(
-            ["git", "status", "--porcelain", "--", "app", "eval"], capture_output=True, text=True, check=True
+            ["git", "status", "--porcelain", "--", "app", "eval", f":(exclude){RESULTS_SUBDIR}"],
+            capture_output=True, text=True, check=True,
         ).stdout.strip())
     except (OSError, subprocess.CalledProcessError):
         return {"commit": "unknown", "dirty": None}

@@ -401,16 +401,24 @@ does have:
 
 - the three chat widgets: trace name `chat` (experiment traces are named `experiment-item-run`);
 - user feedback: score name `user_feedback` (experiment scores are faithfulness, coverage, …);
-- TTFT: name `generation`. The experiment's answer call is named **`eval_generation`**
-  (`eval/generation/runner.py`, `EVAL_GENERATION_SPAN`), so it never matches; it stays a generation with
-  usage for the drill-down;
-- cost per day (type `GENERATION`, which `eval_generation` is): a second filter, **trace name does not
-  contain `experiment-item`** (added in the UI, exported into `generation-cost-per-day.json`).
+- TTFT (name `generation`) and cost per day (type `GENERATION`): an experiment trace holds **no generation at
+  all**. Its answer call is a plain span named **`eval_generation`** (`eval/generation/runner.py`,
+  `EVAL_GENERATION_SPAN`) with the model, token counts and milliseconds to the first token in its metadata,
+  for the drill-down; the judge calls are evaluator spans. Neither widget changes (the widget editor's
+  "Where" box has no trace-name filter either), and `test_golden_experiment.py` fails if a generation-type
+  observation ever appears in an experiment trace.
+
+One exception: the first `vector_only` experiment (`vector_only-f807864-dirty`, 2026-12-22 18:13–18:31 UTC)
+recorded its 37 answer calls as generations, so they are in rag-dev's cost chart for 2026-12-22 / 23 (notional,
+accepted).
+
+Experiment **scores** (faithfulness, coverage, hit_at_5, …) carry the client's environment (`development`),
+not `sdk-experiment`: the SDK sets the experiment environment on spans only. No dashboard widget reads them
+(feedback selects `user_feedback`).
 
 Manual fallback: the dashboard's own environment filter, set to exclude `sdk-experiment`, covers every widget
-at once; use it when reading rag-dev's numbers on a day an experiment ran, or if a new widget matches eval
-spans. **rag-staging (and rag-prod) need nothing**: experiments never run there, so the widget files import
-unchanged.
+at once; use it if a new widget would match eval spans. **rag-staging (and rag-prod) need nothing**:
+experiments never run there, so the widget files import unchanged.
 
 A multi-query widget (the error rate) can be authored only in the UI or through Langfuse's MCP server, not
 its REST API (https://langfuse.com/docs/metrics/features/custom-dashboards); importing its exported file

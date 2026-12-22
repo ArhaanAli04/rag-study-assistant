@@ -437,12 +437,17 @@ filter, Operations dashboard: all as described.
 feedback by score name. A first fix (b6fefe8) hand-wrote `environment none of [sdk-experiment]` into the TTFT
 and cost widget files; the owner found that **Langfuse widgets cannot filter on environment** (only the
 dashboard can, for all widgets), so it was reverted (the two files are byte-identical to before b6fefe8).
-Instead: the experiment's answer call is named `eval_generation`, so TTFT's `name = generation` never matches
-it (usage kept for the drill-down); cost per day (`type = GENERATION`) gets `trace name does not contain
-experiment-item`, applied by the owner in the UI and exported into the file. The dashboard-level environment
-filter is the manual fallback. rag-staging needs nothing: experiments never run there. Runbook Dashboards
-section updated. Lesson: a widget file is only ever exported, never hand-written in a format not seen in an
-export.
+Second attempt (f807864): the answer span renamed `eval_generation` for TTFT, and a "trace name does not contain
+experiment-item" filter planned for cost; the owner found the widget editor has only a query-style "Where" box
+and no trace-name filter. Final (this follow-up): **the experiment's answer call is a plain span**
+`eval_generation`, with model, token counts and milliseconds to the first token in its metadata, so an
+experiment trace holds no generation and neither TTFT (`name = generation`) nor cost (`type = GENERATION`)
+counts it; both widget files stay as exported, and a test fails if a generation-type observation appears in
+an experiment trace. Accepted exception: `vector_only-f807864-dirty` (2026-12-22 18:13–18:31 UTC) recorded its
+37 answer calls as generations, so they are in rag-dev's cost chart for 2026-12-22 / 23 (notional). The
+dashboard-level environment filter is the manual fallback; rag-staging needs nothing (experiments never run
+there). Runbook Dashboards section updated. Lesson: keep eval traffic out of dashboards from the code side;
+a widget file is only ever replaced by an export.
 
 **Step 2.** `core/tracing.py`: `sync_dataset` and `run_experiment` on the `Tracer` protocol (no-op tracer:
 runs the task locally, syncs nothing; Langfuse: `guarded`, fail closed to a local untraced run of whatever
@@ -457,6 +462,39 @@ evidence, all text through `tracer.content()`; labels and scores stay visible wi
 confidence, grounding, hit/recall/MRR@5 (where scored), faithfulness, relevance, coverage (not negatives),
 comments with labels and counts only. Run name `{config}-{commit}[-dirty][-label]`. `python -m eval.golden
 plan` counts a run's Gemini calls and Langfuse units from the caches. Suite 808 → 819.
+
+**The two runs (owner, 2026-12-22 / 23, eval key, rag-dev, 1 judge pass: screening only).**
+
+| | `baseline-f807864` (43c7554399723c02) | `vector_only-f807864-dirty` (294b66b824ce67d3) |
+|---|---|---|
+| Gemini | 0 calls (160 cache hits) | 142 cache misses (37 answers + 105 verdicts), 124 judge API calls (19 retries) |
+| Hit@5 (31 scored) / Recall@5 / MRR@5 | 0.968 / 0.842 / 0.930 | 0.968 / **0.912** / **0.892** |
+| Grounding strict / loose / none | 22 / 16 / 2 | **30 / 10 / 0** |
+| Faithfulness, grounded / strict band | 0.965 / 0.980 | 0.947 / 0.966 |
+| Coverage (answerable) | 0.815 | 0.818 |
+| Full relevance (all) / refusals | 0.850 / 6 | 0.925 / 3 |
+| Citations valid / fabricated | 162 of 163 / 1 (gs-40) | 176 of 176 / 0 |
+| Confidence AUC / negatives s-l-n / on a threshold | 0.267 / 2-4-2 / 5 | **0.100** / 1-7-0 / 8 |
+| Absolute gate | pass | pass |
+
+- **Baseline reproduces Run A exactly** (all 160 lookups cached, every number equal): the experiment path
+  changed no result.
+- **vector_only** ran on f807864 unchanged: "-dirty" came from the baseline run's own report in eval/results/
+  (fixed: the dirty check now excludes eval/results/, with a test; not re-run).
+- **148 planned vs 142 misses:** three new vector_only answers came out word for word the same as baseline's
+  (gs-06, gs-29 strict refusals; gs-36), and the relevance and coverage prompts hold only question + answer,
+  so 3 × 2 verdicts hit the cache. The plan can't foresee an answer's text, so its count is an upper bound.
+- **Reading (one pass, no decision):** vector_only finds more of the labelled pages (Recall@5 +0.07) but ranks
+  the first one lower (MRR@5 −0.04; single_doc 0.875 → 0.708, opinion 0.75 → 0.50), as E4 found on
+  retrieval_v1. Its gains in relevance and refusals come from the **confidence band shift**, not retrieval:
+  gs-09 moved strict → loose and answered instead of refusing (coverage 0 → 0.80, faithfulness 0.33), gs-33
+  and gs-35 stopped refusing. Confidence is worse under vector_only (AUC 0.100, all 7 non-strict negatives
+  capped at exactly 30.0). Item-level faithfulness moves (gs-04 0.50 → 1.00, gs-28 1.00 → 0.67, gs-10
+  0.67 → 0.50) are within the judge spread Run B measured. Baseline stays the production config; the band
+  problems are Checkpoint 5's.
+- **Langfuse:** both experiments are linked to `golden_v1` (40 items each; 81 experiment traces counting the
+  spike); item scores arrived (grounding 80, hit_at_5 63 = 31 × 2 + the spike), filed under environment
+  `development` (the SDK gives scores the client's environment, not the experiment's).
 
 ## Plan
 

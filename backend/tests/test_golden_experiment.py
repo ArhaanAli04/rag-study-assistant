@@ -3,6 +3,7 @@ drill-down spans, its scores and the call plan — offline: fake Langfuse client
 scripted Gemini replies. The live nesting under run_experiment was checked once in rag-dev (brief, step 1)."""
 import json
 import logging
+import subprocess
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -29,6 +30,7 @@ from eval.generation.runner import generate_answer
 from eval.golden import experiment
 from eval.golden.runner import GoldenContext, evaluate_item
 from eval.retrieval.generate_questions import DailyQuotaExhausted
+from eval.retrieval.runner import _git_state
 from tests.test_generation_eval import FAITH_REPLY, RELEVANCE_REPLY, _context
 from tests.test_golden_runner import HISTORY, _coverage, _item, _stream, _StubCorpus
 
@@ -224,10 +226,16 @@ def test_the_trace_holds_the_answer_the_generation_and_every_verdict(tmp_path: P
     spans = _spans(tracer, exporter)
 
     assert {"served_retrieval", "answer", "eval_generation", "judge", "faithfulness", "relevance", "coverage"} <= set(spans)
-    # Never the chat's "generation": the Operations TTFT widget selects that name, and widgets can't filter on
-    # environment, so the name is what keeps eval calls out of it.
+    # No generation of any name: the Operations widgets select generations by name (TTFT) and by type (cost),
+    # and can't filter on environment, so an experiment trace holds none.
     assert "generation" not in spans
+    assert [s.name for s in spans.values() if s.attributes.get("langfuse.observation.type") == "generation"] == []
     assert spans["eval_generation"].parent.span_id == spans["answer"].context.span_id
+    answer_call = dict(spans["eval_generation"].attributes)
+    assert answer_call["langfuse.observation.type"] == "span"
+    assert {"langfuse.observation.metadata.model", "langfuse.observation.metadata.usage",
+            "langfuse.observation.metadata.first_token_ms"} <= set(answer_call)  # kept for the drill-down
+    assert "langfuse.observation.model.name" not in answer_call  # no model on a span: nothing to price
     for name in ("faithfulness", "relevance", "coverage"):
         assert spans[name].parent.span_id == spans["judge"].context.span_id
     assert "It was invented in 1997 and drops old state." in _text(spans["answer"])
@@ -235,7 +243,6 @@ def test_the_trace_holds_the_answer_the_generation_and_every_verdict(tmp_path: P
     assert "It was invented in 1997." in faith and "not_in_context" in faith and "0.5" in faith
     coverage = _text(spans["coverage"])
     assert "uses a sigmoid" in coverage and "missing" in coverage
-    assert spans["eval_generation"].attributes["langfuse.observation.type"] == "generation"  # usage kept for drill-down
     assert result.faithfulness == 0.5 and result.coverage == 0.5
 
 
@@ -261,6 +268,27 @@ def test_a_cached_answer_makes_no_call_and_no_generation_span(tmp_path: Path, ma
 
 
 # ---------- scores, run name, plan ----------
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=cwd, check=True,
+                   capture_output=True)
+
+
+def test_a_new_results_report_does_not_make_the_next_run_dirty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "app").mkdir()
+    (tmp_path / "eval" / "results").mkdir(parents=True)
+    (tmp_path / "app" / "x.py").write_text("x = 1\n", encoding="utf-8")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "init")
+    monkeypatch.chdir(tmp_path)
+
+    # The baseline run's report, uncommitted when vector_only started (Day 26): output, not code.
+    (tmp_path / "eval" / "results" / "2026-12-23-golden-baseline.md").write_text("report\n", encoding="utf-8")
+    assert _git_state()["dirty"] is False
+
+    (tmp_path / "eval" / "runner.py").write_text("changed = True\n", encoding="utf-8")
+    assert _git_state()["dirty"] is True
 
 def test_scores_carry_labels_and_counts_never_text(tmp_path: Path) -> None:
     _stream("It was invented in 1997 and drops old state.")

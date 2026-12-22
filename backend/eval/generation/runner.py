@@ -147,29 +147,33 @@ def cached_answer(ctx: EvalContext, prompt: Dict[str, Any]) -> Optional[str]:
     return None if cached is None else str(json.loads(cached)["answer"])
 
 
-# Not "generation" (the chat's name): the Operations dashboard's TTFT widget selects observations named
-# "generation", and a widget can't filter on environment, so the eval's answer calls are kept out by name.
+# The Operations dashboard selects generations by name (TTFT: "generation") and by type (cost: GENERATION), and
+# a Langfuse widget can't filter on environment. So the eval's answer call is a plain span with another name:
+# no widget counts it, and its tokens and timing are still in its metadata for the drill-down (owner, Day 26).
 EVAL_GENERATION_SPAN = "eval_generation"
 
 
 def _stream_traced(ctx: EvalContext, prompt: Dict[str, Any], tracer: Tracer, attempt: int) -> str:
-    """One streamed answer, as a generation span with usage and time to first token (drill-down only).
-    An API error is recorded on the span (its class) and re-raised."""
+    """One streamed answer as a plain span: model, token counts (or "unknown") and milliseconds to the first
+    token in its metadata. An API error is recorded on the span (its class) and re-raised."""
     usage = UsageSink()
     # Untraced (every eval but the golden experiment): nothing extra is read.
     prompt_metadata = ctx.llm_client.chat_prompt().span_metadata() if tracer.enabled else {}
+    started = time.monotonic()
+    first_token_ms: Optional[int] = None
     with tracer.span(
-        EVAL_GENERATION_SPAN, as_type="generation", model=ctx.llm_client.model_name, input=tracer.content(prompt),
-        metadata={**prompt_metadata, "attempt": attempt},
+        EVAL_GENERATION_SPAN, input=tracer.content(prompt),
+        metadata={**prompt_metadata, "model": ctx.llm_client.model_name, "attempt": attempt},
     ) as span:
         answer = ""
         try:
             for token in ctx.llm_client.stream_answer(prompt, usage=usage):
-                if not answer:
-                    span.update(completion_start_time=datetime.datetime.now(datetime.timezone.utc))
+                if first_token_ms is None:
+                    first_token_ms = round((time.monotonic() - started) * 1000)
                 answer += token
         finally:
-            span.update(**usage_span_fields(usage))
+            # Counts only, never zeros for unknown (the same metadata the chat's generations carry).
+            span.update(metadata={**usage_span_fields(usage)["metadata"], "first_token_ms": first_token_ms})
         span.update(output=tracer.content(answer), metadata={"answer_chars": len(answer)})
     return answer
 

@@ -26,6 +26,7 @@ from pathlib import Path
 from statistics import fmean
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from app.core.tracing import NOOP_TRACER, Tracer
 from app.generation.llm_client import judge_material
 from app.retrieval import confidence as confidence_scale
 from app.retrieval.context_assembly import RERANK_TOP_K
@@ -34,7 +35,14 @@ from app.retrieval.query_decomposer import QueryDecomposer
 from app.services.answer_preparation import prepare_answer
 from eval.generation import metrics
 from eval.generation.citations import check_citations, chunks_from_context_pages, citation_counts
-from eval.generation.judge import COVERAGE_PROMPT_VERSION, COVERAGE_TRUST, RELEVANCE_PROMPT_VERSION, JudgeFailure
+from eval.generation.judge import (
+    COVERAGE_PROMPT_VERSION,
+    COVERAGE_TRUST,
+    RELEVANCE_PROMPT_VERSION,
+    CoverageVerdict,
+    FaithfulnessVerdict,
+    JudgeFailure,
+)
 from eval.generation.runner import (
     GATE_CONTRADICTED_RATE_MAX,
     GATE_FULL_RELEVANCE_MIN,
@@ -120,23 +128,71 @@ class GoldenContext:
     eval: EvalContext
     corpus: IndexedCorpus
     config_name: str
+    # The Langfuse experiment's tracer (Day 26, `run --langfuse`); the retrieval service must be built with
+    # the same one, so its spans land in the item's trace. A plain run keeps the no-op.
+    tracer: Tracer = NOOP_TRACER
+
+
+def _faithfulness_trace(tracer: Tracer, faith: FaithfulnessVerdict) -> Dict[str, Any]:
+    return {
+        "output": tracer.content([c.model_dump() for c in faith.claims]),
+        "metadata": {"score": metrics.faithfulness_score(faith), "label": metrics.faithfulness_label(faith),
+                     "verdicts": [c.verdict for c in faith.claims]},
+    }
+
+
+def _coverage_trace(tracer: Tracer, points: Sequence[str], coverage: CoverageVerdict) -> Dict[str, Any]:
+    verdicts = [p.verdict for p in coverage.points]
+    return {
+        "output": tracer.content([
+            {"point": point, "verdict": p.verdict, "evidence": p.evidence} for point, p in zip(points, coverage.points)
+        ]),
+        "metadata": {"score": metrics.coverage_score(verdicts), "verdicts": verdicts},
+    }
 
 
 def evaluate_item(ctx: GoldenContext, item: GoldenItem) -> GoldenResult:
+    """One item. With a Langfuse tracer the trace shows why a score is low (owner, Day 26): served_retrieval
+    (pages, hit), answer (the pipeline's spans, the generation on a cache miss, the answer text) and judge
+    (each pass's verdict per claim and per point), content through tracer.content()."""
+    tracer = ctx.tracer
     service = ctx.eval.retrieval_service
     scope = ctx.corpus.scope(item.scope)
-    served = service.hybrid_retrieve(
-        item.question, user_id=ctx.eval.user_id, doc_version=0, scope=scope, top_k=SERVED_TOP_K, rerank_top_k=RERANK_TOP_K,
-    )
-    served_pages = [page_key(r) for r in served["results"]]
     relevant = item.relevant_keys
     scored = item.scores_retrieval
+    with tracer.span("served_retrieval", as_type="retriever", input=tracer.content(item.question)) as span:
+        served = service.hybrid_retrieve(
+            item.question, user_id=ctx.eval.user_id, doc_version=0, scope=scope, top_k=SERVED_TOP_K, rerank_top_k=RERANK_TOP_K,
+        )
+        served_pages = [page_key(r) for r in served["results"]]
+        span.update(
+            output=tracer.content([f"{f} p{p}" for f, p in served_pages]),
+            metadata={"scored": scored, "hit_at_5": retrieval_metrics.hit_at_k(served_pages, relevant, SERVED_TOP_K) if scored else None},
+        )
 
-    prepared = prepare_answer(
-        service, QueryDecomposer(), SimpleContextCompressor(), ctx.eval.llm_client,
-        query=item.question, user_id=ctx.eval.user_id, doc_version=0, top_k=SERVED_TOP_K,
-        mode=item.mode, recent_messages=item.recent_messages(), scope=scope, project_instructions=None,
-    )
+    with tracer.span("answer", as_type="chain", input=tracer.content(item.question)) as answer_span:
+        prepared = prepare_answer(
+            service, QueryDecomposer(), SimpleContextCompressor(), ctx.eval.llm_client,
+            query=item.question, user_id=ctx.eval.user_id, doc_version=0, top_k=SERVED_TOP_K,
+            mode=item.mode, recent_messages=item.recent_messages(), scope=scope, project_instructions=None,
+            tracer=tracer,
+        )
+        answer, generation_error = "", None
+        misses_before = ctx.eval.cache.misses
+        try:
+            # The answer cache keys on the mode, so each item's own mode gets its own entry.
+            answer = generate_answer(replace(ctx.eval, mode=item.mode), prepared.prompt, tracer)
+        except RuntimeError as exc:
+            if isinstance(exc, DailyQuotaExhausted):
+                raise
+            generation_error = f"generation: {exc}"
+        answer_span.update(
+            output=tracer.content(answer),
+            metadata={"grounding": prepared.grounding_level, "confidence": float(prepared.context.confidence),
+                      "mode": item.mode, "history_turns": len(item.history),
+                      "answer_cached": ctx.eval.cache.misses == misses_before},
+            **({"level": "ERROR", "status_message": "no answer"} if generation_error else {}),
+        )
     chunks = prepared.context.chunks
     context_keys = {page_key(c) for c in chunks} | {
         (c["metadata"].get("file_name", ""), c["metadata"].get("parent_page")) for c in chunks
@@ -151,35 +207,39 @@ def evaluate_item(ctx: GoldenContext, item: GoldenItem) -> GoldenResult:
         recall_at_5=retrieval_metrics.recall_at_k(served_pages, relevant, SERVED_TOP_K) if scored else None,
         mrr_at_5=retrieval_metrics.reciprocal_rank(served_pages, relevant, SERVED_TOP_K) if scored else None,
     )
-    try:
-        # The answer cache keys on the mode, so each item's own mode gets its own entry.
-        result.answer = generate_answer(replace(ctx.eval, mode=item.mode), prepared.prompt)
-    except RuntimeError as exc:
-        if isinstance(exc, DailyQuotaExhausted):
-            raise
-        result.error = f"generation: {exc}"
+    if generation_error is not None:
+        result.error = generation_error
         return result
+    result.answer = answer
 
     result.citations = citation_counts(check_citations(result.answer, chunks))
     judge = ctx.eval.judge
     material, question = faithfulness_material(item, chunks), judged_question(item)
-    try:
-        for replica in range(ctx.eval.replicas):
-            faith = judge.faithfulness(material, result.answer, replica=replica)
-            relevance = judge.relevance(question, result.answer, replica=replica)
-            coverage = judge.coverage(question, item.expected_points, result.answer, replica=replica)
-            if replica == 0:
-                result.claims = [c.model_dump() for c in faith.claims]
-                result.point_evidence = [p.evidence for p in coverage.points]
-            result.faithfulness_replicas.append(metrics.faithfulness_score(faith))
-            result.faithfulness_labels.append(metrics.faithfulness_label(faith))
-            result.relevance_labels.append(relevance.label)
-            verdicts = [p.verdict for p in coverage.points]
-            result.point_verdicts.append(verdicts)
-            result.coverage_replicas.append(metrics.coverage_score(verdicts))
-    except JudgeFailure as exc:
-        result.error = f"judge: {exc}"
-        return result
+    with tracer.span("judge", metadata={"passes": ctx.eval.replicas, "citations": result.citations}) as judge_span:
+        try:
+            for replica in range(ctx.eval.replicas):
+                with tracer.span("faithfulness", as_type="evaluator", metadata={"pass": replica}) as span:
+                    faith = judge.faithfulness(material, result.answer, replica=replica)
+                    span.update(**_faithfulness_trace(tracer, faith))
+                with tracer.span("relevance", as_type="evaluator", metadata={"pass": replica}) as span:
+                    relevance = judge.relevance(question, result.answer, replica=replica)
+                    span.update(output=tracer.content(relevance.reason), metadata={"label": relevance.label})
+                with tracer.span("coverage", as_type="evaluator", metadata={"pass": replica}) as span:
+                    coverage = judge.coverage(question, item.expected_points, result.answer, replica=replica)
+                    span.update(**_coverage_trace(tracer, item.expected_points, coverage))
+                if replica == 0:
+                    result.claims = [c.model_dump() for c in faith.claims]
+                    result.point_evidence = [p.evidence for p in coverage.points]
+                result.faithfulness_replicas.append(metrics.faithfulness_score(faith))
+                result.faithfulness_labels.append(metrics.faithfulness_label(faith))
+                result.relevance_labels.append(relevance.label)
+                verdicts = [p.verdict for p in coverage.points]
+                result.point_verdicts.append(verdicts)
+                result.coverage_replicas.append(metrics.coverage_score(verdicts))
+        except JudgeFailure as exc:
+            judge_span.update(level="ERROR", status_message="JudgeFailure")
+            result.error = f"judge: {exc}"
+            return result
     result.faithfulness = metrics.median_of(result.faithfulness_replicas)
     result.coverage = metrics.median_of(result.coverage_replicas)
     result.relevance = (
@@ -330,11 +390,20 @@ def run(
         results.append(result)
         if on_item is not None:
             on_item(item, result)
-        logger.info(
-            "[%d/%d] %s %s %s hit@5=%s faith=%s cov=%s rel=%s%s", number, len(items), item.id, item.type,
-            result.grounding, result.hit_at_5, _fmt(result.faithfulness, 2), _fmt(result.coverage, 2),
-            result.relevance, f"  ERROR {result.error}" if result.error else "",
-        )
+        log_item(number, len(items), item, result)
+    return finish_run(ctx, results, complete, meta)
+
+
+def log_item(number: int, total: int, item: GoldenItem, result: GoldenResult) -> None:
+    logger.info(
+        "[%d/%d] %s %s %s hit@5=%s faith=%s cov=%s rel=%s%s", number, total, item.id, item.type,
+        result.grounding, result.hit_at_5, _fmt(result.faithfulness, 2), _fmt(result.coverage, 2),
+        result.relevance, f"  ERROR {result.error}" if result.error else "",
+    )
+
+
+def finish_run(ctx: GoldenContext, results: List[GoldenResult], complete: bool, meta: Dict[str, Any]) -> GoldenRun:
+    """The run's metadata and summary, the same for a plain run and a Langfuse experiment."""
     judge = ctx.eval.judge
     full_meta = {
         **meta,

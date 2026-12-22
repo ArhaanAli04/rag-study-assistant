@@ -420,6 +420,39 @@ Operations widgets (cost per day, latency, TTFT, error rate; `docs/runbooks/dash
 widgets get an environment filter (`development`), or the brief says why it doesn't matter. Either way it is
 noted in the runbook's dashboard section.
 
+### Checkpoint 4 — Langfuse dataset and experiments
+
+**Step 1, the nesting spike (2026-12-22, owner-approved).** One item (gs-01) through `run_experiment` on the
+app's own Langfuse client, in rag-dev, on a throwaway dataset `golden-v1-spike` (its item deleted afterwards;
+the SDK cannot delete a dataset). 0 Gemini calls (answer and embeddings from the caches, a dummy key so a
+miss would fail), about 22 units. Result: every pipeline span (served retrieval, decomposition, retrieve and
+its 6 children, parent_expansion, compression) sat under `experiment-item-task` under `experiment-item-run`;
+all 20 spans had the environment **`sdk-experiment`**, though the client was built with `development` (the SDK
+propagates it to every span started inside the item); `langfuse_check --last-trace` with
+`LANGFUSE_ENVIRONMENT=development` found no trace, so dev views don't count it; the experiments API listed
+the run under the dataset with the id the SDK derived. Owner's UI check: dataset item → run, environment
+filter, Operations dashboard: all as described.
+
+**Dashboard (owner addition 4, decided).** The chat widgets already exclude experiment traces by trace name,
+feedback by score name; TTFT (`name = generation`) and cost per day (`type = GENERATION`) would count an
+experiment's generation span, so both carry `environment none of [sdk-experiment]` (not `= development`, so
+the files still import into rag-staging / rag-prod). Files edited by hand in the export format; runbook
+Dashboards section says why.
+
+**Step 2.** `core/tracing.py`: `sync_dataset` and `run_experiment` on the `Tracer` protocol (no-op tracer:
+runs the task locally, syncs nothing; Langfuse: `guarded`, fail closed to a local untraced run of whatever
+Langfuse didn't run; the first task exception, such as the daily quota, stops the run and propagates, and
+items after it aren't started). No new dependency, no new catch-all (`except BaseException: …; raise`
+re-raises). The request path is unchanged: `git diff backend/app` is one file, additions only plus the
+`typing` import line, and nothing in `app/` calls the new methods. Drill-down (owner): the item trace has
+`served_retrieval` (pages, hit), `answer` (the pipeline's spans, the answer text, grounding, confidence,
+cached or not; a cache miss adds a `generation` span with usage and time to first token, like the chat's),
+`judge` → `faithfulness` / `relevance` / `coverage` per pass with every claim and point verdict and its
+evidence, all text through `tracer.content()`; labels and scores stay visible with content off. Scores:
+confidence, grounding, hit/recall/MRR@5 (where scored), faithfulness, relevance, coverage (not negatives),
+comments with labels and counts only. Run name `{config}-{commit}[-dirty][-label]`. `python -m eval.golden
+plan` counts a run's Gemini calls and Langfuse units from the caches. Suite 808 → 819.
+
 ## Plan
 
 **Checkpoint 1 — Fresh calibration references (carried in), about 5 files**

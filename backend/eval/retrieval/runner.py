@@ -17,6 +17,7 @@ from pathlib import Path
 from statistics import fmean, quantiles
 from typing import Any, Dict, List, Literal, Optional, Sequence, Set
 
+from app.core.tracing import NOOP_TRACER, Tracer
 from app.db.scope import DocumentScope
 from app.retrieval import confidence as conf
 from app.retrieval.context_assembly import RERANK_TOP_K, AssembledContext, assemble_context
@@ -61,10 +62,14 @@ class MemoryWebCache:
         self._store[query] = results
 
 
-def build_retrieval_service(config: RetrievalConfig, corpus: IndexedCorpus) -> RetrievalService:
+def build_retrieval_service(
+    config: RetrievalConfig, corpus: IndexedCorpus, tracer: Tracer = NOOP_TRACER,
+) -> RetrievalService:
+    """``tracer``: only the golden Langfuse experiment passes one (Day 26); every other eval stays untraced."""
     return RetrievalService(
         embedding_service=corpus.embedding_service,
-        chunk_search=PgChunkSearch(corpus.session_factory),
+        chunk_search=PgChunkSearch(corpus.session_factory, tracer),
+        tracer=tracer,
         query_cache=NoQueryCache(),
         web_cache=MemoryWebCache(),
         web_search_enabled=config.web_search_enabled,

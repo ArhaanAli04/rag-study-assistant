@@ -216,34 +216,62 @@ class Judge:
         self.faithfulness_version = faithfulness_version
         self.api_calls = 0
 
+    def _faithfulness_prompt(self, material: str, answer: str) -> str:
+        return FAITHFULNESS_PROMPTS[self.faithfulness_version].format(max_claims=MAX_CLAIMS, material=material, answer=answer)
+
+    @staticmethod
+    def _relevance_prompt(question: str, answer: str) -> str:
+        return RELEVANCE_PROMPT.format(question=question, answer=answer)
+
+    @staticmethod
+    def _coverage_prompt(question: str, points: Sequence[str], answer: str) -> str:
+        numbered = "\n".join(f"{n}. {point}" for n, point in enumerate(points, start=1))
+        return COVERAGE_PROMPT.format(question=question, points=numbered, answer=answer)
+
     def faithfulness(self, material: str, answer: str, replica: int = 0) -> FaithfulnessVerdict:
-        template = FAITHFULNESS_PROMPTS[self.faithfulness_version]
-        prompt = template.format(max_claims=MAX_CLAIMS, material=material, answer=answer)
+        prompt = self._faithfulness_prompt(material, answer)
         return self._judge(FaithfulnessVerdict, "faithfulness", self.faithfulness_version, prompt, replica)
 
     def relevance(self, question: str, answer: str, replica: int = 0) -> RelevanceVerdict:
-        prompt = RELEVANCE_PROMPT.format(question=question, answer=answer)
+        prompt = self._relevance_prompt(question, answer)
         return self._judge(RelevanceVerdict, "relevance", RELEVANCE_PROMPT_VERSION, prompt, replica)
 
     def coverage(self, question: str, points: Sequence[str], answer: str, replica: int = 0) -> CoverageVerdict:
         """Per expected point, present / partial / missing in the answer (cov-v1). The verdict is sorted
         by point index and always has exactly one entry per point."""
-        numbered = "\n".join(f"{n}. {point}" for n, point in enumerate(points, start=1))
-        prompt = COVERAGE_PROMPT.format(question=question, points=numbered, answer=answer)
+        prompt = self._coverage_prompt(question, points, answer)
         verdict = self._judge(
             CoverageVerdict, "coverage", COVERAGE_PROMPT_VERSION, prompt, replica,
             check=lambda v: coverage_problem(v, len(points)),
         )
         return CoverageVerdict(points=sorted(verdict.points, key=lambda p: p.index))
 
+    def uncached_calls(
+        self, *, material: str, question: str, points: Sequence[str], answer: str, replicas: int,
+    ) -> int:
+        """How many of this answer's faithfulness / relevance / coverage verdicts (× replicas) are not cached:
+        the judge calls a run would make, before retries (Day 26, the golden `plan` step). Makes no call."""
+        requests = (
+            ("faithfulness", self.faithfulness_version, self._faithfulness_prompt(material, answer)),
+            ("relevance", RELEVANCE_PROMPT_VERSION, self._relevance_prompt(question, answer)),
+            ("coverage", COVERAGE_PROMPT_VERSION, self._coverage_prompt(question, points, answer)),
+        )
+        return sum(
+            1 for replica in range(replicas) for kind, version, prompt in requests
+            if self.cache.get(self._key(kind, version, prompt, replica)) is None
+        )
+
+    def _key(self, kind: str, version: str, prompt: str, replica: int) -> str:
+        return cache_key({
+            "kind": kind, "model": self.model, "version": version, "replica": replica,
+            "temperature": TEMPERATURE_SETTING, "prompt": prompt,
+        })
+
     def _judge(
         self, schema: Type[VerdictT], kind: str, version: str, prompt: str, replica: int,
         check: Optional[Callable[[VerdictT], Optional[str]]] = None,
     ) -> VerdictT:
-        key = cache_key({
-            "kind": kind, "model": self.model, "version": version, "replica": replica,
-            "temperature": TEMPERATURE_SETTING, "prompt": prompt,
-        })
+        key = self._key(kind, version, prompt, replica)
         cached = self.cache.get(key)
         if cached is not None:
             return schema.model_validate_json(cached)

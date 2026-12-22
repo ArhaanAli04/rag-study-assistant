@@ -10,6 +10,7 @@ import httpx
 import pytest
 from google.genai import errors as genai_errors
 
+from app.core.tracing import UsageSink
 from app.generation.llm_client import INSTRUCTIONS_OPEN, LLMClient, format_context, judge_material
 from eval.generation import calibrate, metrics
 from eval.generation import judge as judge_module
@@ -510,7 +511,7 @@ class _FailingLLM:
         self.answer = answer
         self.calls = 0
 
-    def stream_answer(self, prompt: Dict[str, Any]) -> Iterator[str]:
+    def stream_answer(self, prompt: Dict[str, Any], usage: Optional[UsageSink] = None) -> Iterator[str]:
         self.calls += 1
         if self.errors:
             raise RuntimeError(f"Streaming LLM call failed: {self.errors.pop(0)}")

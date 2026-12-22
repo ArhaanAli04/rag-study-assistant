@@ -21,6 +21,14 @@
       "operator": "=",
       "value": "generation",
       "type": "string"
+    },
+    {
+      "column": "environment",
+      "operator": "none of",
+      "value": [
+        "sdk-experiment"
+      ],
+      "type": "stringOptions"
     }
   ],
   "chartType": "LINE_TIME_SERIES",
@@ -58,6 +66,14 @@
               "operator": "=",
               "value": "generation",
               "type": "string"
+            },
+            {
+              "column": "environment",
+              "operator": "none of",
+              "value": [
+                "sdk-experiment"
+              ],
+              "type": "stringOptions"
             }
           ]
         }

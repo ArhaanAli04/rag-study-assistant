@@ -3,6 +3,11 @@
 python -m eval.golden sheet      the owner's review sheet: datasets/golden_v1.sheet.md (gitignored)
 python -m eval.golden run --config baseline [--replicas N] [--ids gs-01,gs-02] [--label …] [--force]
                                  answer and judge the set: results/{date}-golden-{config}[-label].{json,md}
+python -m eval.golden run --langfuse …   the same run, also synced to the rag-dev dataset golden_v1 and recorded
+                                 as a Langfuse experiment `{config}-{commit}[-label]` (keys from .env)
+python -m eval.golden plan --config … [--replicas N] [--ids …]
+                                 the Gemini calls and Langfuse units a run would cost, from the caches (no call)
+python -m eval.golden sync       upsert the dataset into this shell's Langfuse project (no Gemini key needed)
 python -m eval.golden render <results.json>    re-aggregate and re-render a run from its stored passes (no calls)
 python -m eval.golden spotcheck <results.json>
                                  the owner's cov-v1 spot check: 10 items with every point's verdicts and the
@@ -22,10 +27,13 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Sequence
 
+from app.core.config import settings
 from app.core.gemini import build_gemini_client
+from app.core.tracing import NOOP_TRACER, Tracer, build_tracer
 from eval.generation.answer_cache import ResultCache
 from eval.generation.judge import DEFAULT_JUDGE_MODEL
 from eval.generation.runner import build_context
+from eval.golden import experiment
 from eval.golden.dataset import DEFAULT_PATH, GoldenItem, load_items, problems_against_corpus
 from eval.golden.runner import GoldenContext, judged_question, rerender, result_paths, run, write_results
 from eval.retrieval.configs import CONFIGS
@@ -154,37 +162,89 @@ def render_spotcheck(results_name: str, chosen: Sequence[Dict[str, Any]], items:
     return "\n".join(lines)
 
 
-def run_step(args: argparse.Namespace, items: List[GoldenItem]) -> None:
-    if args.ids:
-        wanted = [i.strip() for i in args.ids.split(",") if i.strip()]
-        by_id = {i.id: i for i in items}
-        missing = [i for i in wanted if i not in by_id]
-        if missing:
-            raise SystemExit(f"unknown item ids: {', '.join(missing)}")
-        items = [by_id[i] for i in wanted]
-    if not args.force:
+def selected(args: argparse.Namespace, items: List[GoldenItem]) -> List[GoldenItem]:
+    if not args.ids:
+        return items
+    wanted = [i.strip() for i in args.ids.split(",") if i.strip()]
+    by_id = {i.id: i for i in items}
+    missing = [i for i in wanted if i not in by_id]
+    if missing:
+        raise SystemExit(f"unknown item ids: {', '.join(missing)}")
+    return [by_id[i] for i in wanted]
+
+
+def dataset_name(args: argparse.Namespace) -> str:
+    """The Langfuse dataset has the file's name: golden_v1.jsonl → golden_v1."""
+    return args.dataset.name.removesuffix(".jsonl")
+
+
+def langfuse_tracer() -> Tracer:
+    """rag-dev's tracer, from the Langfuse keys in .env (Settings). Refuses to go on without one: a
+    `--langfuse` run that silently recorded nothing would look like a finished experiment."""
+    tracer = build_tracer(settings)
+    if not tracer.enabled:
+        raise SystemExit("no Langfuse tracer (keys missing, or the client failed to build: see the log above)")
+    return tracer
+
+
+def sync_step(args: argparse.Namespace, items: List[GoldenItem]) -> None:
+    tracer = langfuse_tracer()
+    try:
+        synced = tracer.sync_dataset(dataset_name(args), description=experiment.DATASET_DESCRIPTION, records=experiment.records(items))
+    finally:
+        tracer.shutdown()
+    if synced != len(items):
+        raise SystemExit(f"synced {synced} of {len(items)} items to {dataset_name(args)} (see the warning above)")
+    logger.info("synced %d items to Langfuse dataset %s", synced, dataset_name(args))
+
+
+def live_step(args: argparse.Namespace, items: List[GoldenItem]) -> None:
+    """`run` (plain or `--langfuse`) and `plan`: the indexed corpus, the caches and the eval context."""
+    items = selected(args, items)
+    if args.step == "run" and not args.force:
         existing = [p for p in result_paths(RESULTS_DIR, datetime.date.today().isoformat(), args.config, args.label) if p.exists()]
         if existing:
             raise SystemExit(f"{', '.join(p.name for p in existing)} already exist; pass --label or --force")
 
     assert_eval_key()
+    tracer: Tracer = NOOP_TRACER
+    if args.step == "run" and args.langfuse:
+        tracer = langfuse_tracer()
     client = build_gemini_client()
     embeddings = CachedEmbeddingService(client, limiter=RateLimiter(EMBEDDING_RPM, EMBEDDING_TPM))
     cache = ResultCache()
+    report = None
     try:
         corpus = index_corpus(embeddings)
         problems = problems_against_corpus(items, corpus.page_texts(), SINGLE_DOC_FILE)
         if problems:
             raise SystemExit("the golden set does not match the corpus:\n  " + "\n  ".join(problems))
         eval_ctx = build_context(
-            client, corpus, cache, args.model, args.judge_model, "quick", replicas=args.replicas, config_name=args.config,
+            client, corpus, cache, args.model, args.judge_model, "quick", replicas=args.replicas,
+            config_name=args.config, tracer=tracer,
         )
+        ctx = GoldenContext(eval_ctx, corpus, args.config, tracer)
+        if args.step == "plan":
+            p = experiment.plan(ctx, items)
+            logger.info(
+                "plan %s, %d item(s), %d judge pass(es): Gemini calls %d (answers %d + judge %d, before retries); "
+                "embedding API calls %d; with --langfuse about %d Langfuse units (%d traces + %d observations + "
+                "%d scores)", args.config, p.items, args.replicas, p.gemini_calls, p.answers, p.judge_calls,
+                embeddings.api_calls, p.langfuse_units, p.items, p.observations, p.scores,
+            )
+            return
         meta = {"dataset": {"path": args.dataset.name, "sha256": sha256_of(args.dataset), "items": len(items)}}
-        result = run(GoldenContext(eval_ctx, corpus, args.config), items, meta)
+        if args.langfuse:
+            if tracer.sync_dataset(dataset_name(args), description=experiment.DATASET_DESCRIPTION, records=experiment.records(items)) != len(items):
+                logger.warning("the dataset sync failed; items missing from it run untraced (listed below)")
+            result, report = experiment.run_experiment(ctx, tracer, items, meta, dataset_name(args), args.label)
+        else:
+            result = run(ctx, items, meta)
         result.meta["embedding_cache"] = {"hits": embeddings.hits, "api_calls": embeddings.api_calls}
     finally:
         embeddings.close()
         cache.close()
+        tracer.shutdown()
     for path in write_results(result, RESULTS_DIR, args.label):
         logger.info("wrote %s", path)
     logger.info(
@@ -192,13 +252,17 @@ def run_step(args: argparse.Namespace, items: List[GoldenItem]) -> None:
         "embedding API calls %d", result.meta["judge"]["api_calls"], result.meta["cache"]["misses"],
         result.meta["embedding_cache"]["api_calls"],
     )
+    if report is not None:
+        logger.info("Langfuse experiment %s (id %s)", result.meta["langfuse"]["run_name"], report.experiment_id)
+        if report.unlinked:
+            logger.warning("ran but not recorded in Langfuse: %s", ", ".join(report.unlinked))
     if not result.complete:
         raise SystemExit(2)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m eval.golden", description="Golden eval set (E3)")
-    parser.add_argument("step", choices=["check", "sheet", "run", "spotcheck", "render"])
+    parser.add_argument("step", choices=["check", "sheet", "run", "plan", "sync", "spotcheck", "render"])
     parser.add_argument("results", nargs="?", type=Path, help="spotcheck / render: the run's results JSON")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_PATH)
     parser.add_argument("--config", default="baseline", choices=sorted(c for c in CONFIGS if c != "web"))
@@ -208,6 +272,10 @@ def main() -> None:
     parser.add_argument("--ids", help="comma-separated item ids, in this order")
     parser.add_argument("--label", help="suffix for the result files")
     parser.add_argument("--force", action="store_true", help="overwrite today's results for this config/label")
+    parser.add_argument(
+        "--langfuse", action="store_true",
+        help="run: sync the dataset to this shell's Langfuse project (rag-dev) and record the run as an experiment",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -218,8 +286,11 @@ def main() -> None:
             logger.info("wrote %s", path)
         return
     items = load_items(args.dataset)
-    if args.step == "run":
-        run_step(args, items)
+    if args.step in ("run", "plan"):
+        live_step(args, items)
+        return
+    if args.step == "sync":
+        sync_step(args, items)
         return
     if args.step == "spotcheck":
         if args.results is None:

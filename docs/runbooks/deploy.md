@@ -393,6 +393,15 @@ file, in the same PR as anything that depends on it.
 | User feedback: average & count per day | `user-feedback.json` | scores (numeric view) named `user_feedback` | average (1 = up, 0 = down) and count per day; line | read the ratio with its count: on 2026-12-15 the average was 0 with n = 1 |
 | (built in) per prompt version | — | Prompts → a prompt → Metrics | latency, tokens, cost, scores per version | `chat-answer` lists v1 since the first sync |
 
+**Experiment traces stay out (Day 26).** `python -m eval.golden run --langfuse` records Langfuse experiments in
+`rag-dev`; every span of an experiment trace has the environment `sdk-experiment` (the SDK sets it on the
+item's spans and everything started inside them, whatever the client's own environment). The three chat
+widgets already exclude them by trace name (`chat`; experiment traces are `experiment-item-run`), and
+feedback by score name. TTFT and cost per day match any `generation` / any `GENERATION` observation, and an
+experiment's answer call is a generation span, so those two carry a second filter, **environment none of
+[`sdk-experiment`]**: eval spend and latency would otherwise mix into the dev numbers. It is "none of", not
+"= development", so the same files still import into `rag-staging` (environment `staging`) and `rag-prod`.
+
 A multi-query widget (the error rate) can be authored only in the UI or through Langfuse's MCP server, not
 its REST API (https://langfuse.com/docs/metrics/features/custom-dashboards); importing its exported file
 works.

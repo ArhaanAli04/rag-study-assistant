@@ -25,7 +25,7 @@ import re
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, Callable, ContextManager, Dict, Iterator, List, Literal, Optional, Protocol, Set, Tuple, TypeVar
+from typing import Any, Callable, ContextManager, Dict, Iterator, List, Literal, Optional, Protocol, Sequence, Set, Tuple, TypeVar
 
 from langfuse import Langfuse, is_langfuse_span, propagate_attributes
 from langfuse.api import NotFoundError
@@ -357,6 +357,57 @@ class FetchedPrompt:
     link: Any
 
 
+# --- datasets and experiments (Day 26, E3) -----------------------------------------------------------
+# Used by the golden eval only (eval/golden/experiment.py); nothing on the app's request path calls them.
+
+# Every synced item carries its own id in its metadata, so an evaluator (which the SDK hands the item's
+# metadata, not the item) can find the scores its task computed.
+ITEM_ID_KEY = "item_id"
+
+
+@dataclass(frozen=True)
+class DatasetRecord:
+    """One dataset item as synced: ``id`` is stable (the golden id), so a re-sync updates, never duplicates."""
+
+    id: str
+    input: Any
+    expected_output: Any
+    metadata: Dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ItemScore:
+    name: str
+    value: float | str
+    data_type: ScoreDataType
+    comment: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ItemOutcome:
+    """What one task run returns: the trace's output (content-switched by the tracer) and its scores."""
+
+    output: Any
+    scores: List[ItemScore]
+
+
+@dataclass(frozen=True)
+class ExperimentReport:
+    """``unlinked``: item ids that ran but were not recorded in Langfuse (tracing off, the item not in the
+    dataset, or the experiment call failed): their results are still the caller's, untraced."""
+
+    experiment_id: Optional[str]
+    url: Optional[str]
+    unlinked: List[str]
+
+
+ExperimentTask = Callable[[str], ItemOutcome]
+
+
+class _SkippedAfterFailure(RuntimeError):
+    """An item not run because an earlier item's task raised (the experiment stops, as a local loop would)."""
+
+
 class Tracer(Protocol):
     capture_content: bool
     # True only for a working Langfuse tracer: a failed build falls back to the no-op, which reports off.
@@ -409,6 +460,30 @@ class Tracer(Protocol):
         HTTP call: only core/prompts.py's background threads call it), or why there is none. A missing
         prompt is an expected state before the first sync and logs nothing here; any other failure is
         logged once per process (``guarded``). core/prompts.py reports each prompt's outage once."""
+        ...
+
+    def sync_dataset(self, name: str, *, description: str, records: Sequence[DatasetRecord]) -> int:
+        """Create dataset ``name`` if needed and upsert ``records`` by id (Day 26). Returns how many were
+        synced: 0 with tracing off or after a failure (``guarded``, warned once)."""
+        ...
+
+    def run_experiment(
+        self,
+        *,
+        dataset: str,
+        run_name: str,
+        description: str,
+        metadata: Dict[str, str],
+        item_ids: Sequence[str],
+        task: ExperimentTask,
+    ) -> ExperimentReport:
+        """Run ``task`` once per item id, in order, one at a time (free-tier pacing), each as a Langfuse
+        experiment item of ``dataset`` with the task's scores (Day 26). The task's spans (``span``, same
+        client) nest under the item's ``experiment-item-run``, environment ``sdk-experiment``.
+
+        Fails closed: tracing off, an item missing from the dataset, or a failing experiment call runs the
+        remaining items locally, untraced (``unlinked``). The first exception a task raises stops the run
+        and propagates, as it would from a plain loop."""
         ...
 
     def flush(self) -> None: ...
@@ -510,6 +585,23 @@ class NoopTracer:
 
     def fetch_prompt(self, name: str, *, label: str) -> "FetchedPrompt | PromptUnavailable":
         return PROMPT_TRACING_OFF
+
+    def sync_dataset(self, name: str, *, description: str, records: Sequence[DatasetRecord]) -> int:
+        return 0
+
+    def run_experiment(
+        self,
+        *,
+        dataset: str,
+        run_name: str,
+        description: str,
+        metadata: Dict[str, str],
+        item_ids: Sequence[str],
+        task: ExperimentTask,
+    ) -> ExperimentReport:
+        for item_id in item_ids:
+            task(item_id)
+        return ExperimentReport(experiment_id=None, url=None, unlinked=list(item_ids))
 
     def flush(self) -> None:
         return None
@@ -759,6 +851,84 @@ class LangfuseTracer:
             )
 
         return guarded("fetching a prompt", fetch, PROMPT_FETCH_ERROR)
+
+    def sync_dataset(self, name: str, *, description: str, records: Sequence[DatasetRecord]) -> int:
+        def sync() -> int:
+            try:
+                self._client.api.datasets.get(dataset_name=name)
+            except NotFoundError:
+                self._client.create_dataset(name=name, description=description)
+            for record in records:
+                # Upserts by id: a re-sync updates the item in place.
+                self._client.create_dataset_item(
+                    dataset_name=name, id=record.id, input=mask_payload(record.input),
+                    expected_output=mask_payload(record.expected_output),
+                    metadata=mask_payload({**record.metadata, ITEM_ID_KEY: record.id}),
+                )
+            return len(records)
+
+        return guarded("syncing a dataset", sync, 0)
+
+    def run_experiment(
+        self,
+        *,
+        dataset: str,
+        run_name: str,
+        description: str,
+        metadata: Dict[str, str],
+        item_ids: Sequence[str],
+        task: ExperimentTask,
+    ) -> ExperimentReport:
+        wanted = list(item_ids)
+        by_id: Dict[str, Any] = guarded(
+            "reading a dataset",
+            lambda: {item.id: item for item in self._client.get_dataset(dataset).items},
+            {},
+        )
+        linked = [by_id[i] for i in wanted if i in by_id]
+        done: Set[str] = set()
+        outcomes: Dict[str, ItemOutcome] = {}
+        # The first task exception, re-raised once the SDK returns: it catches every item's exception
+        # itself (logging it), so without this a daily-quota stop would quietly fail every later item.
+        raised: List[BaseException] = []
+
+        def sdk_task(*, item: Any, **_: Any) -> Any:
+            if raised:
+                raise _SkippedAfterFailure(f"not run: an earlier item failed ({type(raised[0]).__name__})")
+            try:
+                outcome = task(item.id)
+            except BaseException as exc:
+                raised.append(exc)
+                raise
+            done.add(item.id)
+            outcomes[item.id] = outcome
+            return self.content(outcome.output)
+
+        def sdk_scores(*, metadata: Any = None, **_: Any) -> List[Dict[str, Any]]:
+            outcome = outcomes.get((metadata or {}).get(ITEM_ID_KEY, ""))
+            if outcome is None:
+                return []
+            return [
+                _only_set(name=s.name, value=s.value, data_type=s.data_type, comment=s.comment)
+                for s in outcome.scores
+            ]
+
+        result = None
+        if linked:
+            result = guarded("running an experiment", lambda: self._client.run_experiment(
+                name=dataset, run_name=run_name, description=description, data=linked, task=sdk_task,
+                evaluators=[sdk_scores], max_concurrency=1, metadata=dict(metadata),
+            ), None)
+        if raised:
+            raise raised[0]
+        # Fail closed: whatever Langfuse did not run (not in the dataset, or the call failed) runs here.
+        unlinked = [i for i in wanted if i not in done]
+        for item_id in unlinked:
+            task(item_id)
+        return ExperimentReport(
+            experiment_id=getattr(result, "experiment_id", None), url=getattr(result, "experiment_url", None),
+            unlinked=unlinked,
+        )
 
     def flush(self) -> None:
         guarded("flush", self._client.flush, None)

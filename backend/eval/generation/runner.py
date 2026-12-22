@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from google import genai
 
 from app.core.prompts import ResolvedPrompt
+from app.core.tracing import NOOP_TRACER, Tracer, UsageSink, usage_span_fields
 from app.db.scope import DocumentScope
 from app.generation.llm_client import LLMClient, judge_material
 from app.generation.prompt_specs import REPO_PROMPTS
@@ -101,6 +102,7 @@ class QuestionResult:
 def build_context(
     client: genai.Client, corpus: IndexedCorpus, cache: ResultCache, model: str, judge_model: str, mode: str,
     faithfulness_version: str = FAITHFULNESS_PROMPT_VERSION, replicas: int = 1, config_name: str = "baseline",
+    tracer: Tracer = NOOP_TRACER,
 ) -> EvalContext:
     # One limiter per model: when the generator and the judge are the same model they share its
     # per-minute quota.
@@ -108,7 +110,7 @@ def build_context(
     for name in (model, judge_model):
         limiters.setdefault(name, RateLimiter(GENERATION_RPM))
     return EvalContext(
-        retrieval_service=build_retrieval_service(CONFIGS[config_name], corpus),
+        retrieval_service=build_retrieval_service(CONFIGS[config_name], corpus, tracer),
         # The repo copies, explicitly (Day 25): a result belongs to a commit, never to whatever a Langfuse
         # label points at on the day it ran.
         llm_client=LLMClient(client, model, prompts=REPO_PROMPTS),
@@ -132,12 +134,47 @@ def prepare(ctx: EvalContext, question: EvalQuestion) -> PreparedAnswer:
     )
 
 
-def generate_answer(ctx: EvalContext, prompt: Dict[str, Any]) -> str:
-    """The streamed answer, joined. Cached by (model, mode, temperature setting, full prompt)."""
-    key = cache_key({
+def answer_key(ctx: EvalContext, prompt: Dict[str, Any]) -> str:
+    return cache_key({
         "kind": "answer", "model": ctx.llm_client.model_name, "mode": ctx.mode,
         "temperature": ANSWER_TEMPERATURE, "prompt": prompt,
     })
+
+
+def cached_answer(ctx: EvalContext, prompt: Dict[str, Any]) -> Optional[str]:
+    """The stored answer for this prompt, or None if a run would have to call Gemini (Day 26, `plan`)."""
+    cached = ctx.cache.get(answer_key(ctx, prompt))
+    return None if cached is None else str(json.loads(cached)["answer"])
+
+
+def _stream_traced(ctx: EvalContext, prompt: Dict[str, Any], tracer: Tracer, attempt: int) -> str:
+    """One streamed answer, as a generation span with usage and time to first token, like the chat's.
+    An API error is recorded on the span (its class) and re-raised."""
+    usage = UsageSink()
+    # Untraced (every eval but the golden experiment): nothing extra is read.
+    prompt_metadata = ctx.llm_client.chat_prompt().span_metadata() if tracer.enabled else {}
+    with tracer.span(
+        "generation", as_type="generation", model=ctx.llm_client.model_name, input=tracer.content(prompt),
+        metadata={**prompt_metadata, "attempt": attempt},
+    ) as span:
+        answer = ""
+        try:
+            for token in ctx.llm_client.stream_answer(prompt, usage=usage):
+                if not answer:
+                    span.update(completion_start_time=datetime.datetime.now(datetime.timezone.utc))
+                answer += token
+        finally:
+            span.update(**usage_span_fields(usage))
+        span.update(output=tracer.content(answer), metadata={"answer_chars": len(answer)})
+    return answer
+
+
+def generate_answer(ctx: EvalContext, prompt: Dict[str, Any], tracer: Tracer = NOOP_TRACER) -> str:
+    """The streamed answer, joined. Cached by (model, mode, temperature setting, full prompt).
+
+    ``tracer`` (Day 26): the golden experiment's, so a real call is a generation span in the item's trace;
+    a cache hit makes no call and no span."""
+    key = answer_key(ctx, prompt)
     cached = ctx.cache.get(key)
     if cached is not None:
         return str(json.loads(cached)["answer"])
@@ -147,7 +184,7 @@ def generate_answer(ctx: EvalContext, prompt: Dict[str, Any]) -> str:
         if ctx.generation_limiter is not None:
             ctx.generation_limiter.acquire()
         try:
-            answer = "".join(ctx.llm_client.stream_answer(prompt))
+            answer = _stream_traced(ctx, prompt, tracer, attempt)
         except RuntimeError as exc:
             # LLMClient wraps every API error in a RuntimeError; the quota id survives in its text.
             if "PerDay" in str(exc):

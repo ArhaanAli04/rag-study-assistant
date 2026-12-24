@@ -31,13 +31,13 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  a2abe49 (Day 25 checkpoint 4) on feature/day25-prompts-dashboards, PR #41 (draft into develop);
-              the close-out commit (owner-step results, hint wording, Outcome + this block) follows.
-              develop = ff0d90d (PR #40, Day 24, merged)
+Last commit:  the Day 26 close-out on feature/day26-e3-golden-set (PR #43 into develop, not merged yet; develop
+              = e14c927, the merge of PR #41, Day 25)
 Pushed:       master = v0.4.1 (tag v0.4.1 on f4bab39, release PR #38, 2026-12-10 UTC — the first release
-              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = d58b6e3. Production =
+              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = e14c927. Production =
               v0.4.1 (Day 22's release automation + rollback-tolerant startup on top of v0.4.0's projects);
-              Supabase rag and rag_staging both at c9988b86e73e
+              Supabase rag at c9988b86e73e, rag_staging at 7987fdd4542d (Day 24's add-only revision, migrated
+              by staging's deploy after PR #40)
 Deploys:      Production rag-study-assistant-api (Render free, Singapore, master, dashboard-managed):
               Auto-Deploy OFF since 2026-12-10 (Day 22 owner runbook step 3, after the Deploy Hook was confirmed
               and stored). It deploys only through release.yml (after CI on master: tag → Render deploy hook
@@ -51,12 +51,10 @@ Deploys:      Production rag-study-assistant-api (Render free, Singapore, master
               web search off, email login only (Google values are placeholders). Vercel: Preview →
               REACT_APP_API_URL = staging; Production + Development → production (until Day 21 every preview
               called production). Render PR Previews off
-Uncommitted:  Day 25 close-out, for /pre-commit + /ship commit: backend/app/core/prompts.py (label-aware
-              missing-prompt hint) + test, docs/runbooks/deploy.md (Dashboards as built, error rate per turn,
-              widget JSON), docs/briefs/day25.md (eval-key correction, owner-step results, Outcome), the O1
-              tracker row, posts 04 / 09, this file, and docs/runbooks/dashboards/*.json (the six Operations
-              widgets, untracked until the commit). Local rag (dev) holds throwaway smoke accounts (ids 37, 38) and the Day 24
-              live-check account (its Day 25 chats: one on DL_Unit5_RNN.pdf, the relabel-check chats)
+Uncommitted:  none. Local rag (dev) holds throwaway smoke accounts (ids 37, 38) and the Day 24 live-check
+              account (its Day 25 chats: one on DL_Unit5_RNN.pdf, the relabel-check chats). rag-dev Langfuse holds
+              dataset golden_v1 (40 items, 3 experiments) and an empty golden-v1-spike dataset (the SDK can't
+              delete one)
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
               Settings since Day 15), the v0.2.2 and v0.3.1 production dumps in backend/data/backups/, the Day 19 demo
               PDFs + generator in backend/data/demo/day19-live-check/;
@@ -162,8 +160,8 @@ Day 24:       Tokens, cost, cache-friendly prompts (CO4) + feedback scores — D
               Findings for Day 26: calibration labels stale since Day 15 (4 of 20), judge replica split, confidence
               heuristic (strict refusal on turn 10, off-topic at loose); ingestion: slide images in PDFs not OCR'd.
               Suite 577 → 657. Notes in docs/briefs/day24.md
-Day 25:       Prompt management, structured logs, dashboards (no tracker ID; notes on O1) — DONE on PR #41 (not
-              merged yet). core/prompts.py + generation/prompt_specs.py: the five prompts (chat-answer with turn
+Day 25:       Prompt management, structured logs, dashboards (no tracker ID; notes on O1) — DONE, PR #41 merged
+              as e14c927 (2026-12-15). core/prompts.py + generation/prompt_specs.py: the five prompts (chat-answer with turn
               rules in its config, topic-classifier, concept-extractor, quiz, quiz-project-rules) are Langfuse
               prompts; the repo copy is the source of truth and scripts/sync_prompts.py the only setter of
               `production` (committed text only; prints prompt, version, commit). Every service reads
@@ -180,12 +178,40 @@ Day 25:       Prompt management, structured logs, dashboards (no tracker ID; not
               with no restart; Operations dashboard (latency, TTFT, error rate per turn, by-level, cost,
               thumbs; definitions in docs/runbooks/dashboards/). Prompts
               byte-identical (32 frozen renderings; eval spot run 9/9 hits, 0 calls). Prompt fetches are not
-              units. Suite 657 → 768. Notes in docs/briefs/day25.md
-Next:         Merge PR #41 → after the merge: staging smoke PASS, sync rag-staging (hidden-prompt keys, runbook
-              "Prompts"), the Operations dashboard in rag-staging from docs/runbooks/dashboards/*.json (drop each
-              file onto the dashboard). Then Day 26 (golden set as a Langfuse dataset, E3). Render hours: last
-              scheduled look done 2026-12-15 — 4.93 / 750 h, pipeline 9 / 500 min, bandwidth 2 MB, no action,
-              staging stays (meter resets on the 1st). Open: B15 with B11 / B12
+              units. Suite 657 → 768. After the merge (owner, 2026-12-15): staging smoke 49576254258 PASSED on
+              e14c927 with tracing on (JSON logs; chat 52.2 s, 46.45 s of it topic tagging on a slow Gemini);
+              rag-staging synced (v1 ×5 from e14c927, keys via hidden prompts, removed), prompt links confirmed
+              on staging traces (topic-classifier v1, chat-answer v1); Operations dashboard imported from the six
+              files (error-rate widget empty = no errors); a manual smoke failed on a Gemini 503 → issue #42
+              opened, the next passed → #42 closed automatically. Notes in docs/briefs/day25.md
+Day 26:       Golden eval set as a Langfuse dataset (E3, golden half; In Progress until Day 27's CI gate) + the
+              confidence replacement (B2 Done) — PR #43, CI green, not merged yet (2026-12-19 … 2026-12-24).
+              Calibration v2 (fresh blind labels, owner-adjudicated: faithfulness 0.85, κ 0.72) → judge replicas:
+              3 passes, median / majority, for anything that decides something. eval/datasets/golden_v1.jsonl
+              (40 items: single / conversation / opinion / negative, 13 from owner chats), python -m eval.golden
+              check / run [--langfuse] / plan / render / spotcheck; cov-v1 coverage judge (owner spot check 0/30
+              wrong). Langfuse: dataset golden_v1 in rag-dev, experiments {config}-{commit}[-label]
+              (tracer.sync_dataset / run_experiment, fail closed); experiment traces hold no generation
+              (eval_generation is a plain span), so cost / TTFT widgets exclude them. Baseline Run B: grounded
+              faithfulness 0.983, coverage 0.815; vector_only screened, baseline stays. Confidence =
+              confidence.score_from_signals: 100 × min(P_full, P_cosine) from raw best cosine, best ts_rank_cd and
+              the top-1/top-5 cosine margin (logistic fits, eval/confidence_fit.py), 70 × P_cosine below 5 vector
+              candidates (never strict); thresholds 70 / 30 as probabilities; web chunks in the top 5 with documents
+              below loose → exactly 30 (WEB_ONLY_CONFIDENCE). AUC golden 0.267 → 0.967 (held out), retrieval_v1
+              0.328 → 0.976; off-topic strict 2 → 0; golden refusals 6 → 1 (gs-06, B16); generation gate (3 passes)
+              strict faithfulness 1.000, contradicted 0.005. Map "N% confident" tooltip. Web-search failures are now
+              caught exactly, logged and recorded (WebSearchClient turns every failure into a web-search error; the
+              web cache fails open). Coefficients provisional: re-fit on Day 28. Suite 768 → 855, frontend 154 →
+              159. Notes in docs/briefs/day26.md
+Next:         Merge PR #43, then Day 27 (CI eval gate, cache threshold; E3's second half). Day 26 finding: the
+              6 web negatives got no web chunk because Tavily's top 3 had nothing on the 6-domain allowlist (re-run:
+              searched, 0 errors, 0 usable chunks), so an off-topic question with no allowlisted page grounds none
+              and Decision 9 applies only when an allowlisted page reaches the top 5. Owner items: a live web-on
+              check of Decision 9 (an off-topic question with an allowlisted page in the top 5 grounds loose at
+              exactly 30) on the next staging / production web-on check; post-5 screenshots. B16 (strict refusal rule, gs-06) and C2
+              (gs-28 follow-ups) stay open. Stays on CO2 for a latency day: topic tagging blocks the answer (one
+              Gemini call, no timeout). Render hours: last scheduled look done 2026-12-15 — 4.93 / 750 h, pipeline 9 / 500 min,
+              bandwidth 2 MB, no action, staging stays (meter resets on the 1st). Open: B15 with B11 / B12
               on one day; doc_version per user (CO5); the silent scope miss in the semantic-cache log;
               manifest.json on previews (crossorigin="use-credentials"); staging's S3 key also reaches rag-prod
 Blockers:     none. Every `docker compose` command needs POSTGRES_PASSWORD and RAG_APP_PASSWORD in .env. Every
@@ -821,6 +847,9 @@ so a Gemini outage fails fast instead of stacking retries. State is per process.
 - **Skills** (`.claude/skills/`, user-invoked only): `/run-day <N>` reads Day N of `docs/timeline.md`, writes a brief to `docs/briefs/dayNN.md`, stops for approval, then implements checkpoint by checkpoint — the default way to start a day; `/run-item <ID>` does the same for a single tracker item outside the timeline; `/pre-commit` runs checks and reports, with no git writes; `/ship commit "day NN - …"` / `/ship merge` is the only skill that writes to git — commit + push + draft PR + watch CI, or merge a green PR into `develop` with a merge commit — with a safety scan (no `.env`, runtime data, `*.db` or secret-looking lines staged) and an explicit "yes" before every commit and merge. The release PR (`develop` → `master`) stays manual; tagging, the production deploy and the GitHub Release are `release.yml`'s (Day 22).
 - **Hooks** (`.claude/settings.json` → `.claude/hooks/*.py`): destructive-command guard (Bash and PowerShell; since Day 13 `alembic downgrade` is allowed only against a temp SQLite file or a local Postgres — the real `app.db`, the default, Supabase and any unreadable `DATABASE_URL` stay blocked), session-start context (git state and In Progress items), ruff check on edited `.py` files (rules from `ruff.toml`, the same set CI enforces), and reminders after editing this repo's trap files.
 - **Workflow, anchor and resume prompts:** `docs/claude-cheatsheet.md`.
+- **Planned external skills (owner decision 2026-12-24, Anthropic's official `anthropics/skills`; not installed yet).** When the day comes, the brief names the skill, and installing it is that day's first step after the owner's OK. Read its `SKILL.md` and bundled scripts before first use.
+  - **`webapp-testing`** (Playwright drives the running local app: clicks, screenshots, console logs). Use it on **every day from Day 27 on whose brief has a browser live check**: the agent runs the check itself against the local stack and reports the screenshots, instead of handing the clicks to the owner. Playwright is a new dev tool, so the first such day asks the owner once before installing it, and it never goes into `requirements.in` or the image. Staging and production checks, and anything needing the owner's accounts or keys, stay owner steps.
+  - **`frontend-design`** (distinctive, non-generic UI). Use it on **Days 56–59 (Phase 16, UI overhaul)**, and on any day from Day 44 on that builds a brand-new page (Progress, Practice, flashcards, Memory, the study guide). It guides the look only; the conventions above (UI ships with its backend, loading / empty / error states, tests) still apply.
 
 ## What Claude Must Do at the Start of Every Session
 

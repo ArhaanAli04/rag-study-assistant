@@ -1,6 +1,11 @@
 import { render, screen } from "@testing-library/react";
 import MapListView from "./MapListView";
-import { formatConfidence } from "../utils/formatConfidence";
+import {
+  DOCUMENTS_CONFIDENCE_HINT,
+  WEB_ONLY_CONFIDENCE_HINT,
+  confidenceHint,
+  formatConfidence,
+} from "../utils/formatConfidence";
 
 const MAP = {
   id: 1,
@@ -17,6 +22,23 @@ test("a map card shows its confidence as a whole percent", () => {
 
   expect(screen.getByText("46% confident")).toBeInTheDocument();
   expect(screen.queryByText(/46\.28/)).toBeNull();
+});
+
+test("the confidence badge explains what the score means (Day 26)", () => {
+  const webOnly = { ...MAP, id: 3, topic: "Volcanoes", sources: { documents: 0, web: 6 }, confidence: 70 };
+  render(<MapListView maps={[MAP, webOnly]} loading={false} onViewMap={() => {}} onDeleteMap={() => {}} />);
+
+  expect(screen.getByText("46% confident")).toHaveAttribute("title", DOCUMENTS_CONFIDENCE_HINT);
+  expect(screen.getByText("70% confident")).toHaveAttribute("title", WEB_ONLY_CONFIDENCE_HINT);
+});
+
+test.each([
+  [{ documents: 4, web: 0 }, DOCUMENTS_CONFIDENCE_HINT],
+  [{ documents: 2, web: 3 }, DOCUMENTS_CONFIDENCE_HINT],
+  [{ documents: 0, web: 5 }, WEB_ONLY_CONFIDENCE_HINT],
+  [undefined, DOCUMENTS_CONFIDENCE_HINT],
+])("confidenceHint(%p)", (sources, expected) => {
+  expect(confidenceHint(sources)).toBe(expected);
 });
 
 test("a map built in a project shows the project's badge; one in no project shows none", () => {

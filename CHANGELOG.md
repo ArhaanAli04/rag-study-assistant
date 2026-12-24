@@ -11,6 +11,15 @@ already tagged on another commit is refused before anything deploys. Entries bef
 Day 22 from the tags and the day briefs (`docs/briefs/`).
 
 ## [Unreleased]
+### Changed
+- Retrieval confidence is now a fitted estimate of how likely your documents hold the answer (raw search
+  similarity and how far the best passage stands out), replacing a heuristic that ranked misses above hits.
+  It decides how strictly an answer sticks to your documents: **more answers will be graded loose or none
+  (general knowledge allowed) for users with few or unrelated documents**, and off-topic questions no longer
+  get the strict refusal. An answer built from web sources only is graded loose. More low-confidence
+  questions reach the failed-queries log.
+- Concept maps: "N% confident" now means how likely your documents hold the topic (a tooltip says so; web-only
+  maps keep a fixed 70%). Maps made before this release keep their old score.
 
 ## [0.4.1] - 2026-12-11
 ### Added

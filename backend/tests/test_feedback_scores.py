@@ -139,6 +139,8 @@ def test_a_message_without_trace_id_is_skipped_silently(
     recorded: List[ScoreCall] = []
     monkeypatch.setattr(tracer._client, "create_score", lambda **kwargs: recorded.append(kwargs))
 
+    # Only the vote's records: the chat turn above logs its failed web search (no Tavily key in tests, Day 26).
+    caplog.clear()
     with caplog.at_level(logging.DEBUG):
         response = vote(client, account, message_id, "down")
 

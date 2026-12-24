@@ -6,7 +6,7 @@ invented fact behind many true ones any more than a short one can. Claim-level r
 """
 import random
 from collections import Counter
-from statistics import fmean
+from statistics import fmean, median
 from typing import Dict, Hashable, List, Optional, Sequence, Tuple
 
 from eval.generation.judge import FaithfulnessVerdict
@@ -21,8 +21,64 @@ def faithfulness_score(verdict: FaithfulnessVerdict) -> Optional[float]:
     return sum(1 for c in verdict.claims if c.verdict == "supported") / len(verdict.claims)
 
 
+def faithfulness_label(verdict: FaithfulnessVerdict) -> str:
+    """The answer's worst claim: the label calibration compares with the references and replicas are
+    compared on."""
+    verdicts = {c.verdict for c in verdict.claims}
+    if not verdicts:
+        return "no_claims"
+    if "contradicted" in verdicts:
+        return "contradicted"
+    if "not_in_context" in verdicts:
+        return "not_in_context"
+    return "supported"
+
+
+COVERAGE_WEIGHTS: Dict[str, float] = {"present": 1.0, "partial": 0.5, "missing": 0.0}
+
+
+def coverage_score(verdicts: Sequence[str]) -> float:
+    """Share of expected points the answer covers, a partial point counting half (cov-v1, Decision 5A)."""
+    if not verdicts:
+        raise ValueError("coverage of no points")
+    return sum(COVERAGE_WEIGHTS[v] for v in verdicts) / len(verdicts)
+
+
+def median_of(values: Sequence[Optional[float]]) -> Optional[float]:
+    """The decision value of several judge passes' scores (Day 26). Claims are split differently on each
+    pass, so there is no per-claim majority; the median of the per-answer scores is what a majority of
+    passes reach (with 3 passes, the middle one). Passes with no score (a refusal has no claims) are
+    left out; None when none scored."""
+    scored = [v for v in values if v is not None]
+    return median(scored) if scored else None
+
+
 def rate(numerator: int, denominator: int) -> Optional[float]:
     return numerator / denominator if denominator else None
+
+
+# ---------- judge replicas (Day 26) ----------
+
+# One judge pass is a screening number; anything that decides something (the strict-band gate, a
+# before/after faithfulness claim) takes the majority of DECISION_REPLICAS passes (owner, Day 26:
+# calibration v2 passed at exactly 0.85 with one pass, and both "stricter" disagreements were one
+# pass that its replica didn't repeat).
+DECISION_REPLICAS = 3
+NO_MAJORITY = "no_majority"
+Agreement = str  # "unanimous" | "majority" | "no_majority"
+
+
+def majority(labels: Sequence[str]) -> Tuple[str, Agreement]:
+    """The label more than half the replicas gave, or NO_MAJORITY. A tie never picks a side: with
+    an even count or three different labels there is no majority, and the item is reported as split."""
+    if not labels:
+        raise ValueError("majority of no labels")
+    label, count = Counter(labels).most_common(1)[0]
+    if count == len(labels):
+        return label, "unanimous"
+    if count * 2 > len(labels):
+        return label, "majority"
+    return NO_MAJORITY, "no_majority"
 
 
 # ---------- agreement ----------

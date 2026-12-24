@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from google import genai
 
 from app.core.prompts import ResolvedPrompt
+from app.core.tracing import NOOP_TRACER, Tracer, UsageSink, usage_span_fields
 from app.db.scope import DocumentScope
 from app.generation.llm_client import LLMClient, judge_material
 from app.generation.prompt_specs import REPO_PROMPTS
@@ -26,7 +27,7 @@ from app.retrieval.retrieval_service import RetrievalService
 from app.services.answer_preparation import PreparedAnswer, prepare_answer
 from eval.generation import metrics
 from eval.generation.answer_cache import ResultCache, cache_key
-from eval.generation.citations import check_citations
+from eval.generation.citations import check_citations, chunks_from_context_pages, citation_counts
 from eval.generation.judge import (
     FAITHFULNESS_PROMPT_VERSION,
     RELEVANCE_PROMPT_VERSION,
@@ -67,6 +68,9 @@ class EvalContext:
     user_id: str
     mode: str = DEFAULT_MODE
     sleep: Callable[[float], None] = time.sleep
+    # Judge passes per answer (Day 26): 1 is a screening run; DECISION_REPLICAS (3) for anything that
+    # decides something (the strict-band gate, a before/after faithfulness claim).
+    replicas: int = 1
 
 
 @dataclass
@@ -86,11 +90,19 @@ class QuestionResult:
     relevance_reason: str = ""
     citations: Dict[str, int] = field(default_factory=dict)
     error: Optional[str] = None
+    # Day 26, one entry per judge pass. With one pass they repeat `faithfulness` / `relevance`; with
+    # more, `faithfulness` is their median and `relevance` their majority (NO_MAJORITY on a split),
+    # while `claims` stay pass 0's (claim-level rates are pooled over claims, and passes split claims
+    # differently, so they can't be merged).
+    faithfulness_replicas: List[Optional[float]] = field(default_factory=list)
+    faithfulness_labels: List[str] = field(default_factory=list)
+    relevance_labels: List[str] = field(default_factory=list)
 
 
 def build_context(
     client: genai.Client, corpus: IndexedCorpus, cache: ResultCache, model: str, judge_model: str, mode: str,
-    faithfulness_version: str = FAITHFULNESS_PROMPT_VERSION,
+    faithfulness_version: str = FAITHFULNESS_PROMPT_VERSION, replicas: int = 1, config_name: str = "baseline",
+    tracer: Tracer = NOOP_TRACER,
 ) -> EvalContext:
     # One limiter per model: when the generator and the judge are the same model they share its
     # per-minute quota.
@@ -98,7 +110,7 @@ def build_context(
     for name in (model, judge_model):
         limiters.setdefault(name, RateLimiter(GENERATION_RPM))
     return EvalContext(
-        retrieval_service=build_retrieval_service(CONFIGS["baseline"], corpus),
+        retrieval_service=build_retrieval_service(CONFIGS[config_name], corpus, tracer),
         # The repo copies, explicitly (Day 25): a result belongs to a commit, never to whatever a Langfuse
         # label points at on the day it ran.
         llm_client=LLMClient(client, model, prompts=REPO_PROMPTS),
@@ -107,6 +119,7 @@ def build_context(
         generation_limiter=limiters[model],
         user_id=corpus.user_id,
         mode=mode,
+        replicas=replicas,
     )
 
 
@@ -121,12 +134,56 @@ def prepare(ctx: EvalContext, question: EvalQuestion) -> PreparedAnswer:
     )
 
 
-def generate_answer(ctx: EvalContext, prompt: Dict[str, Any]) -> str:
-    """The streamed answer, joined. Cached by (model, mode, temperature setting, full prompt)."""
-    key = cache_key({
+def answer_key(ctx: EvalContext, prompt: Dict[str, Any]) -> str:
+    return cache_key({
         "kind": "answer", "model": ctx.llm_client.model_name, "mode": ctx.mode,
         "temperature": ANSWER_TEMPERATURE, "prompt": prompt,
     })
+
+
+def cached_answer(ctx: EvalContext, prompt: Dict[str, Any]) -> Optional[str]:
+    """The stored answer for this prompt, or None if a run would have to call Gemini (Day 26, `plan`)."""
+    cached = ctx.cache.get(answer_key(ctx, prompt))
+    return None if cached is None else str(json.loads(cached)["answer"])
+
+
+# The Operations dashboard selects generations by name (TTFT: "generation") and by type (cost: GENERATION), and
+# a Langfuse widget can't filter on environment. So the eval's answer call is a plain span with another name:
+# no widget counts it, and its tokens and timing are still in its metadata for the drill-down (owner, Day 26).
+EVAL_GENERATION_SPAN = "eval_generation"
+
+
+def _stream_traced(ctx: EvalContext, prompt: Dict[str, Any], tracer: Tracer, attempt: int) -> str:
+    """One streamed answer as a plain span: model, token counts (or "unknown") and milliseconds to the first
+    token in its metadata. An API error is recorded on the span (its class) and re-raised."""
+    usage = UsageSink()
+    # Untraced (every eval but the golden experiment): nothing extra is read.
+    prompt_metadata = ctx.llm_client.chat_prompt().span_metadata() if tracer.enabled else {}
+    started = time.monotonic()
+    first_token_ms: Optional[int] = None
+    with tracer.span(
+        EVAL_GENERATION_SPAN, input=tracer.content(prompt),
+        metadata={**prompt_metadata, "model": ctx.llm_client.model_name, "attempt": attempt},
+    ) as span:
+        answer = ""
+        try:
+            for token in ctx.llm_client.stream_answer(prompt, usage=usage):
+                if first_token_ms is None:
+                    first_token_ms = round((time.monotonic() - started) * 1000)
+                answer += token
+        finally:
+            # Counts only, never zeros for unknown (the same metadata the chat's generations carry).
+            span.update(metadata={**usage_span_fields(usage)["metadata"], "first_token_ms": first_token_ms})
+        span.update(output=tracer.content(answer), metadata={"answer_chars": len(answer)})
+    return answer
+
+
+def generate_answer(ctx: EvalContext, prompt: Dict[str, Any], tracer: Tracer = NOOP_TRACER) -> str:
+    """The streamed answer, joined. Cached by (model, mode, temperature setting, full prompt).
+
+    ``tracer`` (Day 26): the golden experiment's, so a real call is a generation span in the item's trace;
+    a cache hit makes no call and no span."""
+    key = answer_key(ctx, prompt)
     cached = ctx.cache.get(key)
     if cached is not None:
         return str(json.loads(cached)["answer"])
@@ -136,7 +193,7 @@ def generate_answer(ctx: EvalContext, prompt: Dict[str, Any]) -> str:
         if ctx.generation_limiter is not None:
             ctx.generation_limiter.acquire()
         try:
-            answer = "".join(ctx.llm_client.stream_answer(prompt))
+            answer = _stream_traced(ctx, prompt, tracer, attempt)
         except RuntimeError as exc:
             # LLMClient wraps every API error in a RuntimeError; the quota id survives in its text.
             if "PerDay" in str(exc):
@@ -182,23 +239,42 @@ def evaluate_question(ctx: EvalContext, question: EvalQuestion) -> QuestionResul
         result.error = f"generation: {exc}"
         return result
 
-    report = check_citations(result.answer, chunks)
-    result.citations = {
-        "total": report.total, "valid": report.valid, "fabricated": report.fabricated, "malformed": len(report.malformed),
-    }
+    result.citations = citation_counts(check_citations(result.answer, chunks))
+    # Day 24: built from the passages and the question, not taken from the prompt (CO4 changes the
+    # prompt's instructions; the judge must see the same material before and after).
+    material = judge_material(chunks, question.question)
     try:
-        # Day 24: built from the passages and the question, not taken from the prompt (CO4 changes the
-        # prompt's instructions; the judge must see the same material before and after).
-        faith = ctx.judge.faithfulness(judge_material(chunks, question.question), result.answer)
-        relevance = ctx.judge.relevance(question.question, result.answer)
+        passes = [
+            (ctx.judge.faithfulness(material, result.answer, replica=r), ctx.judge.relevance(question.question, result.answer, replica=r))
+            for r in range(ctx.replicas)
+        ]
     except JudgeFailure as exc:
         result.error = f"judge: {exc}"
         return result
-    result.faithfulness = metrics.faithfulness_score(faith)
-    result.claims = [c.model_dump() for c in faith.claims]
-    result.relevance = relevance.label
-    result.relevance_reason = relevance.reason
+    first_faith, first_relevance = passes[0]
+    result.claims = [c.model_dump() for c in first_faith.claims]
+    result.relevance_reason = first_relevance.reason
+    result.faithfulness_replicas = [metrics.faithfulness_score(f) for f, _ in passes]
+    result.faithfulness_labels = [metrics.faithfulness_label(f) for f, _ in passes]
+    result.relevance_labels = [r.label for _, r in passes]
+    result.faithfulness = metrics.median_of(result.faithfulness_replicas)
+    result.relevance = (
+        result.relevance_labels[0] if ctx.replicas == 1 else metrics.majority(result.relevance_labels)[0]
+    )
     return result
+
+
+def replica_block(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
+    """Per dimension, the answers whose passes didn't all agree (Day 26: report splits, never hide them)."""
+    def splits(labels_of: Callable[[QuestionResult], List[str]]) -> List[Dict[str, Any]]:
+        return [
+            {"id": r.id, "passes": labels_of(r), "agreement": metrics.majority(labels_of(r))[1]}
+            for r in rows if labels_of(r) and len(set(labels_of(r))) > 1
+        ]
+    return {
+        "faithfulness": splits(lambda r: r.faithfulness_labels),
+        "relevance": splits(lambda r: r.relevance_labels),
+    }
 
 
 # ---------- aggregation ----------
@@ -302,6 +378,7 @@ def aggregate(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
             "judge_support_rate": metrics.rate(cited_claims.get("cited_supported", 0), cited_claims.get("cited", 0)),
         },
         "absolute_gate": gate,
+        "replicas": replica_block(judged),
     }
 
 
@@ -343,6 +420,7 @@ def run(ctx: EvalContext, questions: Sequence[EvalQuestion], meta: Dict[str, Any
         "judge": {
             "model": ctx.judge.model, "temperature": TEMPERATURE_SETTING,
             "prompts": {"faithfulness": ctx.judge.faithfulness_version, "relevance": RELEVANCE_PROMPT_VERSION},
+            "replicas": ctx.replicas,
         },
         "retrieval": f"baseline config (web off, L1 off), top_k={SERVED_TOP_K}",
         "complete": complete,
@@ -443,14 +521,28 @@ def render_markdown(result: RunResult) -> str:
         "",
     ]
     gate = s["absolute_gate"]
+    replicas = m["judge"].get("replicas", 1)
     lines += [
         "## Absolute gate (used when no paired comparison is possible)",
         "",
         f"Strict-band faithfulness {_fmt(gate['strict_faithfulness'])} (≥ {gate['strict_faithfulness_min']}), "
         f"contradicted-claim rate {_fmt(gate['contradicted_rate'])} (≤ {gate['contradicted_rate_max']}), "
         f"full relevance on answerable {_fmt(gate['full_relevance_answerable'])} (≥ {gate['full_relevance_min']}): "
-        f"**{'pass' if gate['passes'] else 'fail'}**.",
+        f"**{'pass' if gate['passes'] else 'fail'}**"
+        + (
+            f" (decision-grade: {replicas} judge passes, faithfulness = their median, relevance = their majority)."
+            if replicas >= metrics.DECISION_REPLICAS
+            else f" (screening only: {replicas} judge pass{'es' if replicas > 1 else ''}; a decision needs "
+            f"{metrics.DECISION_REPLICAS}, `--replicas {metrics.DECISION_REPLICAS}`)."
+        ),
         "",
+    ]
+    if replicas > 1:
+        lines += ["## Split answers (judge passes disagreed)", ""]
+        splits = [(d, row) for d in ("faithfulness", "relevance") for row in s.get("replicas", {}).get(d, [])]
+        lines += [f"- {row['id']} — {d}: {' / '.join(row['passes'])} ({row['agreement']})" for d, row in splits] or ["- none"]
+        lines.append("")
+    lines += [
         "## Per question",
         "",
         "| Id | Type | Band | Faithfulness | Claims (s/n/c) | Relevance | Citations valid/total |\n|---|---|---|---|---|---|---|",
@@ -464,6 +556,26 @@ def render_markdown(result: RunResult) -> str:
         )
     lines.append("")
     return "\n".join(lines)
+
+
+def rerender(json_path: Path, label_suffix: str) -> List[Path]:
+    """Recount citations from the stored answers and context labels, re-aggregate, and write
+    `{stem}-{label_suffix}.{json,md}` beside the original, which stays as it was (a committed summary
+    can carry hand-written sections). No key, no corpus, no API call."""
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    rows = [QuestionResult(**q) for q in payload["questions"]]
+    for r in rows:
+        if r.answer:
+            r.citations = citation_counts(check_citations(r.answer, chunks_from_context_pages(r.context_pages)))
+    meta = {**payload["meta"], "rerendered_from": json_path.name}
+    result = RunResult(meta, aggregate(rows), rows, bool(meta.get("complete", True)))
+    stem = json_path.name.removesuffix(".json") + f"-{label_suffix}"
+    out_json, out_md = json_path.with_name(f"{stem}.json"), json_path.with_name(f"{stem}.md")
+    out_json.write_text(json.dumps(
+        {"meta": meta, "summary": result.summary, "questions": [asdict(q) for q in rows]}, indent=2, ensure_ascii=False,
+    ) + "\n", encoding="utf-8")
+    out_md.write_text(render_markdown(result), encoding="utf-8")
+    return [out_json, out_md]
 
 
 class ResultsExist(FileExistsError):

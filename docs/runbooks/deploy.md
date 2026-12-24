@@ -387,11 +387,38 @@ file, in the same PR as anything that depends on it.
 |---|---|---|---|---|
 | Chat trace latency (p50 / p95) | `chat-trace-latency.json` | trace name `chat`, root observation | latency p50, p95 per day; line | a turn's whole time, retrieval through the last token |
 | Time to first token (p50 / p95) – generation | `ttft.json` | name `generation` | time to first token p50, p95 per day; line | what the student waits before text appears |
-| Chat error rate (%) | `chat-error-rate.json` | A = name `chat`, root; B = A + level `ERROR` | `B.count / A.count * 100` per day; line | **the error rate per chat turn** (a failed turn ends its root `chat` span ERROR, Day 23; a refusal is WARNING, not counted) |
+| Chat error rate (%) | `chat-error-rate.json` | A = name `chat`, root; B = A + level `ERROR` | `B.count / A.count * 100` per day; line | **the error rate per chat turn** (a failed turn ends its root `chat` span ERROR, Day 23; a refusal is WARNING, not counted). **Empty = no errors**: on a day without a failed turn query B returns no rows, so the formula has no value and the line is blank, not 0 |
 | Chat observations by level per day | `chat-observations-by-level.json` | trace name `chat`, level not DEBUG | count by `level` per day; stacked bars | **span health, not an error rate**: a turn has 13–20 observations, and one failed turn adds ERROR on both its `generation` and its root. Use it to see *where* errors and warnings sit |
 | Generation cost per day | `generation-cost-per-day.json` | type `GENERATION` (chat, topic tags, concept maps, quizzes) | total cost, sum per day; bars | notional; 2026-12-13 ≈ $0.030 in `rag-dev` |
 | User feedback: average & count per day | `user-feedback.json` | scores (numeric view) named `user_feedback` | average (1 = up, 0 = down) and count per day; line | read the ratio with its count: on 2026-12-15 the average was 0 with n = 1 |
 | (built in) per prompt version | — | Prompts → a prompt → Metrics | latency, tokens, cost, scores per version | `chat-answer` lists v1 since the first sync |
+
+**Experiment traces stay out (Day 26).** `python -m eval.golden run --langfuse` records Langfuse experiments in
+`rag-dev` only. Their spans have the environment `sdk-experiment` (the SDK sets it on the item's spans and
+everything started inside them), but **a widget cannot filter on environment**: that filter exists only at
+the dashboard level, for all widgets at once. So each widget keeps experiment traces out with a column it
+does have:
+
+- the three chat widgets: trace name `chat` (experiment traces are named `experiment-item-run`);
+- user feedback: score name `user_feedback` (experiment scores are faithfulness, coverage, …);
+- TTFT (name `generation`) and cost per day (type `GENERATION`): an experiment trace holds **no generation at
+  all**. Its answer call is a plain span named **`eval_generation`** (`eval/generation/runner.py`,
+  `EVAL_GENERATION_SPAN`) with the model, token counts and milliseconds to the first token in its metadata,
+  for the drill-down; the judge calls are evaluator spans. Neither widget changes (the widget editor's
+  "Where" box has no trace-name filter either), and `test_golden_experiment.py` fails if a generation-type
+  observation ever appears in an experiment trace.
+
+One exception: the first `vector_only` experiment (`vector_only-f807864-dirty`, 2026-12-22 18:13–18:31 UTC)
+recorded its 37 answer calls as generations, so they are in rag-dev's cost chart for 2026-12-22 / 23 (notional,
+accepted).
+
+Experiment **scores** (faithfulness, coverage, hit_at_5, …) carry the client's environment (`development`),
+not `sdk-experiment`: the SDK sets the experiment environment on spans only. No dashboard widget reads them
+(feedback selects `user_feedback`).
+
+Manual fallback: the dashboard's own environment filter, set to exclude `sdk-experiment`, covers every widget
+at once; use it if a new widget would match eval spans. **rag-staging (and rag-prod) need nothing**:
+experiments never run there, so the widget files import unchanged.
 
 A multi-query widget (the error rate) can be authored only in the UI or through Langfuse's MCP server, not
 its REST API (https://langfuse.com/docs/metrics/features/custom-dashboards); importing its exported file

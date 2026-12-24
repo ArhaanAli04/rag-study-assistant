@@ -21,6 +21,7 @@ from eval.generation.runner import (
     ResultsExist,
     build_context,
     refuse_existing,
+    rerender,
     result_paths,
     run,
     write_results,
@@ -73,8 +74,23 @@ def main() -> None:
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     parser.add_argument("--probe", metavar="MODEL", help="make one call to MODEL, report, and exit")
     parser.add_argument("--force", action="store_true", help="overwrite an existing results file for this date/model/label")
+    parser.add_argument(
+        "--replicas", type=int, default=1, choices=range(1, 6), metavar="{1..5}",
+        help="judge passes per answer: 1 screens; 3 for a decision (median faithfulness, majority relevance)",
+    )
+    parser.add_argument(
+        "--rerender", type=Path, metavar="RESULTS_JSON",
+        help="recount citations from a stored run and write it beside the original as -<label> (no calls)",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+    if args.rerender:
+        if not args.label:
+            raise SystemExit("--rerender needs --label for the new files (the original is kept)")
+        for path in rerender(args.rerender, args.label):
+            logger.info("wrote %s", path)
+        return
 
     if not args.probe and not args.force:
         # Checked before spending any quota, not only when writing.
@@ -96,7 +112,7 @@ def main() -> None:
         problems = problems_against_corpus(questions, corpus.page_texts())
         if problems:
             raise SystemExit("dataset does not match the corpus:\n  " + "\n  ".join(problems))
-        ctx = build_context(client, corpus, cache, args.model, args.judge_model, args.mode)
+        ctx = build_context(client, corpus, cache, args.model, args.judge_model, args.mode, replicas=args.replicas)
         meta = {"dataset": {"path": args.dataset.name, "sha256": sha256_of(args.dataset), "questions": len(questions)}}
         result = run(ctx, questions, meta)
         result.meta["embedding_cache"] = {"hits": embeddings.hits, "api_calls": embeddings.api_calls}

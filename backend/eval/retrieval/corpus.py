@@ -9,12 +9,13 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from app.db.models import Chunk, Document, User
+from app.db.models import Chunk, Document, Project, User
+from app.db.scope import DocumentScope
 from app.retrieval.embeddings import EmbeddingService
 from app.services.indexing_service import IndexingService
 from eval.retrieval.metrics import PageKey
@@ -24,6 +25,11 @@ MANIFEST_NAME = "manifest.json"
 SUPPORTED_SUFFIXES = (".pdf", ".pptx")
 # .invalid is a reserved TLD: this account can never belong to a real person.
 EVAL_USER_EMAIL = "retrieval-eval@eval.invalid"
+# Day 26 (golden set, the "one small document" case from Day 16): this file is put in an eval project, so
+# golden items with scope "single_doc" search it alone. Scope "all" still searches every file, so the
+# retrieval and generation evals see exactly the corpus they did before.
+SINGLE_DOC_FILE = "test_doc1.pdf"
+SINGLE_DOC_PROJECT = "eval-single-doc"
 
 
 class CorpusError(RuntimeError):
@@ -45,6 +51,18 @@ class IndexedCorpus:
     # A string, like every user id retrieval sees (CLAUDE.md: index metadata keeps string ids).
     user_id: str
     chunk_counts: Dict[str, int]
+    # The eval project holding SINGLE_DOC_FILE; None when the corpus doesn't contain that file.
+    single_doc_project_id: Optional[int] = None
+
+    def scope(self, name: str) -> DocumentScope:
+        """A golden item's scope by name: "all" or "single_doc"."""
+        if name == "all":
+            return DocumentScope.all()
+        if name == "single_doc":
+            if self.single_doc_project_id is None:
+                raise CorpusError(f"scope single_doc needs {SINGLE_DOC_FILE} in the corpus")
+            return DocumentScope.project(self.single_doc_project_id)
+        raise CorpusError(f"unknown scope {name!r}")
 
     @property
     def chunks(self) -> List[Dict[str, Any]]:
@@ -108,6 +126,7 @@ def index_corpus(
     embedding_service: EmbeddingService,
     corpus_dir: Path = CORPUS_DIR,
     session_factory: sessionmaker | None = None,
+    single_doc_file: str = SINGLE_DOC_FILE,
 ) -> IndexedCorpus:
     files = load_manifest(corpus_dir)
     verify_corpus(files, corpus_dir)
@@ -127,6 +146,12 @@ def index_corpus(
         # index_document refuses uncommitted writes (it ends the read transaction before embedding,
         # v0.3.1), so the user and each document row are committed before their chunks. A run that
         # stops halfway leaves a partial eval user, which the next run deletes first.
+        single_doc_project_id: Optional[int] = None
+        if any(f.file_name == single_doc_file for f in files):
+            project = Project(user_id=eval_user_id, name=SINGLE_DOC_PROJECT)
+            db.add(project)
+            db.flush()
+            single_doc_project_id = project.id
         db.commit()
         chunk_counts: Dict[str, int] = {}
         for f in files:
@@ -134,6 +159,7 @@ def index_corpus(
             document = Document(
                 user_id=eval_user_id, file_name=f.file_name, file_path=str(path), file_hash=f.sha256,
                 version=1, is_active=True,
+                project_id=single_doc_project_id if f.file_name == single_doc_file else None,
             )
             db.add(document)
             db.flush()
@@ -147,7 +173,26 @@ def index_corpus(
             chunk_counts[f.file_name] = result.chunks_indexed
         user_id = str(eval_user_id)
 
-    return IndexedCorpus(files, embedding_service, session_factory, user_id, chunk_counts)
+    return IndexedCorpus(files, embedding_service, session_factory, user_id, chunk_counts, single_doc_project_id)
+
+
+def indexed_page_texts(session_factory: sessionmaker) -> Dict[PageKey, str]:
+    """The page texts of the corpus as the last eval run indexed it, without re-indexing (no embedder,
+    no key): for checking a dataset against the corpus, and for the golden review sheet."""
+    with session_factory() as db:
+        user_id = db.execute(select(User.id).where(User.email == EVAL_USER_EMAIL)).scalar_one_or_none()
+        if user_id is None:
+            raise CorpusError("the eval database holds no indexed corpus yet; run any eval once first")
+        rows = db.execute(
+            select(Chunk.text, Document.file_name, Chunk.page)
+            .join(Document, Document.id == Chunk.document_id)
+            .where(Chunk.user_id == user_id)
+            .order_by(Chunk.id)
+        ).all()
+    pages: Dict[PageKey, List[str]] = {}
+    for text, file_name, page in rows:
+        pages.setdefault((file_name, page), []).append(text)
+    return {key: "\n".join(texts) for key, texts in pages.items()}
 
 
 if __name__ == "__main__":

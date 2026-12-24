@@ -12,11 +12,13 @@ import datetime
 import json
 import logging
 import subprocess
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from statistics import fmean, quantiles
 from typing import Any, Dict, List, Literal, Optional, Sequence, Set
 
+from app.core.tracing import NOOP_TRACER, Tracer
 from app.db.scope import DocumentScope
 from app.retrieval import confidence as conf
 from app.retrieval.context_assembly import RERANK_TOP_K, AssembledContext, assemble_context
@@ -28,11 +30,14 @@ from eval.retrieval import metrics
 from eval.retrieval.configs import DEEP_TOP_K, SERVED_TOP_K, RetrievalConfig
 from eval.retrieval.corpus import IndexedCorpus, sha256_of
 from eval.retrieval.dataset import EvalQuestion
+from eval.retrieval.legacy_confidence import legacy_confidence
 from eval.retrieval.metrics import PageKey
 
 logger = logging.getLogger("eval.retrieval")
 
 RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
+# The same folder as a path from backend/ (the evals' working directory), for git pathspecs.
+RESULTS_SUBDIR = "eval/results"
 WEB_FLAT_SCORE = 0.5  # what hybrid_retrieve assigns every web chunk
 
 EvidenceStatus = Literal["no_evidence", "not_retrieved", "survived", "truncated", "dropped"]
@@ -61,10 +66,14 @@ class MemoryWebCache:
         self._store[query] = results
 
 
-def build_retrieval_service(config: RetrievalConfig, corpus: IndexedCorpus) -> RetrievalService:
+def build_retrieval_service(
+    config: RetrievalConfig, corpus: IndexedCorpus, tracer: Tracer = NOOP_TRACER,
+) -> RetrievalService:
+    """``tracer``: only the golden Langfuse experiment passes one (Day 26); every other eval stays untraced."""
     return RetrievalService(
         embedding_service=corpus.embedding_service,
-        chunk_search=PgChunkSearch(corpus.session_factory),
+        chunk_search=PgChunkSearch(corpus.session_factory, tracer),
+        tracer=tracer,
         query_cache=NoQueryCache(),
         web_cache=MemoryWebCache(),
         web_search_enabled=config.web_search_enabled,
@@ -132,6 +141,10 @@ class QuestionResult:
     evidence: str
     web_in_top5: int
     local_candidate_scores: List[float] = field(default_factory=list)
+    signals: Dict[str, float] = field(default_factory=dict)  # the served pass's raw signals (Day 26)
+    legacy_confidence: Optional[float] = None  # the heuristic B2 replaced, on the same retrieval (Day 26)
+    web_only: bool = False
+    web_search: Dict[str, Any] = field(default_factory=dict)  # the served pass's web step: ran, chunks, error
 
 
 def _first_relevant_rank(ranked: Sequence[PageKey], relevant: Set[PageKey]) -> Optional[int]:
@@ -182,6 +195,10 @@ def evaluate_question(service: RetrievalService, question: EvalQuestion, user_id
         local_candidate_scores=[
             float(c["score"]) for c in served["all_candidates"] if c["metadata"].get("source_type") != "web"
         ],
+        signals=dict(served["signals"]),
+        legacy_confidence=legacy_confidence(question.question, served, SERVED_TOP_K),
+        web_only=bool(served.get("web_only")),
+        web_search=dict(served.get("web_search") or {}),
     )
 
 
@@ -230,8 +247,26 @@ def _confidence_block(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
         hits = sum(1 for r in in_band if r.hit_at_5)
         bands[band] = {"questions": len(in_band), "hit_at_5_rate": hits / len(in_band) if in_band else None}
     negatives = [r for r in rows if r.type == "negative"]
+    legacy = [r for r in rows if r.legacy_confidence is not None]
+    legacy_block: Optional[Dict[str, Any]] = None
+    if legacy:
+        def legacy_band(r: QuestionResult) -> str:
+            return conf.grounding_level(r.legacy_confidence or 0.0)
+
+        legacy_block = {
+            "auc_hit_vs_miss": metrics.auc(
+                [r.legacy_confidence for r in legacy if r.hit_at_5], [r.legacy_confidence for r in legacy if r.hit_at_5 == 0.0],
+            ),
+            "bands": {b: {"questions": sum(1 for r in legacy if r.hit_at_5 is not None and legacy_band(r) == b),
+                          "hits": sum(1 for r in legacy if r.hit_at_5 and legacy_band(r) == b)} for b in ("strict", "loose", "none")},
+            "negatives_grounding": {b: sum(1 for r in legacy if r.type == "negative" and legacy_band(r) == b)
+                                    for b in ("strict", "loose", "none")},
+        }
     return {
         "auc_hit_vs_miss": metrics.auc(hit_scores, miss_scores),
+        "auc_hit_vs_rest": metrics.auc(hit_scores, miss_scores + [r.confidence for r in negatives]),
+        "web_only": sum(1 for r in rows if r.web_only),
+        "legacy": legacy_block,
         "bands": bands,
         "negatives": {
             "questions": len(negatives),
@@ -256,6 +291,12 @@ def _web_block(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
         ),
         "web_share_of_top5": sum(r.web_in_top5 for r in rows) / (SERVED_TOP_K * len(rows)) if rows else None,
         "questions_with_web_in_top5": sum(1 for r in rows if r.web_in_top5),
+        # Day 26: why a question got no web chunk. An error is Tavily / embedding failing; ran with 0 chunks and
+        # no error is Tavily returning nothing on the allowlist (the log line says which of the two).
+        "web_search_errors": dict(Counter(r.web_search["error"] for r in rows if r.web_search.get("error"))),
+        "web_searched_without_chunks": sum(
+            1 for r in rows if r.web_search.get("ran") and not r.web_search.get("error") and not r.web_search.get("chunks")
+        ),
     }
 
 
@@ -286,9 +327,11 @@ def _git_state() -> Dict[str, Any]:
             ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True
         ).stdout.strip()
         # eval/ too: Day 12's runs used an uncommitted judge prompt while app/ was clean, so their
-        # headers named a commit that didn't hold the code that produced them.
+        # headers named a commit that didn't hold the code that produced them. Not eval/results/: that is
+        # the runs' own output, and a report written by one run made the next look dirty (Day 26).
         dirty = bool(subprocess.run(
-            ["git", "status", "--porcelain", "--", "app", "eval"], capture_output=True, text=True, check=True
+            ["git", "status", "--porcelain", "--", "app", "eval", f":(exclude){RESULTS_SUBDIR}"],
+            capture_output=True, text=True, check=True,
         ).stdout.strip())
     except (OSError, subprocess.CalledProcessError):
         return {"commit": "unknown", "dirty": None}
@@ -425,6 +468,17 @@ def render_markdown(result: RunResult) -> str:
             f"max {_fmt(neg['max_confidence'], 1)}; grounding {neg['grounding']}.",
             "",
         ]
+    legacy = s["confidence"].get("legacy")
+    if legacy:
+        lines += [
+            f"AUC with the negatives counted as misses: **{_fmt(s['confidence'].get('auc_hit_vs_rest'))}**. Turns grounded "
+            f"loose on web pages only (Decision 9): {s['confidence'].get('web_only', 0)}.",
+            "",
+            f"**Before (the heuristic B2 replaced, on this same retrieval):** AUC {_fmt(legacy['auc_hit_vs_miss'])}; "
+            "bands (questions / hits) " + ", ".join(f"{b} {v['questions']} / {v['hits']}" for b, v in legacy["bands"].items())
+            + f"; negatives {legacy['negatives_grounding']}.",
+            "",
+        ]
     ev = s["evidence"]
     with_quote = sum(v for k, v in ev.items() if k != "no_evidence")
     lines += [
@@ -448,7 +502,9 @@ def render_markdown(result: RunResult) -> str:
     if result.config.web_search_enabled:
         lines.append(
             f"Web chunks take {_fmt(web['web_share_of_top5'])} of the top-5 slots, in "
-            f"{web['questions_with_web_in_top5']} of {len(result.questions)} questions."
+            f"{web['questions_with_web_in_top5']} of {len(result.questions)} questions. Web search failed on "
+            f"{web.get('web_search_errors') or 'no question'}; it returned nothing usable (nothing on the allowlist, "
+            f"or no text) on {web.get('web_searched_without_chunks', 0)}."
         )
     else:
         lines.append("Web search is off in this config; run `--config web` for the slot share.")

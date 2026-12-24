@@ -19,6 +19,7 @@ from psycopg.pq import TransactionStatus
 from sqlalchemy import event
 
 from app.db.session import engine
+from app.retrieval import confidence
 from tests.conftest import Account
 from tests.test_api_smoke import assert_contract, chat, upload
 
@@ -118,7 +119,12 @@ def test_me_round_trips(client: Any, account: Account, round_trips: RoundTrips) 
     assert me["total"] == ME_BUDGET, me
 
 
-def test_chat_turn_round_trips(client: Any, account: Account, round_trips: RoundTrips) -> None:
+def test_chat_turn_round_trips(
+    client: Any, account: Account, round_trips: RoundTrips, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The budgets are for an answered turn. Since Day 26 the confidence comes from raw cosines, and the fake
+    # embedder's put this turn below the failed-query line (one more INSERT); pin it above, as a real hit is.
+    monkeypatch.setattr(confidence, "score_from_signals", lambda signals: 80.0)
     upload(client, account)
     client.get("/me", headers=account.headers)
 

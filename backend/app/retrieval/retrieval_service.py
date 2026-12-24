@@ -14,7 +14,7 @@ from app.retrieval.query_preprocessor import (
     preprocess_query_for_keyword,
 )
 from app.retrieval.reranker import CrossEncoderReranker
-from app.retrieval.web.search_client import WebSearchClient
+from app.retrieval.web.search_client import WEB_SEARCH_ERRORS, WebSearchClient
 from app.retrieval.web.scraper import fetch_and_extract_text
 from app.retrieval.context_compressor import SimpleContextCompressor
 from app.retrieval.trace_views import chunk_views
@@ -294,14 +294,17 @@ class RetrievalService:
         candidates = self.chunk_search.search(query_embedding, kw_query, user_id, top_k, scope)
         vector_results = candidates.vector
         keyword_results = candidates.keyword
+        signals = conf.signals_from([r["score"] for r in vector_results], [r["score"] for r in keyword_results])
 
         # 5–8. Fusion and confidence (in their own method so the span covers exactly them).
         with self.tracer.span(
             "fusion", metadata={"vector_weight": self.vector_weight, "keyword_weight": self.keyword_weight},
         ) as fusion_span:
-            combined_list, confidence, fallback_used = self._fuse_and_score(
-                query, vector_results, keyword_results, top_k,
-            )
+            combined_list, force_web = self._fuse(query, vector_results, keyword_results, top_k)
+            # Day 26 (B2, Decision 7A): the fitted score from the raw signals of the user's documents. The
+            # keyword / example heuristic only decides how many web results to ask for.
+            confidence = conf.score_from_signals(signals)
+            fallback_used = force_web or confidence < conf.WEB_FALLBACK_BELOW
             fusion_span.update(
                 output=chunk_views(combined_list, self.tracer),
                 metadata={
@@ -310,6 +313,7 @@ class RetrievalService:
                     "fused": len(combined_list),
                     "confidence": round(confidence, 2),
                     "web_fallback": fallback_used,
+                    "signals": {k: round(v, 4) for k, v in signals.as_dict().items()},
                 },
             )
 
@@ -326,18 +330,22 @@ class RetrievalService:
 
         # 9.5. Add web chunks (if fallback or always-on)
         web_chunks: List[Dict[str, Any]] = []
+        # What the web step did, in the payload: Day 26's web eval saw no web chunk for 6 questions and
+        # nothing said whether Tavily failed or returned nothing usable (the failure was swallowed unlogged).
+        web_search: Dict[str, Any] = {"ran": False, "chunks": 0, "error": None}
         if self.web_search_enabled and include_web:
             with self.tracer.span("web_search", as_type="retriever") as web_span:
                 requested = 3 if fallback_used else 2
+                web_search["ran"] = True
                 try:
-                    if fallback_used:
-                        web_chunks = self.get_web_chunks(query, max_results=3)
-                    else:
-                        # optional: still enrich with a couple of web chunks
-                        web_chunks = self.get_web_chunks(query, max_results=2)
-                except Exception:
+                    web_chunks = self.get_web_chunks(query, max_results=requested)
+                except (*WEB_SEARCH_ERRORS, EmbeddingError) as exc:
+                    # Web results are optional: the turn goes on with the documents alone, but says so.
                     web_chunks = []
-                    web_span.update(level="WARNING", status_message="web search failed")
+                    web_search["error"] = type(exc).__name__
+                    logger.warning("Web search failed (%s); continuing without web results", type(exc).__name__)
+                    web_span.update(level="WARNING", status_message=f"web search failed: {type(exc).__name__}")
+                web_search["chunks"] = len(web_chunks)
                 web_span.update(
                     output=chunk_views(web_chunks, self.tracer),
                     metadata={"requested_results": requested, "chunks": len(web_chunks)},
@@ -362,31 +370,23 @@ class RetrievalService:
                 metadata={"candidates": len(candidates), "kept": len(reranked)},
             )
 
-        # 10.5 Recalculate confidence based on FINAL reranked results
-        final_confidence = confidence  # Start with hybrid confidence
-
-        if reranked and len(reranked) > 0:
-            # Check if we have web results in top results
-            web_count = sum(1 for r in reranked if r["metadata"].get("source_type") == "web")
-            
-            if web_count > 0 and final_confidence < conf.WEB_RESCORE_BELOW:
-                # We relied on web fallback - set moderate confidence
-                # Based on: number of results + reranker scores
-                top_scores = [r.get("score", 0) for r in reranked[:3]]
-                avg_score = sum(top_scores) / len(top_scores) if top_scores else 0
-
-                web_confidence = min(
-                    conf.WEB_CONFIDENCE_CEILING,
-                    conf.WEB_CONFIDENCE_FLOOR + (len(reranked) * 5) + (avg_score * 20),
-                )
-                final_confidence = max(final_confidence, web_confidence)
-                logger.debug("Web fallback confidence: %.1f (avg rerank score: %.3f)", web_confidence, avg_score)
+        # 10.5 Decision 9: web chunks in the served top 5 and documents below loose → exactly loose, so a turn
+        # answered from web pages never drops to "none" and never becomes "strict". Without web chunks in the
+        # top 5 (web off, a Tavily failure, out-ranked), the documents' score stands.
+        web_only = (
+            any(r["metadata"].get("source_type") == "web" for r in reranked)
+            and confidence < conf.GROUNDING_LOOSE_MIN
+        )
+        final_confidence = conf.WEB_ONLY_CONFIDENCE if web_only else confidence
 
         result_payload: Dict[str, Any] = {
             "query": query,
             "results": reranked,
             "all_candidates": candidates,  # before compression / parent
             "confidence": final_confidence,
+            "web_only": web_only,
+            "web_search": web_search,
+            "signals": signals.as_dict(),
             "fallback_used": fallback_used,
             "web_results": [
                 r for r in reranked if r["metadata"].get("source_type") == "web"
@@ -401,16 +401,17 @@ class RetrievalService:
 
         return result_payload
     
-    def _fuse_and_score(
+    def _fuse(
         self,
         query: str,
         vector_results: List[Dict[str, Any]],
         keyword_results: List[Dict[str, Any]],
         top_k: int,
-    ) -> Tuple[List[Dict[str, Any]], float, bool]:
-        """Min-max normalize both lists, fuse them with the fixed weights, score confidence and decide
-        on web fallback. Returns (fused top-k, confidence 0–100, fallback_used). Moved here unchanged
-        from hybrid_retrieve on Day 23, so the fusion span measures exactly this."""
+    ) -> Tuple[List[Dict[str, Any]], bool]:
+        """Min-max normalize both lists, fuse them with the fixed weights, and run the keyword / example
+        heuristic. Returns (fused top-k, force_web). Since Day 26 the heuristic only asks for more web
+        results; it no longer touches the confidence score (it halved and capped it at the loose threshold,
+        which put five golden items exactly on 30.0)."""
         # 5. Score normalization (min-max per list)
         def normalize_scores(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             if not results:
@@ -463,32 +464,8 @@ class RetrievalService:
         combined_list.sort(key=lambda x: x["hybrid_score"], reverse=True)
         combined_list = combined_list[:top_k]
 
-        # 7. Confidence scoring based on hybrid score
-        confidence = 0.0
-
-        if combined_list:
-            # Factor 1: Top result score (0-50 points)
-            best_score = combined_list[0]["hybrid_score"]
-            score_confidence = min(50.0, best_score * 50)
-            
-            # Factor 2: Number of quality results (0-30 points)
-            quality_results = sum(1 for c in combined_list if c["hybrid_score"] > 0.3)
-            count_confidence = min(30.0, (quality_results / top_k) * 30)
-            
-            # Factor 3: Score distribution (0-20 points)
-            if len(combined_list) >= 2:
-                top_3_avg = sum(c["hybrid_score"] for c in combined_list[:3]) / min(3, len(combined_list))
-                distribution_confidence = min(20.0, (top_3_avg / best_score) * 20) if best_score > 0 else 0
-            else:
-                distribution_confidence = 0
-            
-            confidence = score_confidence + count_confidence + distribution_confidence
-        else:
-            confidence = 0.0
-
-        # 7.5. Enhanced topic + example heuristic:
-        # If none of the top chunks contain any meaningful keyword from the query,
-        # force low confidence so we rely more on web search.
+        # 7. Topic + example heuristic: if no top chunk contains a meaningful query keyword, or the query
+        # asks for an example the chunks lack, ask Tavily for more results.
         query_lower = query.lower()
         # crude keyword extraction: words longer than 4 chars
         keywords = [w for w in query_lower.split() if len(w) > 4]
@@ -511,25 +488,8 @@ class RetrievalService:
             for c in combined_list
         )
 
-        # Force web fallback if:
-        # 1. No topical match AND needs example, OR
-        # 2. Topical match exists but explicitly needs example AND context lacks examples
-        force_web = False
-        if keywords and not has_matching_chunk:
-            confidence *= 0.5  # Reduce by 50%
-            force_web = True
-        elif needs_example and not has_example_in_context:
-            confidence *= 0.6  # Reduce by 40%
-            force_web = True
-
-        if force_web:
-            # B2: this was min(confidence, 0.3) — 0 on the 0–100 scale.
-            confidence = min(confidence, conf.FORCED_WEB_CAP)
-        confidence = max(conf.CONFIDENCE_MIN, min(conf.CONFIDENCE_MAX, confidence))
-        # 8. Fallback decision (now uses adjusted confidence)
-        fallback_used = confidence < conf.WEB_FALLBACK_BELOW
-
-        return combined_list, confidence, fallback_used
+        force_web = bool(keywords and not has_matching_chunk) or (needs_example and not has_example_in_context)
+        return combined_list, force_web
 
     def expand_to_parent_context(
         self,

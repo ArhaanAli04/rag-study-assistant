@@ -12,7 +12,7 @@ import dagre from 'dagre';
 import { toPng, toJpeg } from 'html-to-image';
 import 'reactflow/dist/style.css';
 import ConceptNodeDetails from './ConceptNodeDetails';
-import { formatConfidence } from '../utils/formatConfidence';
+import { confidenceHint, formatConfidence } from '../utils/formatConfidence';
 import { parseServerTime } from '../utils/serverTime';
 import ConceptMapControls from './ConceptMapControls';
 
@@ -348,7 +348,7 @@ const ConceptMapViewerInner = ({ mapData, onBack, onDelete }) => {
         </div>
         <div className="metadata-item">
           <span className="metadata-label">Confidence:</span>
-          <span className="metadata-value">
+          <span className="metadata-value" title={confidenceHint(mapData.sources)}>
             {formatConfidence(mapData.metadata.confidence)}
           </span>
         </div>

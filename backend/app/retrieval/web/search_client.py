@@ -1,3 +1,4 @@
+import logging
 from typing import List, Dict, Any
 import requests
 from tavily import TavilyClient  # [web:56][web:59]
@@ -12,6 +13,8 @@ from tavily.errors import (
 from urllib.parse import urlparse
 
 from app.core.config import settings
+
+logger = logging.getLogger("rag_assistant.retrieval.web")
 
 # What a web search can fail with: no key configured (RuntimeError below), Tavily's own errors, or
 # the HTTP layer underneath. Callers that treat web results as optional catch exactly these.
@@ -85,4 +88,7 @@ class WebSearchClient:
                     "content": r.get("content", "") or r.get("raw_content", ""),
                 }
             )
+        # Day 26: an empty web result has two causes (Tavily found nothing / the allowlist dropped it all);
+        # this line tells them apart. Counts only: no query, no URL.
+        logger.info("Web search: %d results, %d on the domain allowlist", len(raw_results), len(filtered))
         return filtered

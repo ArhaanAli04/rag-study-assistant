@@ -12,6 +12,7 @@ import datetime
 import json
 import logging
 import subprocess
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from statistics import fmean, quantiles
@@ -143,6 +144,7 @@ class QuestionResult:
     signals: Dict[str, float] = field(default_factory=dict)  # the served pass's raw signals (Day 26)
     legacy_confidence: Optional[float] = None  # the heuristic B2 replaced, on the same retrieval (Day 26)
     web_only: bool = False
+    web_search: Dict[str, Any] = field(default_factory=dict)  # the served pass's web step: ran, chunks, error
 
 
 def _first_relevant_rank(ranked: Sequence[PageKey], relevant: Set[PageKey]) -> Optional[int]:
@@ -196,6 +198,7 @@ def evaluate_question(service: RetrievalService, question: EvalQuestion, user_id
         signals=dict(served["signals"]),
         legacy_confidence=legacy_confidence(question.question, served, SERVED_TOP_K),
         web_only=bool(served.get("web_only")),
+        web_search=dict(served.get("web_search") or {}),
     )
 
 
@@ -288,6 +291,12 @@ def _web_block(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
         ),
         "web_share_of_top5": sum(r.web_in_top5 for r in rows) / (SERVED_TOP_K * len(rows)) if rows else None,
         "questions_with_web_in_top5": sum(1 for r in rows if r.web_in_top5),
+        # Day 26: why a question got no web chunk. An error is Tavily / embedding failing; ran with 0 chunks and
+        # no error is Tavily returning nothing on the allowlist (the log line says which of the two).
+        "web_search_errors": dict(Counter(r.web_search["error"] for r in rows if r.web_search.get("error"))),
+        "web_searched_without_chunks": sum(
+            1 for r in rows if r.web_search.get("ran") and not r.web_search.get("error") and not r.web_search.get("chunks")
+        ),
     }
 
 
@@ -493,7 +502,9 @@ def render_markdown(result: RunResult) -> str:
     if result.config.web_search_enabled:
         lines.append(
             f"Web chunks take {_fmt(web['web_share_of_top5'])} of the top-5 slots, in "
-            f"{web['questions_with_web_in_top5']} of {len(result.questions)} questions."
+            f"{web['questions_with_web_in_top5']} of {len(result.questions)} questions. Web search failed on "
+            f"{web.get('web_search_errors') or 'no question'}; it returned nothing usable (nothing on the allowlist, "
+            f"or no text) on {web.get('web_searched_without_chunks', 0)}."
         )
     else:
         lines.append("Web search is off in this config; run `--config web` for the slot share.")

@@ -14,7 +14,7 @@ from app.retrieval.query_preprocessor import (
     preprocess_query_for_keyword,
 )
 from app.retrieval.reranker import CrossEncoderReranker
-from app.retrieval.web.search_client import WebSearchClient
+from app.retrieval.web.search_client import WEB_SEARCH_ERRORS, WebSearchClient
 from app.retrieval.web.scraper import fetch_and_extract_text
 from app.retrieval.context_compressor import SimpleContextCompressor
 from app.retrieval.trace_views import chunk_views
@@ -330,18 +330,22 @@ class RetrievalService:
 
         # 9.5. Add web chunks (if fallback or always-on)
         web_chunks: List[Dict[str, Any]] = []
+        # What the web step did, in the payload: Day 26's web eval saw no web chunk for 6 questions and
+        # nothing said whether Tavily failed or returned nothing usable (the failure was swallowed unlogged).
+        web_search: Dict[str, Any] = {"ran": False, "chunks": 0, "error": None}
         if self.web_search_enabled and include_web:
             with self.tracer.span("web_search", as_type="retriever") as web_span:
                 requested = 3 if fallback_used else 2
+                web_search["ran"] = True
                 try:
-                    if fallback_used:
-                        web_chunks = self.get_web_chunks(query, max_results=3)
-                    else:
-                        # optional: still enrich with a couple of web chunks
-                        web_chunks = self.get_web_chunks(query, max_results=2)
-                except Exception:
+                    web_chunks = self.get_web_chunks(query, max_results=requested)
+                except (*WEB_SEARCH_ERRORS, EmbeddingError) as exc:
+                    # Web results are optional: the turn goes on with the documents alone, but says so.
                     web_chunks = []
-                    web_span.update(level="WARNING", status_message="web search failed")
+                    web_search["error"] = type(exc).__name__
+                    logger.warning("Web search failed (%s); continuing without web results", type(exc).__name__)
+                    web_span.update(level="WARNING", status_message=f"web search failed: {type(exc).__name__}")
+                web_search["chunks"] = len(web_chunks)
                 web_span.update(
                     output=chunk_views(web_chunks, self.tracer),
                     metadata={"requested_results": requested, "chunks": len(web_chunks)},
@@ -381,6 +385,7 @@ class RetrievalService:
             "all_candidates": candidates,  # before compression / parent
             "confidence": final_confidence,
             "web_only": web_only,
+            "web_search": web_search,
             "signals": signals.as_dict(),
             "fallback_used": fallback_used,
             "web_results": [

@@ -534,7 +534,7 @@ Proposed thresholds keep their names and values, now as probabilities: strict �
 On retrieval_v1, strict holds 48 answerable (all hits) and 0 negatives; all 6 negatives are none (n-01, n-02 and
 n-04 from the Checkpoint 1 before example: 5.5, 4.0, 3.1). Golden negatives: gs-33 72.1 strict → 2.0 none, gs-36
 77.1 strict → 8.1 none, gs-40 30.0 → 27.8 none, gs-35 15.0, gs-37 5.0, gs-38 27.4, gs-39 7.7 (none), **gs-34 31.6
-loose** (single_doc scope, two sub-queries, margin 0.037). The 30.0 cluster leaves the threshold: gs-25 31.0 (not
+loose** (scope all, two sub-queries, margin 0.037; first reported as single_doc, corrected). The 30.0 cluster leaves the threshold: gs-25 31.0 (not
 scored), gs-34 31.6, gs-35 15.0, gs-37 5.0, gs-40 27.8. gs-29 76.9 strict → 23.7 none (its miss); gs-06 94.8 and
 gs-09 98.0 stay strict (correct hits: the refusals are B16's). Answerable items leaving strict: gs-02 66.8 and
 gs-23 69.9 (loose, hits), gs-28 22.8 none (a hit: the follow-up "how does it differ" retrieves weakly, cosine
@@ -591,6 +591,30 @@ MRR@5 0.808 unchanged (identical served pages: the ranking is untouched). AUC hi
 9 (0.556), none 0 → 1 (0.000). Negatives strict / loose / none 0 / 4 / 2 → **0 / 0 / 6**. With the production
 constants, golden_v1 gives AUC 0.967 / 0.989, strict 26 (all hits) and negatives 0 strict / 1 loose (gs-34
 31.6) / 7 none (`2026-12-24-after-confidence-fit.md`).
+
+**The after-runs (owner, 2026-12-24, eval key, commit e09f292).**
+
+| Run | Result |
+|---|---|
+| Generation eval, 3 passes (`2026-12-24-generation-…-after-confidence-r3`, decision-grade) | **Absolute gate: pass.** Strict-band faithfulness 1.000 (n=43; before: Run B's golden strict 0.980, Day 24's generation 0.990), contradicted rate 0.005 (1 claim of 208: g-038, on 1 of 3 passes), full relevance on answerable 0.964. Negatives: 0 of 6 refused, all 6 none (before: 4 loose, 2 none). 33 new answers (grounding changed) + judge calls, about 303 requests |
+| Golden after-check, 1 pass (`baseline-e09f292-after-confidence`, Langfuse experiment; screening) | AUC 0.967 (before 0.267), strict 26 / 26 hits, negatives 0 / 1 / 7 (before 2 / 4 / 2), **refusals 6 → 1** (gs-06, the B16 refusal rule; gs-09 now loose and answers), fabricated citations 1 → 0 (gs-40 now none, cites nothing), grounded faithfulness 0.966 (Run A 0.965), coverage 0.848 (0.815), gate pass (screening). Watch: two answerable items at none, one a hit (gs-28, the C2 follow-up gap: "how does it differ…"
+retrieves weakly) and one gs-29's miss (correctly none, and it now answers); and the loose band's faithfulness is 0.833 on only 5 items, too few to read. About 68 requests |
+| Web, 10 questions (`2026-12-24-web-after-confidence`) | All 10 strict, so Decision 9 never applied. Tavily worked: 18 embedding API calls for web chunks, web chunks in the top 5 of 3 questions (web share 0.18) |
+| Web, the 6 negatives (`2026-12-24-web-negatives`, `--ids`, new) | All 6 none (5.5, 4.0, 1.4, 3.1, 6.4, 25.3). Web chunks in **0** top-5 slots, **0** embedding API calls: no web chunk was produced at all, so Decision 9 wasn't exercised |
+
+**Why the negatives got no web chunk (investigated without a re-run).** Not a cache: the eval's web cache lives
+in the process, and any new web chunk would have cost an embedding call (0 were made). Web search did run: config
+`web` sets `web_search_enabled`, and the 10-question run with the same key used Tavily earlier in the day. That
+leaves two causes the stored data cannot separate. Either Tavily raised (a quota or HTTP error), or every result
+was dropped by the domain allowlist (or had no text). `hybrid_retrieve` caught **any** exception with `except
+Exception`, logged nothing, and only marked an (untraced) span, and the eval writes no log file. The allowlist
+explanation is implausible for "who won the 2022 football world cup" (n-02) and "explain photosynthesis in
+plants" (n-04), where Tavily normally returns Wikipedia or .edu pages. So the likely cause is a swallowed Tavily
+error, which is a silent failure in production too. **Fixed (an eval and observability bug):** the catch is now
+`(*WEB_SEARCH_ERRORS, EmbeddingError)`, the same as the concept-map path. It logs `Web search failed (<class>)`,
+and the payload carries `web_search: {ran, chunks, error}`. `WebSearchClient.search` logs "N results, M on the
+domain allowlist" (counts only), and the retrieval eval reports failures and empty searches per run (test). The
+re-run of the 6 negatives tells which cause it was.
 
 ## Plan
 

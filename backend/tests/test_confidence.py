@@ -2,9 +2,11 @@
 documents hold the answer (confidence.score_from_signals), from raw signals that min-max normalisation can't
 hide; the keyword / example heuristic only decides the web result count (Decision 7A), and web pages ground a
 turn loose at most (Decision 9)."""
+import logging
 from typing import Any, Dict, List
 
 import pytest
+from tavily.errors import UsageLimitExceededError
 
 from app.db.scope import DocumentScope
 from app.retrieval import confidence as conf
@@ -149,6 +151,36 @@ def test_strong_documents_keep_their_score_next_to_web_chunks(monkeypatch: pytes
     assert result["web_results"] and result["web_only"] is False
     assert result["confidence"] == pytest.approx(alone["confidence"])
     assert result["confidence"] >= conf.GROUNDING_LOOSE_MIN
+
+
+class _Records(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.messages: List[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.messages.append(record.getMessage())
+
+
+def test_a_failed_web_search_is_logged_and_recorded_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Day 26: the web eval's 6 negatives got no web chunk and nothing said why (a bare `except Exception`).
+    service = _service(chunks([0.55, 0.30], OFF_TOPIC), web=True)
+
+    def quota(*args: Any, **kwargs: Any) -> Any:
+        raise UsageLimitExceededError("usage limit")
+
+    monkeypatch.setattr(service, "get_web_chunks", quota)
+    records, retrieval_logger = _Records(), logging.getLogger("rag_assistant.retrieval")
+    retrieval_logger.addHandler(records)  # the app logger may not propagate to pytest's capture
+    try:
+        result = _retrieve(service, WORLD_CUP)
+    finally:
+        retrieval_logger.removeHandler(records)
+
+    assert result["web_search"] == {"ran": True, "chunks": 0, "error": "UsageLimitExceededError"}
+    assert any("Web search failed (UsageLimitExceededError)" in m for m in records.messages)
+    assert result["web_only"] is False and conf.grounding_level(result["confidence"]) == "none"
+    assert _retrieve(_service(chunks([0.55]), web=False), WORLD_CUP)["web_search"] == {"ran": False, "chunks": 0, "error": None}
 
 
 @pytest.mark.parametrize(

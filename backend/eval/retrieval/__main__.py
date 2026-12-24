@@ -28,12 +28,20 @@ def main() -> None:
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
     parser.add_argument("--label", help="suffix for the result files, e.g. before-b8")
     parser.add_argument("--limit", type=int, help="only the first N questions (smoke runs)")
+    parser.add_argument("--ids", help="comma-separated question ids, in this order (before --limit)")
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     config = CONFIGS[args.config]
     questions = load_questions(args.dataset)
+    if args.ids:
+        by_id = {q.id: q for q in questions}
+        wanted = [i.strip() for i in args.ids.split(",") if i.strip()]
+        missing = [i for i in wanted if i not in by_id]
+        if missing:
+            raise SystemExit(f"unknown question ids: {', '.join(missing)}")
+        questions = [by_id[i] for i in wanted]
     if args.limit:
         questions = questions[: args.limit]
 

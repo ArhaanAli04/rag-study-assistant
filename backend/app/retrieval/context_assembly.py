@@ -24,6 +24,8 @@ class AssembledContext:
     confidence: float
     fallback_used: bool
     sub_queries: List[str] = field(default_factory=list)
+    # One entry per sub-query, in order: its raw retrieval signals (confidence.RetrievalSignals).
+    signals: List[Dict[str, float]] = field(default_factory=list)
 
 
 def assemble_context(
@@ -44,6 +46,7 @@ def assemble_context(
     all_context_chunks: List[Dict[str, Any]] = []
     confidence = 0.0
     fallback_used = False
+    signals: List[Dict[str, float]] = []
     with tracer.span("decomposition", input=tracer.content(query)) as span:
         sub_queries = query_decomposer.decompose(query)
         span.update(output=tracer.content(list(sub_queries)), metadata={"sub_queries": len(sub_queries)})
@@ -61,6 +64,9 @@ def assemble_context(
                     "from_l1_cache": bool(retrieval_result.get("from_l1_cache")),
                     "confidence": round(retrieval_result["confidence"], 2),
                     "web_fallback": retrieval_result["fallback_used"],
+                    # Decision 9: grounded loose on web pages, not logged as a failed query; findable here.
+                    "web_only": bool(retrieval_result.get("web_only")),
+                    "signals": retrieval_result["signals"],
                     "results": len(child_chunks),
                 },
             )
@@ -75,6 +81,7 @@ def assemble_context(
             span.update(output=chunk_views(parent_chunks, tracer), metadata={"parents": len(parent_chunks)})
         all_context_chunks.extend(child_chunks + parent_chunks)
         confidence = max(confidence, retrieval_result["confidence"])
+        signals.append(retrieval_result["signals"])
         fallback_used = fallback_used or retrieval_result["fallback_used"]
 
     with tracer.span("compression") as span:
@@ -91,4 +98,5 @@ def assemble_context(
         confidence=confidence,
         fallback_used=fallback_used,
         sub_queries=list(sub_queries),
+        signals=signals,
     )

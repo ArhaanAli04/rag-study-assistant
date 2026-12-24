@@ -495,6 +495,102 @@ plan` counts a run's Gemini calls and Langfuse units from the caches. Suite 808 
 - **Langfuse:** both experiments are linked to `golden_v1` (40 items each; 81 experiment traces counting the
   spike); item scores arrived (grounding 80, hit_at_5 63 = 31 × 2 + the spike), filed under environment
   `development` (the SDK gives scores the client's environment, not the experiment's).
+- **Drill-down checked through the API (2026-12-24; the owner's UI check was dropped):** gs-09's vector_only
+  trace (`f7e46944…`, 35 observations) holds `answer` (chain: loose, confidence 63.7, step_by_step, not cached,
+  the 1,938-character answer) → `eval_generation` (1,042 prompt / 490 output tokens), and `judge` (5 / 5 citations
+  valid) → `faithfulness` (12 claims, each with its claim text, verdict and evidence: 4 supported, 8
+  not_in_context → 0.33), `relevance` (full, with its reason) and `coverage` (5 points with evidence, 4 present,
+  1 missing → 0.80). So a low faithfulness score opens a trace showing which claims were marked down and why.
+  Baseline stays the production config; vector_only was screening only.
+
+### Checkpoint 5 — Confidence replacement
+
+**Step 1, the gate (2026-12-24): passed.** `python -m eval.confidence_fit` records each query's raw signals
+(`confidence.RetrievalSignals`: best cosine, best `ts_rank_cd`, cosine margin = best − 5th best; now in
+`hybrid_retrieve`'s payload, the fusion span and `AssembledContext.signals`), fits a logistic regression on
+retrieval_v1 (label: a labelled page in the served top 5, negatives 0) and scores golden_v1 held out, the turn's
+score being the maximum over its sub-queries as in `assemble_context`. 0 Gemini calls, 0 embedding API calls (545
+cache hits). Report: `eval/results/2026-12-24-confidence-fit.md`.
+
+Fit: P = σ(−9.519 + 10.326 × best_cosine + 1.045 × best_keyword + 63.732 × cosine_margin), score = P × 100.
+
+| AUC (hit vs miss / hit vs miss + negatives) | retrieval_v1 (fit; 50 / 5 / 6) | golden_v1 (held out; 30 / 1 / 8) |
+|---|---|---|
+| today's heuristic | 0.328 / 0.615 | **0.267** / 0.785 |
+| best cosine | 0.740 / 0.882 | 0.967 / 0.978 |
+| best ts_rank_cd | 0.628 / 0.823 | 0.917 / 0.922 |
+| cosine margin | 0.992 / 0.991 | 1.000 / 0.944 |
+| fitted | 0.976 / 0.989 (leave-one-out 0.982) | 0.967 / **0.985** |
+
+Golden's hit-vs-miss has a single miss (gs-29), so hit vs miss + negatives (30 vs 9) is the number to read.
+Proposed thresholds keep their names and values, now as probabilities: strict ≥ 70, loose ≥ 30.
+
+| Bands, golden_v1 | today: answerable (Hit@5 rate) / negatives | fitted |
+|---|---|---|
+| strict | 20 (0.950) / 2 | 27 (1.000) / 0 |
+| loose | 11 (1.000) / 4 | 2 (1.000) / 1 |
+| none | 0 / 2 | 2 (0.500) / 7 |
+
+On retrieval_v1, strict holds 48 answerable (all hits) and 0 negatives; all 6 negatives are none (n-01, n-02 and
+n-04 from the Checkpoint 1 before example: 5.5, 4.0, 3.1). Golden negatives: gs-33 72.1 strict → 2.0 none, gs-36
+77.1 strict → 8.1 none, gs-40 30.0 → 27.8 none, gs-35 15.0, gs-37 5.0, gs-38 27.4, gs-39 7.7 (none), **gs-34 31.6
+loose** (single_doc scope, two sub-queries, margin 0.037). The 30.0 cluster leaves the threshold: gs-25 31.0 (not
+scored), gs-34 31.6, gs-35 15.0, gs-37 5.0, gs-40 27.8. gs-29 76.9 strict → 23.7 none (its miss); gs-06 94.8 and
+gs-09 98.0 stay strict (correct hits: the refusals are B16's). Answerable items leaving strict: gs-02 66.8 and
+gs-23 69.9 (loose, hits), gs-28 22.8 none (a hit: the follow-up "how does it differ" retrieves weakly, cosine
+0.543, the C2 gap).
+
+**Approved (owner, 2026-12-24):** Decision 7A, strict ≥ 70 / loose ≥ 30 on the new scale, the Decision 9 web rule,
+the map constant renamed `WEB_MAP_CONFIDENCE` (web-only maps keep 70). Conditions: a defined small-scope rule (1),
+the fit marked provisional (2), ad-hoc scripts print only the fields they need (3).
+
+**Provisional fit (condition 2).** The coefficients rest on **5 misses and 6 negatives** in retrieval_v1 (and a
+held-out check with 1 miss and 8 negatives). They are constants in `confidence.py` with the run they came from,
+and they are re-fitted on Day 28, when the reranker changes the signals (`python -m eval.confidence_fit`).
+
+**The small-scope rule (condition 1), and why.** The margin is the dominant weight (63.7), and it is not
+scope-safe: a few chunks spread more than many, so an off-topic question in a small document gets a large
+margin. Five unrelated chunks at cosines 0.62 … 0.30 give a margin of 0.32, and the full model alone would put
+that at strict. The best cosine is scope-safe in the other direction: it is a maximum over the scope's chunks,
+so shrinking the scope can only lower it. On the fit data the cosine alone separates well (AUC hit vs miss +
+negatives 0.882 on retrieval_v1, 0.978 on golden), and no negative in either set reached a cosine of 0.624. So:
+- **With 5 or more vector candidates:** score = 100 × min(P_full, P_cosine), with P_cosine the cosine-only fit
+  σ(−12.828 + 20.590 × cosine). Strict needs both, which means a cosine ≥ 0.664, above every negative seen.
+  On the data this costs little. AUC is 0.989 on retrieval_v1 (unchanged) and 0.989 on golden (0.985 for the
+  full model). Leaving each item out of its own fit gives 0.967 on retrieval_v1. gs-09 (cosine 0.656) and 3
+  retrieval_v1 hits (g-024, g-049, h-09) move from strict to loose; gs-40 falls from 27.8 to 9.6.
+- **With fewer than 5 (a scope of 1–4 chunks, or a client sending `top_k` < 5):** the margin can't be measured
+  (`signals_from` records 0) and the score is 70 × P_cosine. It is continuous and always below strict: a handful
+  of chunks can't show that one passage stands out, and the cosine-only fit is the weaker model. On the fit data
+  this rule would put every answerable item at loose and 12 of 14 negatives at none. No eval row has fewer than
+  5 candidates (the report lists them: none), so the rule is guarded by tests. For 1, 2 and 4 chunks, even a
+  cosine of 1.0 with any margin scores below strict, and an off-topic cosine scores none. One unrelated document
+  of 1, 2, 4 or 5 chunks never grounds strict. The Day 16 case (one small document, the World Cup question)
+  grounds none and is logged as a failed query.
+- **Limit:** "never strict when off-topic" rests on off-topic cosines staying below 0.664 with gemini-embedding-001,
+  measured on this corpus. A different embedding model or dimension needs a re-fit.
+
+**Code (Checkpoint 5).** `confidence.py`: `RetrievalSignals` (+ `vector_candidates`), `signals_from`,
+`combined_score`, `score_from_signals`, the fitted constants, `WEB_ONLY_CONFIDENCE = GROUNDING_LOOSE_MIN`; the old
+`FORCED_WEB_CAP` / `WEB_RESCORE_*` / `WEB_CONFIDENCE_*` constants are gone. `hybrid_retrieve`: confidence =
+`score_from_signals`; `_fuse` returns the fused list and `force_web` (3 web results instead of 2); after the
+rerank, web chunks in the top 5 with documents below loose give exactly `WEB_ONLY_CONFIDENCE` and `web_only: true`
+(payload, and the `retrieve` span's metadata with the signals). Concept maps: `WEB_MAP_CONFIDENCE`; the "N%
+confident" badge (`MapListView.js`) and the viewer's Confidence (`ConceptMapViewer.js`) carry a tooltip, "How
+likely your documents hold this topic", or for a web-only map "Built from web sources only: no documents were
+searched, so this is a fixed value" (`utils/formatConfidence.js`, tests). CHANGELOG `[Unreleased]`: the
+behaviour change and the maps' old scores. The retrieval eval reports the heuristic it replaced next to the
+new score on the same retrieval (`eval/retrieval/legacy_confidence.py`). Two runs of `--config web` fetch
+different Tavily results, so a single run has to show before and after. It reproduced all 61 old scores of
+`2026-12-24-baseline-before-confidence` exactly. `test_round_trips` pins the score of its answered turn (the
+fake embedder's cosines now score it below the failed-query line, which adds one INSERT).
+
+**Retrieval eval, before → after** (`2026-12-24-baseline-{before,after}-confidence`, 0 calls): Hit@5 0.909 and
+MRR@5 0.808 unchanged (identical served pages: the ranking is untouched). AUC hit vs miss **0.328 → 0.976**
+(0.989 with the negatives). Bands (questions, Hit@5 rate): strict 25 (0.840) → 45 (1.000), loose 30 (0.967) →
+9 (0.556), none 0 → 1 (0.000). Negatives strict / loose / none 0 / 4 / 2 → **0 / 0 / 6**. With the production
+constants, golden_v1 gives AUC 0.967 / 0.989, strict 26 (all hits) and negatives 0 strict / 1 loose (gs-34
+31.6) / 7 none (`2026-12-24-after-confidence-fit.md`).
 
 ## Plan
 

@@ -14,6 +14,7 @@ from app.generation.llm_client import (
     TURN_RULES_HEADER,
     LLMClient,
 )
+from app.retrieval.confidence import signals_from
 from app.retrieval.context_compressor import SimpleContextCompressor
 from app.retrieval.query_decomposer import QueryDecomposer
 from app.services.answer_preparation import prepare_answer
@@ -46,7 +47,8 @@ class StubRetrieval:
         self.queries.append(query)
         self.scopes.append(kwargs["scope"])
         chunk = _chunk()
-        return {"results": [chunk], "all_candidates": [chunk], "confidence": self.confidence, "fallback_used": False}
+        return {"results": [chunk], "all_candidates": [chunk], "confidence": self.confidence, "fallback_used": False,
+                "signals": signals_from([0.8], [0.5]).as_dict()}
 
     def expand_to_parent_context(self, **kwargs: Any) -> List[Dict[str, Any]]:
         return []

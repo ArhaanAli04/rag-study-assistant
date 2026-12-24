@@ -12,6 +12,7 @@ from google.genai import errors as genai_errors
 
 from app.core.tracing import UsageSink
 from app.generation.llm_client import INSTRUCTIONS_OPEN, LLMClient, format_context, judge_material
+from app.retrieval.confidence import signals_from
 from eval.generation import calibrate, metrics
 from eval.generation import judge as judge_module
 from eval.generation.answer_cache import ResultCache
@@ -211,7 +212,8 @@ def test_a_dropped_connection_is_retried(tmp_path: Path) -> None:
 class _StubRetrieval:
     def hybrid_retrieve(self, query: str, **kwargs: Any) -> Dict[str, Any]:
         chunk = _chunk()
-        return {"results": [chunk], "all_candidates": [chunk], "confidence": 85.0, "fallback_used": False}
+        return {"results": [chunk], "all_candidates": [chunk], "confidence": 85.0, "fallback_used": False,
+                "signals": signals_from([0.8], [0.5]).as_dict()}
 
     def expand_to_parent_context(self, **kwargs: Any) -> List[Dict[str, Any]]:
         return []

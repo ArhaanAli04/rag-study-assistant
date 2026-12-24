@@ -29,6 +29,7 @@ from eval.retrieval import metrics
 from eval.retrieval.configs import DEEP_TOP_K, SERVED_TOP_K, RetrievalConfig
 from eval.retrieval.corpus import IndexedCorpus, sha256_of
 from eval.retrieval.dataset import EvalQuestion
+from eval.retrieval.legacy_confidence import legacy_confidence
 from eval.retrieval.metrics import PageKey
 
 logger = logging.getLogger("eval.retrieval")
@@ -139,6 +140,9 @@ class QuestionResult:
     evidence: str
     web_in_top5: int
     local_candidate_scores: List[float] = field(default_factory=list)
+    signals: Dict[str, float] = field(default_factory=dict)  # the served pass's raw signals (Day 26)
+    legacy_confidence: Optional[float] = None  # the heuristic B2 replaced, on the same retrieval (Day 26)
+    web_only: bool = False
 
 
 def _first_relevant_rank(ranked: Sequence[PageKey], relevant: Set[PageKey]) -> Optional[int]:
@@ -189,6 +193,9 @@ def evaluate_question(service: RetrievalService, question: EvalQuestion, user_id
         local_candidate_scores=[
             float(c["score"]) for c in served["all_candidates"] if c["metadata"].get("source_type") != "web"
         ],
+        signals=dict(served["signals"]),
+        legacy_confidence=legacy_confidence(question.question, served, SERVED_TOP_K),
+        web_only=bool(served.get("web_only")),
     )
 
 
@@ -237,8 +244,26 @@ def _confidence_block(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
         hits = sum(1 for r in in_band if r.hit_at_5)
         bands[band] = {"questions": len(in_band), "hit_at_5_rate": hits / len(in_band) if in_band else None}
     negatives = [r for r in rows if r.type == "negative"]
+    legacy = [r for r in rows if r.legacy_confidence is not None]
+    legacy_block: Optional[Dict[str, Any]] = None
+    if legacy:
+        def legacy_band(r: QuestionResult) -> str:
+            return conf.grounding_level(r.legacy_confidence or 0.0)
+
+        legacy_block = {
+            "auc_hit_vs_miss": metrics.auc(
+                [r.legacy_confidence for r in legacy if r.hit_at_5], [r.legacy_confidence for r in legacy if r.hit_at_5 == 0.0],
+            ),
+            "bands": {b: {"questions": sum(1 for r in legacy if r.hit_at_5 is not None and legacy_band(r) == b),
+                          "hits": sum(1 for r in legacy if r.hit_at_5 and legacy_band(r) == b)} for b in ("strict", "loose", "none")},
+            "negatives_grounding": {b: sum(1 for r in legacy if r.type == "negative" and legacy_band(r) == b)
+                                    for b in ("strict", "loose", "none")},
+        }
     return {
         "auc_hit_vs_miss": metrics.auc(hit_scores, miss_scores),
+        "auc_hit_vs_rest": metrics.auc(hit_scores, miss_scores + [r.confidence for r in negatives]),
+        "web_only": sum(1 for r in rows if r.web_only),
+        "legacy": legacy_block,
         "bands": bands,
         "negatives": {
             "questions": len(negatives),
@@ -432,6 +457,17 @@ def render_markdown(result: RunResult) -> str:
         lines += [
             f"Out-of-corpus negatives: {neg['questions']}, mean confidence {_fmt(neg['mean_confidence'], 1)}, "
             f"max {_fmt(neg['max_confidence'], 1)}; grounding {neg['grounding']}.",
+            "",
+        ]
+    legacy = s["confidence"].get("legacy")
+    if legacy:
+        lines += [
+            f"AUC with the negatives counted as misses: **{_fmt(s['confidence'].get('auc_hit_vs_rest'))}**. Turns grounded "
+            f"loose on web pages only (Decision 9): {s['confidence'].get('web_only', 0)}.",
+            "",
+            f"**Before (the heuristic B2 replaced, on this same retrieval):** AUC {_fmt(legacy['auc_hit_vs_miss'])}; "
+            "bands (questions / hits) " + ", ".join(f"{b} {v['questions']} / {v['hits']}" for b, v in legacy["bands"].items())
+            + f"; negatives {legacy['negatives_grounding']}.",
             "",
         ]
     ev = s["evidence"]

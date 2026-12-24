@@ -1,6 +1,6 @@
 import React, { useState,useRef, useEffect } from 'react';
 import { ChevronDown } from 'lucide-react';
-import { formatConfidence } from '../utils/formatConfidence';
+import { confidenceHint, formatConfidence } from '../utils/formatConfidence';
 import { parseServerTime } from '../utils/serverTime';
 const MapListView = ({ maps, loading, onViewMap, onDeleteMap }) => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -143,7 +143,10 @@ const MapListView = ({ maps, loading, onViewMap, onDeleteMap }) => {
                   <h3 className="text-lg font-semibold text-foreground flex-1 pr-2">
                     {map.topic}
                   </h3>
-                  <span className="px-3 py-1 rounded-full bg-green-500/10 text-green-500 text-xs font-medium whitespace-nowrap">
+                  <span
+                    className="px-3 py-1 rounded-full bg-green-500/10 text-green-500 text-xs font-medium whitespace-nowrap cursor-help"
+                    title={confidenceHint(map.sources)}
+                  >
                     {formatConfidence(map.confidence)} confident
                   </span>
                 </div>

@@ -10,8 +10,9 @@ from app.retrieval.web.search_client import WEB_SEARCH_ERRORS
 
 logger = logging.getLogger(__name__)
 
-# A web-only map has no hybrid score to derive confidence from.
-WEB_ONLY_CONFIDENCE = 70.0
+# A web-only map searches no documents, so the fitted score (how likely the documents hold the topic)
+# doesn't apply; it keeps the fixed value it has always had. Not confidence.WEB_ONLY_CONFIDENCE (Day 26).
+WEB_MAP_CONFIDENCE = 70.0
 WEB_ONLY_SCORE = 0.8
 
 
@@ -79,7 +80,7 @@ class ConceptMapRetriever:
                     {"text": c["text"], "metadata": c["metadata"], "score": WEB_ONLY_SCORE} for c in web_chunks
                 ]
                 all_results = web_results
-                confidence = WEB_ONLY_CONFIDENCE if web_results else 0.0
+                confidence = WEB_MAP_CONFIDENCE if web_results else 0.0
         else:
             logger.warning("Concept-map retrieval with both documents and web off")
 

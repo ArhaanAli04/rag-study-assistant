@@ -734,3 +734,64 @@ New dependencies: **none** (logistic regression and AUC in plain Python, like `e
 - **Langfuse units:** about 1,000 a run. Fine for Hobby, but don't loop runs.
 - Stop points kept (owner): Checkpoint 4 step 1 (span nesting) and Checkpoint 5 step 1 (AUC < 0.7), each
   reported with its numbers.
+
+## Outcome
+
+Day 26 ran 2026-12-19 → 2026-12-24 on `feature/day26-e3-golden-set`, PR #43 (draft, into `develop`), 9 commits
+(`44cbb97` … `3349b9a`). E3's golden set and Langfuse experiments are done; B2's open half (validate or replace
+the confidence) is done by replacement. Details per checkpoint are in the Decisions section above.
+
+**Files, by checkpoint**
+- **1 (calibration v2):** `eval/generation/calibrate.py` (sets, `--replicas`, `render`), `eval/generation/metrics.py`
+  (majority, median, `DECISION_REPLICAS`), `eval/datasets/generation_calibration_v2.labels.jsonl`, the calibration
+  reports, `tests/test_generation_eval.py`.
+- **2 (golden set):** `eval/golden/{__init__,dataset,__main__}.py`, `eval/datasets/golden_v1.jsonl`,
+  `eval/retrieval/corpus.py` (single-doc project), `tests/test_golden_dataset.py`.
+- **3 (runner):** `eval/golden/runner.py`, `eval/generation/judge.py` (cov-v1, history as support),
+  `eval/generation/citations.py` (web citation without web results = fabricated), `eval/generation/runner.py`
+  (`--replicas`), `tests/test_golden_runner.py`; Run A / Run B reports.
+- **4 (Langfuse):** `app/core/tracing.py` (`sync_dataset`, `run_experiment`), `eval/golden/experiment.py`,
+  drill-down spans in the golden runner, `eval_generation` as a plain span, the dirty check in
+  `eval/retrieval/runner.py`, `docs/runbooks/deploy.md` (Dashboards), `tests/test_golden_experiment.py`; the baseline
+  and vector_only reports.
+- **5 (confidence):** `app/retrieval/confidence.py` (signals, fits, `combined_score`, `WEB_ONLY_CONFIDENCE`),
+  `app/retrieval/retrieval_service.py` (score from signals, `_fuse`, the Decision 9 rule, web failures logged and
+  recorded), `app/retrieval/context_assembly.py` (signals, `web_only` in the trace),
+  `app/retrieval/concept_map_retriever.py` (`WEB_MAP_CONFIDENCE`), `app/retrieval/web/search_client.py`
+  (allowlist counts logged), `eval/confidence_fit.py`, `eval/retrieval/legacy_confidence.py`,
+  `eval/retrieval/{runner,__main__}.py` (signals, legacy score, web step, `--ids`); frontend
+  `utils/formatConfidence.js`, `components/MapListView.js`, `components/ConceptMapViewer.js`,
+  `components/MapListView.test.js`; tests `test_confidence.py` (rewritten), `test_answer_preparation.py`,
+  `test_generation_eval.py`, `test_round_trips.py`, `test_feedback_scores.py`; `CHANGELOG.md` `[Unreleased]`;
+  `CLAUDE.md` (owner's "Planned external skills", unchanged); the confidence and after-run reports.
+
+**Checks:** backend suite 768 → 839 passed (Postgres, local); ruff clean; frontend 154 → 159 tests, build compiles;
+CI green on every pushed commit (on `3349b9a` see the PR). Evals: calibration v2 (trusted), golden Run A / Run B,
+two Langfuse experiments plus the after-run, retrieval eval before/after (0 calls), generation gate 3 passes
+(pass), web 10 questions and the 6 negatives.
+
+**UI integration**
+
+| Backend change | Frontend | What the user sees |
+|---|---|---|
+| Confidence is a fitted probability (same field, same 0–100 scale) | `MapListView.js`, `ConceptMapViewer.js`, `utils/formatConfidence.js` | "N% confident" on a map card and the viewer's Confidence carry a tooltip: "How likely your documents hold this topic", or for a web-only map "Built from web sources only: no documents were searched, so this is a fixed value". No new loading / empty / error state (the value is always present). |
+| Grounding bands from the new score; web-only → loose | none (Decision 8A) | Chat behaviour: off-topic questions answer from general knowledge instead of refusing; SSE contract unchanged |
+| Golden set, runner, judge, experiments, `confidence_fit`, legacy score, `web_search` / `signals` / `web_only` in payloads and traces | backend-only | Eval tooling and trace metadata, not in the image's API responses |
+
+**Before / after (tracker Notes, B2 and E3):** confidence AUC golden 0.267 → 0.967 (0.989 with negatives),
+retrieval_v1 0.328 → 0.976; strict band Hit@5 rate 0.84 → 1.00; negatives strict golden 2 → 0, retrieval_v1
+loose/none 4/2 → 0/6; golden refusals 6 → 1; fabricated citations 1 → 0; Hit@5 / MRR@5 unchanged (0.909 /
+0.808). Generation gate (3 passes): strict faithfulness 1.000 (n=43), contradicted 0.005, full relevance 0.964.
+Golden baseline (Run B, 3 passes): grounded faithfulness 0.983, coverage 0.815. Calibration v2: faithfulness
+agreement 0.85 (κ 0.72).
+
+**Deferred or open**
+- **Decision 9 live check:** the rule is covered by unit tests (web-only → exactly loose; no web → the
+  documents' score; strong documents + web → the documents' score; a failed search is logged and recorded),
+  but no eval run has exercised it. Re-run the 6 negatives with the fixed logging (owner command), and check
+  it once live on the next web-on environment.
+- **B16** (strict refusal rule, invented web citations): tracked, not today. gs-06 is the one golden refusal left.
+- **golden_v2 notes:** the negatives' point 1 / 2 overlap; split gs-24 point 3.
+- **C2:** follow-up questions retrieve weakly (gs-28 at none, gs-29's miss).
+- **Re-fit on Day 28** (reranker): the coefficients are provisional (5 misses + 6 negatives).
+- The empty `golden-v1-spike` dataset in rag-dev (the SDK can't delete a dataset).

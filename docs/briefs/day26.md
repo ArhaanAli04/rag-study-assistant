@@ -616,6 +616,33 @@ and the payload carries `web_search: {ran, chunks, error}`. `WebSearchClient.sea
 domain allowlist" (counts only), and the retrieval eval reports failures and empty searches per run (test). The
 re-run of the 6 negatives tells which cause it was.
 
+**Re-run (owner, `2026-12-24-web-negatives-2`, commit 1c6cb59, clean): the guess above was wrong.** All 6 searched
+(`ran: true`), **0 errors**, and 0 usable chunks each. So Tavily answered, and every result was dropped by the
+domain allowlist (or had no text). The run's log has the "N results, M on the domain allowlist" lines if the
+split matters. This is **expected behaviour, not a bug**: the fallback asks for 3 results, and the allowlist holds
+6 domains (wikipedia.org, .edu, arxiv.org, stackexchange.com, stackoverflow.com, geeksforgeeks.org). For an
+off-topic query ("hello how are you", the World Cup, photosynthesis) Tavily's top 3 are typically news, sport or
+encyclopedia sites outside it. **In production, an off-topic question with no allowlisted web result grounds
+none, and Decision 9 applies only when an allowlisted page ranks in the served top 5.** The rule's three cases
+are unit-tested (`test_confidence.py`: web-only → exactly loose; no web chunks → the documents' score; strong
+documents + web → the documents' score), and one live web-on check is on the owner's list. The logging fix stays:
+the catch-all also hid real failures.
+
+**Hardening before the merge (owner).** Production has web search on, so the narrowed catch must never turn a
+Tavily failure into a failed chat turn. `WebSearchClient.search` now turns every failure it can meet into
+`WEB_SEARCH_ERRORS`, at the client boundary, with no catch-all:
+- tavily-python's own errors (its `TimeoutError` wraps requests' timeouts; 400 / 401 / 403 / 429 / 432 / 433);
+- requests' `RequestException` (connection, SSL, a non-JSON body, 5xx via `raise_for_status`);
+- the two the library leaks on a reply it doesn't expect, converted to a new `WebSearchError`: `TypeError`
+  (a 1xx / 3xx status ends in `raise None`) and `AttributeError` (a JSON body that isn't an object);
+- odd items are skipped (not a dict, no string URL), and non-string titles and contents become "".
+
+The Redis web cache fails open: a read error is a miss and a write error is skipped. Render's shared 25 MB Key
+Value can refuse a `SETEX` when full, which the catch-all used to hide. `tests/test_web_search_failures.py` runs
+the real tavily-python client over a faked `requests.post`: 13 failure shapes, all a web-search error, and odd
+items skipped. A chat on a document where Tavily raises a raw connection or read-timeout error still answers
+from the document (SSE contract intact, local sources only), and logs `Web search failed (<class>)`. Suite 839 → 855.
+
 ## Plan
 
 **Checkpoint 1 — Fresh calibration references (carried in), about 5 files**

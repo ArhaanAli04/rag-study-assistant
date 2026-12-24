@@ -16,10 +16,19 @@ from app.core.config import settings
 
 logger = logging.getLogger("rag_assistant.retrieval.web")
 
-# What a web search can fail with: no key configured (RuntimeError below), Tavily's own errors, or
-# the HTTP layer underneath. Callers that treat web results as optional catch exactly these.
+
+class WebSearchError(RuntimeError):
+    """A Tavily reply this client can't use: an unexpected status or response shape (Day 26)."""
+
+
+# What a web search can fail with: no key configured (RuntimeError below), a reply we can't use
+# (WebSearchError), Tavily's own errors (its TimeoutError wraps requests' timeouts), or the HTTP layer
+# underneath (requests.RequestException: connection errors, other HTTP statuses, a body that isn't JSON).
+# search() turns everything else it can meet into WebSearchError, so callers that treat web results as
+# optional catch exactly these and a Tavily failure never fails a chat turn.
 WEB_SEARCH_ERRORS: tuple[type[Exception], ...] = (
     RuntimeError,
+    WebSearchError,
     BadRequestError,
     ForbiddenError,
     InvalidAPIKeyError,
@@ -68,24 +77,37 @@ class WebSearchClient:
         """
         Returns a list of results: {url, title, content}
         """
-        resp = self.client.search(
-            query,
-            max_results=max_results,
-            search_depth="advanced",
-            topic="general",
-            include_answer=False,
-        )  # [web:56][web:59][web:65]
-        raw_results = resp.get("results", [])
+        try:
+            resp = self.client.search(
+                query,
+                max_results=max_results,
+                search_depth="advanced",
+                topic="general",
+                include_answer=False,
+            )  # [web:56][web:59][web:65]
+        except (TypeError, AttributeError) as exc:
+            # Both come from inside tavily-python on a reply it doesn't expect. It ends a non-200 reply with
+            # `raise response.raise_for_status()`, which for a status raise_for_status accepts (1xx / 3xx) is
+            # `raise None`, a TypeError; and its search() calls `.get` on the decoded body, an AttributeError when
+            # the body is JSON but not an object (a list, null, a string).
+            raise WebSearchError(f"Tavily returned a reply it can't parse ({type(exc).__name__})") from exc
+        raw_results = resp.get("results", []) if isinstance(resp, dict) else None
+        if not isinstance(raw_results, list):
+            raise WebSearchError("Tavily returned an unexpected response shape")
         filtered: List[Dict[str, Any]] = []
         for r in raw_results:
-            url = r.get("url") or ""
-            if not _is_credible(url):
+            if not isinstance(r, dict):
                 continue
+            url = r.get("url")
+            if not isinstance(url, str) or not _is_credible(url):
+                continue
+            content = r.get("content") or r.get("raw_content") or ""
+            title = r.get("title")
             filtered.append(
                 {
                     "url": url,
-                    "title": r.get("title", ""),
-                    "content": r.get("content", "") or r.get("raw_content", ""),
+                    "title": title if isinstance(title, str) else "",
+                    "content": content if isinstance(content, str) else "",
                 }
             )
         # Day 26: an empty web result has two causes (Tavily found nothing / the allowlist dropped it all);

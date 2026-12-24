@@ -31,7 +31,8 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  e14c927 on develop (merge of PR #41, Day 25; feature branch deleted)
+Last commit:  the Day 26 close-out on feature/day26-e3-golden-set (PR #43 into develop, not merged yet; develop
+              = e14c927, the merge of PR #41, Day 25)
 Pushed:       master = v0.4.1 (tag v0.4.1 on f4bab39, release PR #38, 2026-12-10 UTC — the first release
               tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = e14c927. Production =
               v0.4.1 (Day 22's release automation + rollback-tolerant startup on top of v0.4.0's projects);
@@ -50,11 +51,10 @@ Deploys:      Production rag-study-assistant-api (Render free, Singapore, master
               web search off, email login only (Google values are placeholders). Vercel: Preview →
               REACT_APP_API_URL = staging; Production + Development → production (until Day 21 every preview
               called production). Render PR Previews off
-Uncommitted:  Day 25 post-merge record, for Day 26's first commit (like Day 23's record): docs/briefs/day25.md
-              ("After the merge": staging results, the topic-tagging latency finding), docs/runbooks/deploy.md
-              (error-rate widget: empty = no errors), the tracker's CO2 note, this file. Local rag (dev) holds
-              throwaway smoke accounts (ids 37, 38) and the Day 24 live-check account (its Day 25 chats: one on
-              DL_Unit5_RNN.pdf, the relabel-check chats)
+Uncommitted:  none. Local rag (dev) holds throwaway smoke accounts (ids 37, 38) and the Day 24 live-check
+              account (its Day 25 chats: one on DL_Unit5_RNN.pdf, the relabel-check chats). rag-dev Langfuse holds
+              dataset golden_v1 (40 items, 3 experiments) and an empty golden-v1-spike dataset (the SDK can't
+              delete one)
 Untracked:    none. Local only (gitignored): the old SQLite files + backups in backend/data/ (refused by
               Settings since Day 15), the v0.2.2 and v0.3.1 production dumps in backend/data/backups/, the Day 19 demo
               PDFs + generator in backend/data/demo/day19-live-check/;
@@ -184,12 +184,33 @@ Day 25:       Prompt management, structured logs, dashboards (no tracker ID; not
               on staging traces (topic-classifier v1, chat-answer v1); Operations dashboard imported from the six
               files (error-rate widget empty = no errors); a manual smoke failed on a Gemini 503 → issue #42
               opened, the next passed → #42 closed automatically. Notes in docs/briefs/day25.md
-Next:         Day 26 (golden eval set as a Langfuse dataset + the gate, E3), starting with this carry-over
-              (commit the uncommitted Day 25 record first). Findings for Day 26 to take on (from Day 24): the
-              calibration labels are stale since Day 15 (4 of 20); judge replicas split on the same claim (g-020
-              re-judged 1/3); the confidence heuristic (a strict refusal on opinion questions, off-topic answers
-              at loose). Stays on CO2 for a latency day: topic tagging blocks the answer (one Gemini call, no
-              timeout). Render hours: last scheduled look done 2026-12-15 — 4.93 / 750 h, pipeline 9 / 500 min,
+Day 26:       Golden eval set as a Langfuse dataset (E3, golden half; In Progress until Day 27's CI gate) + the
+              confidence replacement (B2 Done) — PR #43, CI green, not merged yet (2026-12-19 … 2026-12-24).
+              Calibration v2 (fresh blind labels, owner-adjudicated: faithfulness 0.85, κ 0.72) → judge replicas:
+              3 passes, median / majority, for anything that decides something. eval/datasets/golden_v1.jsonl
+              (40 items: single / conversation / opinion / negative, 13 from owner chats), python -m eval.golden
+              check / run [--langfuse] / plan / render / spotcheck; cov-v1 coverage judge (owner spot check 0/30
+              wrong). Langfuse: dataset golden_v1 in rag-dev, experiments {config}-{commit}[-label]
+              (tracer.sync_dataset / run_experiment, fail closed); experiment traces hold no generation
+              (eval_generation is a plain span), so cost / TTFT widgets exclude them. Baseline Run B: grounded
+              faithfulness 0.983, coverage 0.815; vector_only screened, baseline stays. Confidence =
+              confidence.score_from_signals: 100 × min(P_full, P_cosine) from raw best cosine, best ts_rank_cd and
+              the top-1/top-5 cosine margin (logistic fits, eval/confidence_fit.py), 70 × P_cosine below 5 vector
+              candidates (never strict); thresholds 70 / 30 as probabilities; web chunks in the top 5 with documents
+              below loose → exactly 30 (WEB_ONLY_CONFIDENCE). AUC golden 0.267 → 0.967 (held out), retrieval_v1
+              0.328 → 0.976; off-topic strict 2 → 0; golden refusals 6 → 1 (gs-06, B16); generation gate (3 passes)
+              strict faithfulness 1.000, contradicted 0.005. Map "N% confident" tooltip. Web-search failures are now
+              caught exactly, logged and recorded (WebSearchClient turns every failure into a web-search error; the
+              web cache fails open). Coefficients provisional: re-fit on Day 28. Suite 768 → 855, frontend 154 →
+              159. Notes in docs/briefs/day26.md
+Next:         Merge PR #43, then Day 27 (CI eval gate, cache threshold; E3's second half). Day 26 finding: the
+              6 web negatives got no web chunk because Tavily's top 3 had nothing on the 6-domain allowlist (re-run:
+              searched, 0 errors, 0 usable chunks), so an off-topic question with no allowlisted page grounds none
+              and Decision 9 applies only when an allowlisted page reaches the top 5. Owner items: a live web-on
+              check of Decision 9 (an off-topic question with an allowlisted page in the top 5 grounds loose at
+              exactly 30) on the next staging / production web-on check; post-5 screenshots. B16 (strict refusal rule, gs-06) and C2
+              (gs-28 follow-ups) stay open. Stays on CO2 for a latency day: topic tagging blocks the answer (one
+              Gemini call, no timeout). Render hours: last scheduled look done 2026-12-15 — 4.93 / 750 h, pipeline 9 / 500 min,
               bandwidth 2 MB, no action, staging stays (meter resets on the 1st). Open: B15 with B11 / B12
               on one day; doc_version per user (CO5); the silent scope miss in the semantic-cache log;
               manifest.json on previews (crossorigin="use-credentials"); staging's S3 key also reaches rag-prod

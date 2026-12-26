@@ -249,6 +249,8 @@ v0.5.0 checklist:
       repo copies with `rag-prod`'s keys (`python -m scripts.sync_prompts`, then `--apply`). Without it
       production serves the repo copies and logs one "not synced yet" warning per prompt: harmless, but
       no generation is linked to a version.
+- [ ] **Weekly golden run** (Day 27): "Weekly run: owner setup" under Evals in CI below, before the release PR
+      merges, including the decision about the course files.
 - [ ] Then `gh workflow run post-deploy.yml -f target=api-production`, one chat on production, and its
       trace in `rag-prod`.
 
@@ -424,6 +426,107 @@ A multi-query widget (the error rate) can be authored only in the UI or through 
 its REST API (https://langfuse.com/docs/metrics/features/custom-dashboards); importing its exported file
 works.
 
+## Evals in CI (Day 27)
+
+| | Retrieval gate | Weekly golden run |
+|---|---|---|
+| Where | `ci.yml`, a step of the required `backend` job, on every PR | `weekly-golden.yml`, Sundays 06:00 UTC and by hand |
+| Measures | Recall@5 and MRR@5 of 17 questions on 48 pages written for it (`backend/eval/gate/`) | the 40 golden questions on the real course files: retrieval, answers, judge |
+| Needs | nothing: vectors are recorded, no key, no network | the private corpus, the eval Gemini key, `rag-dev`'s Langfuse keys |
+| When red | the merge is blocked | nothing is blocked: repeat it locally first |
+| Can't see | the model, the prompt, query decomposition, web search | small changes: one judge pass is a screening |
+
+### The retrieval gate is red
+
+The run's summary page shows both metrics with the value each blocks below (Recall@5: baseline − 0.05, MRR@5:
+baseline − 0.10) and the pages each question lost.
+
+| Message | Meaning | What to do |
+|---|---|---|
+| `Recall@5 … -> …, MRR@5 … -> …` | the PR makes retrieval worse on the gate's questions | fix the PR. If the loss is a deliberate trade, update the baseline and give the reason in the PR |
+| `no recorded vector for …` | chunking, query preprocessing or the embedding model changed, so the recorded vectors don't fit | record again, then update the baseline |
+| warning `baseline stale, update it` | Recall@5 got better | update the baseline in the same PR, or a later PR can lose the gain unnoticed |
+
+From `backend/`, with `EVAL_DATABASE_URL` set (CLAUDE.md, Key Commands):
+
+```powershell
+python -m eval.gate             # the check CI runs (no key)
+python -m eval.gate record      # re-record vectors.npz: only this needs the eval Gemini key
+python -m eval.gate baseline    # rewrite baseline.json (no key)
+```
+
+`baseline` first breaks retrieval in three known ways (`CHAT_TOP_K` 2, `RERANK_TOP_K` 2, vector scores reversed) and
+refuses to write a baseline that wouldn't block all three.
+
+### The weekly run is red
+
+GitHub emails a failed scheduled run to whoever last changed its schedule. The log and the summary page hold ids and
+numbers only, because this repo is public and the course files aren't. The questions, answers and judge verdicts are
+in `rag-dev`: Datasets → `golden_v1` → the experiment `baseline-<commit>-weekly-<run>-<attempt>`.
+
+| Message | What to do |
+|---|---|
+| `Below the gate at 1 judge pass` | repeat locally: `python -m eval.golden run --config baseline --replicas 3 --label weekly-check`. Only three passes decide anything. If it is still below, compare with the last green week's experiment |
+| `Incomplete` | the daily quota ran out, or an item got no verdict after its retries. Not a quality result: run it again after the quota resets |
+| `Not set in environment eval: …` | the setup below isn't finished |
+| `CorpusError: …` | a file in the private repo isn't the one `backend/eval/corpus/manifest.json` pins |
+| `Stopped with exit code …` | a crash. Only the exception's name is public: repeat it locally to see the rest |
+
+**Budget:** about 160 requests of the eval key's 500 a day (40 answers + 120 judge calls, more with retries), so don't
+plan another full eval for the same quota day. It resets at midnight Pacific, one to two hours after the run starts.
+Langfuse: about 1,000 of the 50,000 units a month per run.
+
+**Stop it:** `gh workflow disable weekly-golden.yml`. GitHub also disables schedules after 60 days without repository
+activity.
+
+### Weekly run: owner setup (once, at v0.5.0)
+
+Do this before the release PR merges: the schedule goes live when the file reaches `master`. If the answer to step 1
+is no, skip the rest and disable the workflow after the release.
+
+1. **Decide whether the six course files may be stored on GitHub** in a private repo. Some are other people's lecture
+   material.
+2. Create the private repo and fill it. From the repo root, in PowerShell:
+   ```powershell
+   $src = (Get-Location).Path
+   gh repo create rag-eval-corpus --private
+   New-Item -ItemType Directory ..\rag-eval-corpus\corpus | Out-Null
+   Set-Location ..\rag-eval-corpus
+   git init -b main
+   [IO.File]::WriteAllText("$PWD\.gitattributes", "* -text`n")   # git must not touch line endings: the files are pinned by hash
+   Get-ChildItem "$src\backend\eval\corpus" -Exclude manifest.json | Copy-Item -Destination corpus
+   Copy-Item "$src\backend\eval\.cache\embeddings.sqlite" .
+   git add -A; git status --short          # .gitattributes, six files under corpus/, embeddings.sqlite
+   git commit -m "eval corpus"
+   git remote add origin https://github.com/ArhaanAli04/rag-eval-corpus.git
+   git push -u origin main
+   Set-Location $src
+   ```
+3. Create the environment. On `rag-study-assistant`: Settings → Environments → New environment → `eval` → Deployment
+   branches and tags → Selected branches and tags → add `master` and `develop`.
+4. Create a read-only deploy key, store its private half as a secret, then delete both files:
+   ```powershell
+   ssh-keygen -t ed25519 -C "weekly golden run" -f "$env:TEMP\eval_corpus_key" -N '""'
+   gh repo deploy-key add "$env:TEMP\eval_corpus_key.pub" --repo ArhaanAli04/rag-eval-corpus --title "weekly golden run"
+   cmd /c "gh secret set EVAL_CORPUS_DEPLOY_KEY --env eval < %TEMP%\eval_corpus_key"
+   Remove-Item "$env:TEMP\eval_corpus_key", "$env:TEMP\eval_corpus_key.pub"
+   ```
+5. Add the other three secrets and the variable. Each `gh secret set` asks for its value, so nothing lands in the shell
+   history. **`EVAL_GEMINI_API_KEY` must be the eval project's key, never production's:** CI has no `.env` to compare
+   it with, so the key guard can't catch a mix-up there. The Langfuse keys are `rag-dev`'s.
+   ```powershell
+   gh secret set EVAL_GEMINI_API_KEY --env eval
+   gh secret set LANGFUSE_PUBLIC_KEY --env eval
+   gh secret set LANGFUSE_SECRET_KEY --env eval
+   gh variable set EVAL_CORPUS_REPO --env eval --body "ArhaanAli04/rag-eval-corpus"
+   gh secret list --env eval               # four names
+   ```
+6. After the release, on a day with no other eval: `gh workflow run weekly-golden.yml`, then `gh run watch`. Expect
+   about 15 minutes, a green run, a summary with 40 items, and a new experiment on `golden_v1` in `rag-dev`.
+
+When the chunking or the golden questions change, copy the new `embeddings.sqlite` (and any new course file) into the
+private repo. Until then the run embeds the missing texts again every week, from the same key's 1,000 a day.
+
 ## Commands
 
 ```powershell
@@ -434,6 +537,8 @@ gh run rerun <run id> --failed                        # re-run failed jobs (a re
 gh workflow run post-deploy.yml -f target=api-staging     # smoke what staging runs now
 gh workflow run post-deploy.yml -f target=api-production  # /health of production now (any commit)
 gh issue list --label deploy-check                    # open deploy problems
+gh workflow run weekly-golden.yml                     # the golden run now (from v0.5.0; about 160 requests of the eval key)
+gh run list --workflow weekly-golden.yml --limit 4    # the last weekly runs
 gh release list --limit 5
 cd backend; python -m scripts.langfuse_check --last-trace   # Langfuse keys + newest trace (names, types, ms, usage, linked prompt)
 cd backend; python -m scripts.sync_prompts                  # repo prompts vs production in this shell's project (dry run; --apply pushes)

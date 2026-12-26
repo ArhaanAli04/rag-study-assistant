@@ -5,6 +5,8 @@ python -m eval.golden run --config baseline [--replicas N] [--ids gs-01,gs-02] [
                                  answer and judge the set: results/{date}-golden-{config}[-label].{json,md}
 python -m eval.golden run --langfuse …   the same run, also synced to the rag-dev dataset golden_v1 and recorded
                                  as a Langfuse experiment `{config}-{commit}[-label]` (keys from .env)
+python -m eval.golden run --fail-on-gate …   exit 3 when the run is below the absolute gate, 2 when an item has no
+                                 verdict (weekly-golden.yml)
 python -m eval.golden plan --config … [--replicas N] [--ids …]
                                  the Gemini calls and Langfuse units a run would cost, from the caches (no call)
 python -m eval.golden sync       upsert the dataset into this shell's Langfuse project (no Gemini key needed)
@@ -35,7 +37,7 @@ from eval.generation.judge import DEFAULT_JUDGE_MODEL
 from eval.generation.runner import build_context
 from eval.golden import experiment
 from eval.golden.dataset import DEFAULT_PATH, GoldenItem, load_items, problems_against_corpus
-from eval.golden.runner import GoldenContext, judged_question, rerender, result_paths, run, write_results
+from eval.golden.runner import GoldenContext, GoldenRun, judged_question, rerender, result_paths, run, write_results
 from eval.retrieval.configs import CONFIGS
 from eval.retrieval.corpus import SINGLE_DOC_FILE, index_corpus, indexed_page_texts, sha256_of
 from eval.retrieval.database import eval_session_factory
@@ -46,6 +48,10 @@ from eval.retrieval.rate_limit import EMBEDDING_RPM, EMBEDDING_TPM, RateLimiter
 from eval.retrieval.runner import RESULTS_DIR
 
 logger = logging.getLogger("eval.golden")
+
+# Not 1: that is also a crash's exit code, and the weekly job reports them differently.
+EXIT_INCOMPLETE = 2
+EXIT_BELOW_GATE = 3
 
 PAGE_EXCERPT_CHARS = 1500
 # Header and footer lines of the course files name people and an institution (a lab write-up's
@@ -198,6 +204,17 @@ def sync_step(args: argparse.Namespace, items: List[GoldenItem]) -> None:
     logger.info("synced %d items to Langfuse dataset %s", synced, dataset_name(args))
 
 
+def exit_code(result: GoldenRun, fail_on_gate: bool) -> int:
+    if not result.complete:
+        return EXIT_INCOMPLETE
+    if not fail_on_gate:
+        return 0
+    # The gate averages judged items only, so a run whose failing items got no verdict would pass it.
+    if result.summary["errors"]:
+        return EXIT_INCOMPLETE
+    return 0 if result.summary["gate"]["passes"] else EXIT_BELOW_GATE
+
+
 def live_step(args: argparse.Namespace, items: List[GoldenItem]) -> None:
     """`run` (plain or `--langfuse`) and `plan`: the indexed corpus, the caches and the eval context."""
     items = selected(args, items)
@@ -256,8 +273,9 @@ def live_step(args: argparse.Namespace, items: List[GoldenItem]) -> None:
         logger.info("Langfuse experiment %s (id %s)", result.meta["langfuse"]["run_name"], report.experiment_id)
         if report.unlinked:
             logger.warning("ran but not recorded in Langfuse: %s", ", ".join(report.unlinked))
-    if not result.complete:
-        raise SystemExit(2)
+    code = exit_code(result, args.fail_on_gate)
+    if code:
+        raise SystemExit(code)
 
 
 def main() -> None:
@@ -272,6 +290,7 @@ def main() -> None:
     parser.add_argument("--ids", help="comma-separated item ids, in this order")
     parser.add_argument("--label", help="suffix for the result files")
     parser.add_argument("--force", action="store_true", help="overwrite today's results for this config/label")
+    parser.add_argument("--fail-on-gate", action="store_true", help="run: exit 3 below the absolute gate, 2 if an item has no verdict")
     parser.add_argument(
         "--langfuse", action="store_true",
         help="run: sync the dataset to this shell's Langfuse project (rag-dev) and record the run as an experiment",

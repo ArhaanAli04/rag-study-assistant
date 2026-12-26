@@ -14,12 +14,13 @@ from eval.generation.answer_cache import ResultCache
 from eval.generation.citations import chunks_from_context_pages
 from eval.generation.judge import CoverageVerdict, Judge, JudgeFailure, coverage_problem
 from eval.generation.runner import EvalContext, evaluate_question, replica_block
-from eval.golden.__main__ import SPOTCHECK_MIX, pick_spotcheck, render_spotcheck
+from eval.golden.__main__ import SPOTCHECK_MIX, exit_code, pick_spotcheck, render_spotcheck
 from eval.golden.dataset import GoldenItem, Turn
 from eval.golden.runner import (
     HISTORY_LABEL,
     GoldenContext,
     GoldenResult,
+    GoldenRun,
     aggregate,
     evaluate_item,
     faithfulness_material,
@@ -233,6 +234,22 @@ def _result(item_id: str, item_type: str, grounding: str, faithfulness: Optional
         mrr_at_5=None, faithfulness=faithfulness, faithfulness_replicas=[faithfulness], relevance="full",
         relevance_labels=["full"], coverage=1.0, coverage_replicas=[1.0], point_verdicts=[["present"]],
     )
+
+
+def test_exit_codes_separate_below_the_gate_from_incomplete() -> None:
+    def code(rows: List[GoldenResult], complete: bool = True, fail_on_gate: bool = True) -> int:
+        return exit_code(GoldenRun({}, aggregate(rows, 1), rows, complete), fail_on_gate)
+
+    good, bad = _result("gs-01", "single", "strict", 1.0), _result("gs-02", "single", "strict", 0.2)
+    for row in (good, bad):
+        row.claims = [{"verdict": "supported"}]
+    no_verdict = replace(good, id="gs-03", error="judge: no valid verdict")
+
+    assert code([good]) == 0
+    assert code([bad]) == 3
+    assert code([bad], fail_on_gate=False) == 0
+    assert code([good, no_verdict]) == 2, "the gate ignores items without a verdict"
+    assert code([good], complete=False, fail_on_gate=False) == 2
 
 
 def test_faithfulness_where_general_knowledge_is_allowed_is_kept_out_of_the_grounded_average() -> None:

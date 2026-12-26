@@ -1,0 +1,145 @@
+# Weekly golden run (E3, Day 27): the 40 golden questions through the chat's own retrieval and prompt, judged once.
+#
+# The retrieval gate in ci.yml runs on every PR but knows neither the real course files nor the model. This run
+# does, so it catches what the gate can't: a worse prompt, a changed Gemini model, retrieval that is worse on real
+# documents. One judge pass is a screening: a red run means "repeat locally with 3 passes", not "revert".
+# What to do, budget and one-time setup: docs/runbooks/deploy.md, "Evals in CI".
+#
+# Privacy: this repo is public, so its logs are too. The course files come from a private repo, and
+# .github/scripts/weekly-golden.sh publishes only ids and numbers. No step uploads an artifact.
+#
+# Security: only a schedule or someone with write access starts it, never a pull request, and environment `eval`
+# admits only master and develop. The secrets reach only the steps that name them, not the pip install.
+#
+# Schedules run only from the default branch: this file does nothing until it is on master (v0.5.0). It then runs
+# develop's code, which is what the next release will ship.
+name: Weekly golden run
+
+on:
+  schedule:
+    # Sundays 06:00 UTC: it spends what is left of the eval key's day before Gemini's daily quota resets at
+    # midnight Pacific (07:00 or 08:00 UTC).
+    - cron: "0 6 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-golden
+  cancel-in-progress: false
+
+jobs:
+  golden:
+    name: golden
+    runs-on: ubuntu-24.04
+    # 160 Gemini requests at 14 a minute are about 12 minutes; the rest is for retries.
+    timeout-minutes: 60
+    environment: eval
+    services:
+      # Same image as ci.yml. No password: a throwaway database only this job can reach.
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg17
+        env:
+          POSTGRES_DB: rag_eval
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rag_eval"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - name: Check the setup
+        env:
+          EVAL_CORPUS_REPO: ${{ vars.EVAL_CORPUS_REPO }}
+          EVAL_CORPUS_DEPLOY_KEY: ${{ secrets.EVAL_CORPUS_DEPLOY_KEY }}
+          EVAL_GEMINI_API_KEY: ${{ secrets.EVAL_GEMINI_API_KEY }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+        run: |
+          missing=""
+          for name in EVAL_CORPUS_REPO EVAL_CORPUS_DEPLOY_KEY EVAL_GEMINI_API_KEY LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Not set in environment eval:$missing (docs/runbooks/deploy.md, Evals in CI)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+        with:
+          ref: develop
+          persist-credentials: false
+
+      - name: Fetch the private corpus
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ vars.EVAL_CORPUS_REPO }}
+          ssh-key: ${{ secrets.EVAL_CORPUS_DEPLOY_KEY }}
+          path: private-corpus
+          persist-credentials: false
+
+      # manifest.json stays ours: it pins each file's sha256, so a changed course file stops the run.
+      - name: Put the corpus in place
+        run: |
+          mkdir -p backend/eval/.cache
+          cp private-corpus/corpus/* backend/eval/corpus/
+          cp private-corpus/embeddings.sqlite backend/eval/.cache/
+          rm -rf private-corpus
+          git checkout -- backend/eval/corpus/manifest.json
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      # As in ci.yml's backend job.
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng poppler-utils postgresql-client
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install --no-deps --force-reinstall opencv-contrib-python-headless==4.12.0.88
+
+      # Generated for this job: rag_app's password and the Settings fields the eval never uses.
+      - name: Postgres - throwaway credentials, schema and role
+        env:
+          PGHOST: localhost
+          POSTGRES_USER: postgres
+          POSTGRES_DB: rag_eval
+        run: |
+          for name in RAG_APP_PASSWORD JWT_SECRET_KEY GOOGLE_CLIENT_SECRET; do
+            value=$(openssl rand -hex 24)
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+            export "$name=$value"
+          done
+          echo "GOOGLE_CLIENT_ID=eval.apps.googleusercontent.com" >> "$GITHUB_ENV"
+          echo "GOOGLE_REDIRECT_URI=http://localhost:8000/auth/google/callback" >> "$GITHUB_ENV"
+          sh scripts/postgres/init-rag-schema.sh
+
+      - name: Golden run
+        working-directory: backend
+        env:
+          GEMINI_API_KEY: ${{ secrets.EVAL_GEMINI_API_KEY }}
+          # The key guard compares with .env's production key; here there is no .env, so the job says where the
+          # key comes from (eval/retrieval/key_guard.py).
+          EVAL_KEY_SOURCE: github-environment-eval
+          # rag-dev, like local experiments. Content on: the trace is the only place to see why an item failed.
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          LANGFUSE_CAPTURE_CONTENT: "true"
+          DATABASE_SCHEMA: rag
+          # Two runs of one commit with the same label would merge into one Langfuse experiment.
+          LABEL: weekly-${{ github.run_number }}-${{ github.run_attempt }}
+        run: |
+          export EVAL_DATABASE_URL="postgresql+psycopg://rag_app:${RAG_APP_PASSWORD}@localhost:5432/rag_eval"
+          export DATABASE_URL="$EVAL_DATABASE_URL"
+          bash ../.github/scripts/weekly-golden.sh "$LABEL"

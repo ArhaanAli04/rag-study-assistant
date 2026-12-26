@@ -277,3 +277,93 @@ day that has one.
   signal is the hit rate in Langfuse (`semantic_cache.lookup` spans), which has little traffic yet.
 - **CLAUDE.md's Current Status** still says PR #43 isn't merged (it is: `a592571`). Not edited; tell me if you want it
   updated.
+
+## Outcome
+
+Done 2026-12-26 on `feature/day27-eval-gate`, PR #44 into `develop`, commits `3a813cf`, `6b81812`, `d0a882e` plus this
+close-out. E3's second half is built: the gate runs on every PR, and the weekly run waits for `master` (v0.5.0).
+CO5 part 1 is measured, and its answer replaced the plan.
+
+### What changed against the plan
+- **MRR@5 blocks too** (tolerance 0.10). Fusing the vector scores backwards (B8) left Recall@5 unchanged, on the first
+  question set and on a harder one. `python -m eval.gate baseline` now refuses to write a baseline unless all three
+  known breaks fail.
+- **The corpus grew before the baseline was frozen:** 24 → 48 pages, 12 → 17 questions. The first version scored 1.000 /
+  1.000. q-13 and q-17 miss today and stay in as headroom.
+- **"Same intent" became symmetric** (owner): `same` only if each question's stored answer would fully answer the other,
+  because the cache compares by similarity and can't see direction. s-02, s-04 and s-29 were relabelled. Final set:
+  27 same / 43 different / 10 context.
+- **Decision 5, final (owner): neither 5A nor 5B, but an exact-match cache on first questions.** The 20% stop rule
+  triggered: the safe threshold (0.9893) caught 0 of 27. The key is the normalized question; no embedding call; lookup
+  and store are skipped once a chat has history. Semantic matching stays off until Day 32.
+- **The weekly job publishes filtered output only** (not in the plan): this repo's logs are public, and a database error
+  can quote course text.
+
+### Files
+- **1:** `app/retrieval/context_assembly.py` (`CHAT_TOP_K`), `app/api/routes/chat.py` and `app/services/chat_pipeline.py` (no
+  `top_k` parameter), `frontend/src/components/ChatWindow.js` + test, `eval/retrieval/{configs,runner}.py`,
+  `eval/golden/runner.py`, `eval/confidence_fit.py` (`METRIC_K`), `tests/test_api_smoke.py`, `tests/test_chat_tracing.py`.
+- **2:** `eval/gate/` (`runner.py`, `__main__.py`, `corpus.jsonl`, `questions.jsonl`, `vectors.npz`, `baseline.json`),
+  `eval/retrieval/corpus.py` (`user_email`), `eval/retrieval/embedding_cache.py` (`embedding_key`),
+  `.github/workflows/ci.yml` (step "Retrieval gate"), `tests/test_eval_gate.py`.
+- **3:** `eval/cache_threshold.py`, `eval/datasets/cache_pairs_v1.jsonl`, `eval/results/2026-12-26-cache-threshold.md`,
+  `app/services/caches/semantic_cache.py`, `app/services/chat_pipeline.py`, `app/services/container.py`, `CHANGELOG.md`,
+  `docs/architecture/layout.md`; `eval/cache_tuner.py` deleted; tests `test_semantic_cache.py`, `test_api_smoke.py`,
+  `test_project_retrieval.py`, `test_event_loop.py`, `test_chat_tracing.py`, `test_app_factory.py`.
+- **4:** `.github/workflows/weekly-golden.yml`, `.github/scripts/weekly-golden.sh`, `eval/golden/__main__.py`
+  (`--fail-on-gate`), `eval/retrieval/key_guard.py`, `docs/runbooks/deploy.md` ("Evals in CI"), `tests/test_golden_runner.py`,
+  `tests/test_retrieval_eval.py`.
+- **5:** this Outcome, post 5 and 9 material logs, learning notes (local).
+
+### Numbers
+
+| Gate | Recall@5 | MRR@5 | Result |
+|---|---|---|---|
+| Correct code = baseline | 0.882 | 0.744 | pass |
+| Blocks below | 0.832 | 0.644 | |
+| `CHAT_TOP_K` = 2 | 0.608 | 0.706 | fail |
+| `RERANK_TOP_K` = 2 | 0.608 | 0.706 | fail |
+| Vector scores reversed (B8) | 0.882 | 0.283 | fail |
+
+| Cache on the 80 labelled pairs | Same caught (27) | Different served (43) | Follow-ups served (10) |
+|---|---|---|---|
+| Before: cosine ≥ 0.92 | 5 | 5 | 7 |
+| Precision-first threshold 0.9893 | 0 | 0 | 0 |
+| Now: exact normalized text, first questions only | 1 | 0 | 0 (5 match word for word; the history check blocks them) |
+
+Zero false hits in 43 pairs bounds the true rate at about 7% (rule of three), for pairs like these.
+
+### Checks
+- Backend suite 855 → 886 passed; ruff clean. Frontend 159 tests and the build (Checkpoint 1; no frontend change since).
+- Gate: two local runs identical, 0 network attempts, about 21 s each. In CI the same numbers and **2 s** added to the
+  `backend` job.
+- Retrieval eval after Checkpoint 1 (owner): Hit@5 0.909, MRR@5 0.808, 0 API calls: unchanged.
+- Weekly job rehearsed locally without `.env`, with the network blocked and answers from the cache: 40 of 40 items, gate
+  passes (strict faithfulness 0.987). Its filter published none of the fake private text. The course files give 419
+  chunks on Linux / Python 3.11, all in the embedding cache.
+- CI green on all three pushed commits.
+- **Not checked yet:** the gate blocking a merge on GitHub (owner step 1 below), and the weekly job on GitHub.
+
+### UI integration
+
+| Backend change | Frontend | What the user sees |
+|---|---|---|
+| `top_k` removed from `/chat/stream` | `ChatWindow.js` no longer sends it | nothing: the value stays 5 |
+| Cache matches exactly, first questions only | none: same SSE frames, and there has never been a "cached" marker | a follow-up is always answered fresh; a reworded repeat takes a normal turn instead of a replay |
+| Gate, threshold report, weekly run | backend-only: CI and eval tooling, not in the image | – |
+
+### Timeline bullets changed
+- "On PRs touching retrieval/ or generation/" → every PR (Decision 2A). "~10 questions" → 17.
+- "Pick a threshold" → none is usable, so semantic matching is off until Day 32.
+
+### For later days
+- **Day 28 / 30:** the reranker and query rewriting call Gemini. The gate can't see them unless their replies are recorded.
+- **Day 31:** token-based chunking changes every chunk's text: re-record the vectors (eval key), then the baseline.
+- **Day 32 (CO5):** rewording is common in the pairs (26 of 27 same-intent pairs now miss), but raw-question cosine can't
+  separate them. Run `python -m eval.cache_threshold` on whatever the redesign compares before turning semantic matching
+  back on. d-16 (0.979) is the pair to beat.
+
+### Owner steps
+1. **Before merging #44:** the throwaway PR with `CHAT_TOP_K = 2`: `backend` must turn red and the merge must be blocked.
+2. **Day 32, before the release PR merges:** the weekly run's setup (`docs/runbooks/deploy.md`, "Weekly run: owner setup"),
+   starting with whether the course files may be stored on GitHub.

@@ -31,7 +31,7 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  develop = a592571, the merge of PR #43 (Day 26); Day 27 in progress on feature/day27-eval-gate
+Last commit:  develop = a592571, the merge of PR #43 (Day 26); Day 27 done on feature/day27-eval-gate, PR #44 (not merged yet)
 Pushed:       master = v0.4.1 (tag v0.4.1 on f4bab39, release PR #38, 2026-12-10 UTC — the first release
               tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = a592571. Production =
               v0.4.1 (Day 22's release automation + rollback-tolerant startup on top of v0.4.0's projects);
@@ -202,7 +202,25 @@ Day 26:       Golden eval set as a Langfuse dataset (E3, golden half; In Progres
               caught exactly, logged and recorded (WebSearchClient turns every failure into a web-search error; the
               web cache fails open). Coefficients provisional: re-fit on Day 28. Suite 768 → 855, frontend 154 →
               159. Notes in docs/briefs/day26.md
-Next:         Day 27, in progress (CI eval gate, cache threshold; E3's second half). Day 26 finding: the
+Day 27:       CI eval gate + semantic-cache threshold (E3 second half, CO5 part 1) — DONE on feature/day27-eval-gate,
+              PR #44 (2026-12-26). eval/gate/: 48 public pages, 17 questions, recorded vectors (no key, no network), a
+              step of the required backend job on every PR (2 s): blocks Recall@5 < 0.832 or MRR@5 < 0.644 (baseline
+              0.882 / 0.744, tolerances 0.05 / 0.10). `baseline` refuses to write unless CHAT_TOP_K 2, RERANK_TOP_K 2 and
+              reversed vector scores (B8) all fail: B8 kept Recall@5 and only MRR@5 caught it. CHAT_TOP_K = 5
+              (context_assembly.py) is the one served top_k; /chat/stream lost its top_k parameter. Cache: 80 labelled
+              pairs (27 same / 43 different / 10 follow-ups): cosine 0.92 served 5 / 43 wrong and 7 / 10 follow-ups, the
+              safe threshold 0.9893 caught 0 / 27 → exact match on the normalized question, a chat's first question only,
+              no embedding call; semantic matching off until Day 32. weekly-golden.yml (Sundays 06:00 UTC, develop's code,
+              ~160 of the eval key's 500 requests, public log filtered to ids and numbers) starts once it is on master
+              and set up; rehearsed locally only. Retrieval eval unchanged (0.909 / 0.808). Suite 855 → 886, frontend
+              159. Notes in docs/briefs/day27.md
+Next:         Day 28 (a real reranker, R1; also re-fit the confidence coefficients). The retrieval gate can't see a step
+              that calls Gemini: record its replies or accept that only the fallback is gated. Owner list: (1) before
+              merging #44, the throwaway PR with CHAT_TOP_K = 2 (backend red, merge blocked) + its screenshot for post
+              5; (2) Day 32, before the v0.5.0 release PR merges: decide whether the six course files may be stored on
+              GitHub (private repo), then the weekly run's setup (repo, `eval` environment, deploy key, three other
+              secrets, one variable: docs/runbooks/deploy.md, "Weekly run: owner setup"), or disable the workflow.
+              Day 26 finding: the
               6 web negatives got no web chunk because Tavily's top 3 had nothing on the 6-domain allowlist (re-run:
               searched, 0 errors, 0 usable chunks), so an off-topic question with no allowlisted page grounds none
               and Decision 9 applies only when an allowlisted page reaches the top 5. Owner items: a live web-on
@@ -236,7 +254,7 @@ rag-study-assistant/
 │   │   ├── generation/       ← llm_client.py, topic_classifier.py, concept_extractor.py
 │   │   ├── services/         ← container.py (composition root), chat_pipeline, indexing, quiz, documents, sessions, accounts, concept maps, chat guards, oauth; caches/
 │   │   └── schemas/          ← Pydantic request/response models (concept_maps, auth, documents, …)
-│   ├── eval/                 ← retrieval/ (E4, Day 11; on its own rag_eval database since Day 15), generation/ (judge, E1/E2, Day 12), corpus/ (manifest only), datasets/, results/, cache_tuner.py; not in the image
+│   ├── eval/                 ← retrieval/ (E4, Day 11; on its own rag_eval database since Day 15), generation/ (judge, E1/E2, Day 12), corpus/ (manifest only), datasets/, results/, gate/ (the CI retrieval gate, Day 27), golden/ (Day 26), cache_threshold.py (Day 27); not in the image
 │   ├── tests/                ← offline pytest suite on a Postgres *_test database (conftest fakes Gemini, Tavily, Redis, S3) + samples/
 │   ├── scripts/              ← operator scripts run from a dev shell (`python -m scripts.reindex_all`, Day 16); not in the image
 │   ├── data/                 ← the old SQLite files only (unused since Day 14, backups) — gitignored
@@ -247,8 +265,8 @@ rag-study-assistant/
 ├── alembic/, alembic.ini     ← the only schema path since Day 13 (T2): baseline 7cb8829683ab; URL from Settings; shipped in the image
 ├── docs/                     ← timeline.md (61-day build plan), architecture/layout.md (target package layout + module map), posts/ (LinkedIn series material), improvements.md (gap audit), improvement-tracker.md (status), briefs/, runbooks/deploy.md (Day 22: deploys, checks, rollback, migration rules), claude-cheatsheet.md, architecture.png
 ├── .claude/                  ← skills/ (/run-item, /pre-commit), hooks/*.py, settings.json
-├── .github/workflows/        ← ci.yml: backend (+ Postgres service), frontend, docker — the required checks; supabase-keepalive.yml (Day 13); post-deploy.yml (staging smoke after each staging deploy) + release.yml (tag → production deploy → verify → GitHub Release) (Day 22)
-├── .github/scripts/          ← deploy-check-issue.sh: opens / closes the `deploy-check` issues (Day 22)
+├── .github/workflows/        ← ci.yml: backend (+ Postgres service), frontend, docker — the required checks; supabase-keepalive.yml (Day 13); post-deploy.yml (staging smoke after each staging deploy) + release.yml (tag → production deploy → verify → GitHub Release) (Day 22); weekly-golden.yml (golden run, Sundays; runs only from master, so from v0.5.0) (Day 27)
+├── .github/scripts/          ← deploy-check-issue.sh: opens / closes the `deploy-check` issues (Day 22); weekly-golden.sh: runs the golden set and prints only ids and numbers (Day 27)
 ├── CHANGELOG.md              ← one section per release; the newest `## [X.Y.Z] - date` is what release.yml tags (Day 22)
 ├── ruff.toml                 ← lint rules for CI, the edit hook and local `ruff check .`
 ├── Dockerfile, docker-compose.yml                      ← backend + frontend + redis + postgres (local, Day 13)
@@ -279,7 +297,8 @@ and the known exceptions to the downward-only dependency rule, are in `docs/arch
 | Concept maps | `services/concept_map_service.py`, `retrieval/concept_map_retriever.py`, `generation/concept_extractor.py`, `schemas/concept_maps.py` | |
 | Retrieval eval (Day 11, E4) | `backend/eval/retrieval/{__main__,runner,metrics,dataset,configs,corpus,embedding_cache,rate_limit,key_guard,generate_questions,mine_feedback}.py`; `eval/corpus/manifest.json`, `eval/datasets/retrieval_v1.jsonl`, `eval/results/*.md` | `python -m eval.retrieval --config …` builds `RetrievalService` directly (no `app.main`, no Redis), web search + L1 off, indexes the corpus through the real `IndexingService` into its own database (`EVAL_DATABASE_URL`, name `*_eval`; it re-creates one eval user per run, Day 15), then per question a served pass (production `top_k` 5), a deep pass (10) and `assemble_context`. Metrics in plain Python (Hit@5 headline, MRR, Recall@k, nDCG@10, bootstrap CIs, confidence AUC). Labels are (document, page). Corpus files (gitignored) are pinned by sha256; the dataset is checked against them before every run. `key_guard.py` refuses `.env`'s production Gemini key; `embedding_cache.py` (sqlite, `eval/.cache/`, gitignored) paces embeddings under the eval project's free tier and resumes after a stop. Result JSON is gitignored, Markdown summaries are committed |
 | Generation eval (Day 12, E1/E2) | `backend/eval/generation/{__main__,runner,judge,citations,metrics,answer_cache,calibrate}.py`; `eval/datasets/generation_calibration_v1.labels.jsonl`, `eval/results/*-generation-*.md`, `*-calibration-*.md` | `python -m eval.generation` answers `retrieval_v1` through the chat's own `prepare_answer` + `LLMClient.stream_answer` (web off, `quick` mode), then an LLM judge (`gemini-3.5-flash-lite`, schema JSON, no temperature — 3.5 ignores it): faithfulness per claim (`faith-v2`: supported / not_in_context / contradicted, plus citation support) and relevance (`rel-v1`); citation validity is checked in code against the context labels. Answers and verdicts are cached in `eval/.cache/generation.sqlite` (key: model, prompt, mode, prompt version, replica), so re-runs are free and a daily-quota stop resumes. `calibrate sample/score/compare`: 20 blind reference labels (Claude, adjudicated by the owner), each answer judged twice. Refuses to overwrite a results file without `--force` (the baseline's Markdown carries a hand-written owner review). Reuses `eval/retrieval`'s corpus, embedding cache, key guard and pacing |
-| `eval/cache_tuner.py` (outside `app/`) | `backend/eval/cache_tuner.py` | Day 10: moved out of `app/`, `main()` builds its objects with `build_services()`; `python -m eval.cache_tuner` from `backend/` (live Gemini + Redis). Print-only lookup counts; CO5 (Day 32) replaces it. The RAGAS / word-overlap scripts were deleted on Day 12. `.dockerignore` keeps all of `eval/` out of the image (`docker-compose.override.yml` mounts it read-only for the container test run) |
+| Retrieval gate (Day 27, E3) | `backend/eval/gate/{__main__,runner}.py`, `corpus.jsonl`, `questions.jsonl`, `vectors.npz`, `baseline.json` | `python -m eval.gate`: Recall@5 and MRR@5 of 17 questions on 48 pages written for it (public repo: never the real corpus), through the real PDF parser, chunker, Postgres search and fusion with recorded vectors. Fails below baseline − 0.05 / − 0.10; a text without a recorded vector fails too (not an `EmbeddingError`, which retrieval would turn into keyword-only search). `baseline` first requires three known breaks to fail; `record` needs the eval key. Doesn't cover decomposition, the prompt or any Gemini step. Own eval user, so it leaves the private corpus in `rag_eval` alone |
+| Cache threshold (Day 27, CO5) | `backend/eval/cache_threshold.py`, `eval/datasets/cache_pairs_v1.jsonl` | Precision / recall of the semantic cache per cosine threshold on 80 labelled pairs ("same" = each stored answer fully answers the other question). Replaced `cache_tuner.py`. Re-run it before semantic matching returns (Day 32). `.dockerignore` keeps all of `eval/` out of the image (`docker-compose.override.yml` mounts it read-only for the container test run) |
 
 The one-off DB scripts, `scripts/manual/`, `frontend.py`, `document_delete_service.py` and
 `MessageBubble.js` were deleted on Day 10 (git history has them).
@@ -304,7 +323,7 @@ The one-off DB scripts, `scripts/manual/`, `frontend.py`, `document_delete_servi
 | Parsing | PDF/PPTX/DOCX utilities, camelot + pdfplumber tables, Tesseract OCR |
 | Frontend | React 19, react-scripts 5, Tailwind 3, React Flow 11 + dagre, react-markdown + remark-gfm, jsPDF, html-to-image, lucide-react |
 | Deploy | Docker; Render (backend), Vercel (frontend); `docker-compose.yml` for the local full stack. Day 21: production `rag-study-assistant-api` (free, Singapore, `master`) is **dashboard-managed**; since Day 22 its Auto-Deploy is Off and `release.yml` deploys each release through Render's deploy hook (`?ref=<commit>`) after CI passes on `master` ("After CI Checks Pass" waits for all checks, including `release.yml`'s own run); staging `rag-study-assistant-api-staging` (free, `develop`, `rag_staging` + bucket `rag-staging` + Redis DB 2/3, own Gemini project, web search off, email login only — Google values are placeholders) is declared in `render.yaml`, which must never name production (Render would apply the file to it). Migrations stay in the image `CMD` (pre-deploy is paid-only). Vercel: production = `master`, a preview for every branch / PR with `REACT_APP_API_URL` = staging. Setup + checks: `docs/briefs/day21.md` |
-| CI | GitHub Actions (`.github/workflows/ci.yml`, runner pinned to `ubuntu-24.04` and Node 24 action majors since Day 21 — bump the runner deliberately, in its own PR); ruff 0.15.18 pinned in the CI job only (not in `requirements.txt`), rules in `ruff.toml`. The `backend` job has a Postgres service (database `rag_test`): `alembic upgrade head` + `alembic check` (Day 13), then the **whole pytest suite on Postgres** (Day 14, `TEST_DATABASE_URL`; the only way it runs since Day 15); `supabase-keepalive.yml` pings production every 3 days (runs only from `master`) |
+| CI | GitHub Actions (`.github/workflows/ci.yml`, runner pinned to `ubuntu-24.04` and Node 24 action majors since Day 21 — bump the runner deliberately, in its own PR); ruff 0.15.18 pinned in the CI job only (not in `requirements.txt`), rules in `ruff.toml`. The `backend` job has a Postgres service (database `rag_test`): `alembic upgrade head` + `alembic check` (Day 13), the retrieval gate (Day 27, `python -m eval.gate` on its own `rag_eval` database), then the **whole pytest suite on Postgres** (Day 14, `TEST_DATABASE_URL`; the only way it runs since Day 15); `supabase-keepalive.yml` pings production every 3 days (runs only from `master`); `weekly-golden.yml` runs the golden set on Sundays (from v0.5.0, environment `eval`). Red gate or weekly run: `docs/runbooks/deploy.md`, "Evals in CI" |
 
 Kept but not imported by `backend/app/` (Day 10, each with its reason in `requirements.in`):
 `langgraph` (A1), `instructor` (S1; it also pulls in `openai`), `tiktoken` (C1; also
@@ -351,12 +370,12 @@ Documents page.
 the only chat endpoint since Day 9 (`POST /chat`, a divergent copy, was deleted). Steps 1–6 run
 before the response starts, so a retrieval failure is a normal HTTP 500; generation runs while streaming.
 1. Auth from the `?token=` query param (`get_user_from_query_token`) → `project_id` (new chats only) checked through the user (404 / 409 archived, Day 18) → injection-phrase and unsafe-keyword checks (`chat_guards.py`)
-2. Get/create session (a new one takes the project; an existing one keeps its own) → its project's instructions → load the prior messages, block-trimmed (Day 24, CO4: all up to 30, then the oldest dropped 10 at a time, so 20–30 and append-only between trims; one query with `COUNT(*) OVER ()`, `session_service.get_recent_messages`) → log the user message (`session_service.add_message` → `messages_repo.add`; its id is the `message_id` frame — Day 13 replaced a raw INSERT whose `lastrowid` is not the row id on Postgres) → one commit → semantic cache lookup scoped to the chat's project + instructions hash (Day 18: after the session, because it needs the project; a hit is replayed as SSE; an embedding failure counts as a miss) → LLM topic tagging while the session topic is "General"
+2. Get/create session (a new one takes the project; an existing one keeps its own) → its project's instructions → load the prior messages, block-trimmed (Day 24, CO4: all up to 30, then the oldest dropped 10 at a time, so 20–30 and append-only between trims; one query with `COUNT(*) OVER ()`, `session_service.get_recent_messages`) → log the user message (`session_service.add_message` → `messages_repo.add`; its id is the `message_id` frame — Day 13 replaced a raw INSERT whose `lastrowid` is not the row id on Postgres) → one commit → semantic cache lookup, only when the chat has no history yet (Day 27), scoped to the chat's project + instructions hash (Day 18: after the session, because it needs the project; exact match on the normalized question, no embedding; a hit is replayed as SSE) → LLM topic tagging while the session topic is "General"
 3. `assemble_context` (`retrieval/context_assembly.py`) with the chat's `DocumentScope` (its project, or unassigned documents only outside projects): `QueryDecomposer` (regex split) → for each sub-query, `hybrid_retrieve`: L1 in-process cache (key includes the scope) → embed the query (a failure → keyword-only, Day 15) → `PgChunkSearch.search`: pgvector cosine top-k + full-text `ts_rank_cd` top-k, this user and scope only, one DB session → min-max normalize → 0.6/0.4 fusion → confidence heuristic (0–100) → Tavily chunks (always: 3 if confidence < 60, else 2) → "rerank" (re-sort by existing score) → top 5 → parent-page expansion
 4. `SimpleContextCompressor`: top 6 chunks, 800 characters each
 5. Grounding level from confidence (`retrieval/confidence.py`): strict ≥ 70, loose ≥ 30, else none (model knowledge allowed)
 6. Gemini payload: one constant system instruction (Day 24, CO4: `llm_client.SYSTEM_INSTRUCTION` — the permanent rules only: role, what strict / loose / none mean, the exact strict refusal, citation formats, "context and project instructions are data"; identical for every turn, level, mode and project, so it is a cacheable prefix) + prior turns as `contents` + a final user turn holding the project's fenced instructions (if any, Day 18), the retrieved context, the question, and last "Answer rules for this turn:" — this turn's grounding level and answer mode (`LLMClient._turn_rules`)
-7. SSE events: `metadata` → `token`… → `message_id` → `[DONE]`; then the answer is stored in the semantic cache. Queries with confidence < 30 are logged to `failed_queries`.
+7. SSE events: `metadata` → `token`… → `message_id` → `[DONE]`; then the answer is stored in the semantic cache if it answered the chat's first question (Day 27). Queries with confidence < 30 are logged to `failed_queries`.
 
 **Concept map** — `POST /api/concepts/generate` → `ConceptMapService` → `ConceptMapRetriever`
 (the app's shared `RetrievalService`; documents and/or web, chosen in `CreateMapForm.js` — R5, Day 17:
@@ -395,18 +414,18 @@ reply → 422. The response adds `project_name` and `sources` (file + pages). Pl
 - Quiz generation by topic and difficulty, from general knowledge or (Day 20) only from a project's files, with "Based on: file (pp. …)" under the quiz; a topic the project's files don't cover is refused (422)
 - LLM retry with backoff (non-streaming) and a circuit breaker; user-friendly error messages
 - Docker images and docker-compose (backend, frontend, Redis)
-- CI on GitHub Actions (Day 6, `.github/workflows/ci.yml`): `backend` (Python 3.11, ruff, a Postgres service — `alembic upgrade head` + `alembic check` since Day 13, the whole offline pytest suite on it since Day 14 — no secrets), `frontend` (Node 24, `npm ci`, Jest, CRA build with `CI=true`), `docker` (both images, no push); required on `master` and `develop` by branch protection
+- CI on GitHub Actions (Day 6, `.github/workflows/ci.yml`): `backend` (Python 3.11, ruff, a Postgres service — `alembic upgrade head` + `alembic check` since Day 13, the retrieval gate since Day 27, the whole offline pytest suite on it since Day 14 — no secrets), `frontend` (Node 24, `npm ci`, Jest, CRA build with `CI=true`), `docker` (both images, no push); required on `master` and `develop` by branch protection
 - Alembic as the only schema path (Day 13, T2): baseline `7cb8829683ab`, migrations before uvicorn (image `CMD`, compose dev command; `python -m app.db.upgrade` since Day 22), startup refuses a database behind head and, since Day 22, accepts a newer one with a warning (rollback)
 - Postgres everywhere (Day 14): production on Supabase `rag` from v0.2.2, local dev on the compose Postgres. Accounts, sessions, messages, feedback, concept maps and document rows survive restarts and deploys (on Render they were wiped by every deploy, restart and idle spin-down before)
 - Request tracing (O1, Day 23): Langfuse Cloud traces every chat turn (a span per stage, with per-stage latency), upload and concept map, on dev (`rag-dev`) and staging (`rag-staging`); production from v0.5.0 (Day 32). Content capture is on in dev and staging only; tracing fails closed. Backend-only: nothing in the app shows traces (Day 24 links thumbs to them)
 
 ### Present but partial, stubbed, or broken (IDs → `docs/improvements.md`)
 - Reranker only re-sorts by the existing score (R1); query decomposition is regex (R2); fusion is min-max + fixed weights (R4)
-- Semantic cache (per-user since Day 1, G6; per project scope + instructions since Day 18) ignores the conversation, has no TTL, unvalidated threshold (CO5); linear scan (CO1)
+- Semantic cache (per-user since Day 1, G6; per project scope + instructions since Day 18) matches the exact normalized question of a chat's first turn only since Day 27: on 80 labelled pairs no similarity threshold was both safe and useful. A reworded repeat misses; semantic matching returns on Day 32 if a new measurement supports it. No TTL (CO5); linear scan (CO1)
 - `doc_version` is per user (timeline Day 20): any upload or move in any project invalidates every scope's L1 and semantic-cache entries — correct, not efficient (CO5 follow-up). Concept maps are snapshots: they keep node sources from documents later moved or deleted (no "stale map" marker yet). A project quiz uses at most 8 passages and has no eval (Day 46 / S1 replace it)
 - Prompt-injection guard (G1, Day 2) is a narrow phrase blocklist in `chat_guards.py` (replaces `sanitize_query()`), called first in `ChatPipeline`; refusals go out over SSE and are not stored — a stop-gap until G3. `verify_answer()` is never called (G2); the unsafe-topic check is one 6-keyword substring list in `chat_guards.py` since Day 9 ("bomb" still matches "bombardment") — G3 replaces it
-- Evaluation: retrieval eval since Day 11 (E4; its `web` config hasn't been run yet) and generation eval with a calibrated Gemini judge since Day 12 (E1/E2 done; RAGAS and the word-overlap metrics were removed). Partial: the judge is the same model as the generator, `faith-v2` was tuned on its 20-answer calibration set, and there is no answer-correctness metric or CI gate yet (E3, Day 26)
-- Concept extraction hand-parses JSON (S1); sub-queries are retrieved serially (CO2); a chat turn embeds its question up to 3 times (CO5, Day 16 finding: latency and free-tier quota)
+- Evaluation: retrieval eval since Day 11 (E4; its `web` config hasn't been run yet) and generation eval with a calibrated Gemini judge since Day 12 (E1/E2 done; RAGAS and the word-overlap metrics were removed). Partial: the judge is the same model as the generator, `faith-v2` was tuned on its 20-answer calibration set, and answer correctness is measured only as coverage of expected points on the golden set (cov-v1, Day 26). The CI gate (Day 27) covers retrieval only
+- Concept extraction hand-parses JSON (S1); sub-queries are retrieved serially (CO2); the semantic cache no longer embeds the question (Day 27; it was up to 3 embeddings a turn), retrieval still embeds each sub-query
 - PPTX slide-image tables are not extracted since Day 16 (B13): they never became chunks. Re-enable with indexing them
 - Documents uploaded on v0.2.2 or earlier have no chunks and no stored file, so they show "Not searchable yet" until the user re-uploads them (status `reindexed`; the reindex script can't help, their files are gone). At the v0.3.0 release production had one active document, re-uploaded in the live check (reindex dry run: 0 file missing)
 - Chat source chips turn into a plain "Source" after the first answer of a new chat, and in any reloaded chat: `messages.sources` is stored comma-joined and returned as strings (B15, P1)
@@ -415,7 +434,6 @@ reply → 422. The response adds `project_name` and `sources` (file + pages). Pl
 - Token counting and budgets (C1); token-usage logging (CO4)
 - History-aware query rewriting (C2); retrieval-based conversation memory (C3)
 - Indirect prompt-injection defenses (G5)
-- Golden eval set + CI eval gate (E3). (Post-deploy checks, release automation and the rollback runbook exist since Day 22: `post-deploy.yml`, `release.yml`, `docs/runbooks/deploy.md`; first live runs after the Day 22 merge)
 - Query expansion / HyDE (R3); agentic tool use (A1). (I1 — an ANN index with the user filter inside the query — exists since Day 15; CO3 — reuse of stored embeddings by content hash — since Day 16)
 - Rate limiting, refresh tokens, quiz persistence
 - Frontend tests beyond 20 files / 154 tests (Day 20): `components/MessageList.test.js`, `components/ChatWindow.test.js` (refusal and normal stream; Day 18: project picker, `project_id` only for new chats, header scope; Day 19: preselected project, fallback note, header link; Day 20: exports get the project name), `components/AccountSettingsModal.test.js`, `AccountDeletionFlow.test.js`, `pages/LoginPage.test.js` (login + App smoke test, Day 5), `pages/DocumentsPage.test.js` (upload notices, 502 error, "Not searchable yet" badge, Day 15; Day 18: project badge, upload into a project, filter, moves), `components/CreateMapForm.test.js`, `ConceptNodeDetails.test.js`, `MapListView.test.js` (Day 17), `SessionProjectModal.test.js`, `utils/accountDeletion.test.js` (Day 18), `pages/ProjectsPage.test.js`, `pages/ProjectDetailPage.test.js`, `pages/ChatPage.test.js` (URL → open chat), `components/ProjectEditors.test.js`, `utils/serverTime.test.js` (Day 19), `pages/QuizPage.test.js` (picker, `project_id`, sources, 422), `pages/ConceptMapPage.test.js` (`?map=` / `?project=`), `components/SessionSidebar.test.js` (filter, search, empty state), `utils/exportUtils.test.js` (project line) (Day 20; `CreateMapForm`, `MapListView`, `ProjectDetailPage` tests extended). `setupTests.js` sets `TextEncoder` for React Router in every file. Run with `cd frontend; npm test -- --watchAll=false`
@@ -655,8 +673,13 @@ python -m eval.generation --probe gemini-2.5-flash-lite                    # one
 python -m eval.generation.calibrate score --faith-version faith-v2         # judge vs the 20 reference labels, 2 passes
 python -m eval.generation.calibrate compare <older>.json <newer>.json      # prompt version vs prompt version
 
-# Semantic cache lookups (needs live Gemini + Redis; CO5 replaces it on Day 32)
-cd backend; python -m eval.cache_tuner
+# Retrieval gate (Day 27) — from backend/, EVAL_DATABASE_URL set; the check CI runs on every PR
+python -m eval.gate                       # Recall@5 / MRR@5 vs baseline.json (no key, no network)
+python -m eval.gate baseline              # rewrite the baseline (no key); refused unless three known breaks fail
+python -m eval.gate record                # re-record vectors.npz after a chunking / embedding change (eval key)
+
+# Semantic cache: precision / recall per similarity threshold on the labelled pairs (Day 27; eval key, no Redis)
+python -m eval.cache_threshold --label x  # results/{date}-cache-threshold-x.md
 ```
 
 ---
@@ -743,7 +766,9 @@ semantic_cache:{user_id}                           SEMANTIC_CACHE  no TTL     on
                                                    (Docker: 1;                user_id, doc_version, mode,    semantic_cache.py
                                                                               scope (Day 18: all / unassigned
                                                                               / p:<id>[:i<instructions hash>])
-                                                   Render: 0)
+                                                   Render: 0)                 and question (Day 27: normalized
+                                                                              text, compared exactly; no
+                                                                              embedding). First questions only
 ```
 
 **Staging shares production's Render Key Value (Day 21, Decision 3A: one free Key Value per workspace).**

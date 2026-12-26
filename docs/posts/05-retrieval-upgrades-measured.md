@@ -47,3 +47,15 @@ a fixed golden set. Some helped a lot; one barely mattered.
   - [ ] Chart: bands before/after (strict hit rate 0.84 → 1.00)
 - Lesson / quote: normalised scores always put the best result at 1.0, so they can't tell you whether the best result is any good, and the strongest new signal (the margin) was the one that broke in small scopes, which only showed up when the owner asked for 1-, 2- and 4-chunk cases.
 - Concept source: docs/briefs/day26.md#the-concept
+
+### Day 27 — 2026-12-26 — CI eval gate and semantic-cache threshold (E3, CO5 part 1)
+- Takeaway: I tried to find the similarity score at which two questions "mean the same", and there wasn't one, so the assistant now reuses an answer only when the question really is the same; and every code change is now blocked automatically if it makes search worse.
+- Numbers: 80 labelled question pairs: at the old threshold (0.92) the cache served 5 of 43 different questions and 7 of 10 follow-ups another question's answer, and caught 5 of 27 real repeats; the threshold with no false hits (0.9893) caught 0 of 27. "GRU instead of an LSTM?" vs the reverse 0.979, "What is gradient descent?" vs its lower-case form 0.861. Gate: baseline Recall@5 0.882 / MRR@5 0.744; halving the results → recall 0.608 (blocked); reversed vector scores → recall unchanged, MRR 0.283 (blocked only because MRR counts too); 2 s in CI; tests 855 → 886.
+- Capture now (only what depends on today's app state and can't be recreated later):
+  - [ ] GitHub: the throwaway PR (`CHAT_TOP_K = 2`) with `backend` red, the merge blocked and the gate's table on the run's summary page, before closing it
+- Make when writing the post (recreatable any time from git, the brief or this log):
+  - [ ] Chart: cosine of same / different / follow-up pairs as three strips that overlap (eval/results/2026-12-26-cache-threshold.md)
+  - [ ] Table card: the three deliberate breaks vs the two metrics
+  - [ ] Code card: semantic_cache.normalize_question with "C" vs "C#"
+- Lesson / quote: the first version of the gate scored a perfect 1.000 and let a real old bug straight through; a test you haven't tried to break doesn't tell you much.
+- Concept source: docs/briefs/day27.md#the-concept

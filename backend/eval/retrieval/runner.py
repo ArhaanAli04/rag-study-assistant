@@ -27,7 +27,7 @@ from app.retrieval.pg_chunk_search import PgChunkSearch
 from app.retrieval.query_decomposer import QueryDecomposer
 from app.retrieval.retrieval_service import RetrievalService
 from eval.retrieval import metrics
-from eval.retrieval.configs import DEEP_TOP_K, SERVED_TOP_K, RetrievalConfig
+from eval.retrieval.configs import DEEP_TOP_K, METRIC_K, SERVED_TOP_K, RetrievalConfig
 from eval.retrieval.corpus import IndexedCorpus, sha256_of
 from eval.retrieval.dataset import EvalQuestion
 from eval.retrieval.legacy_confidence import legacy_confidence
@@ -181,9 +181,9 @@ def evaluate_question(service: RetrievalService, question: EvalQuestion, user_id
         paired_with=question.paired_with,
         first_relevant_rank_served=_first_relevant_rank(served_pages, relevant),
         first_relevant_rank_deep=_first_relevant_rank(deep_pages, relevant),
-        hit_at_5=metrics.hit_at_k(served_pages, relevant, SERVED_TOP_K) if answerable else None,
-        recall_at_5=metrics.recall_at_k(served_pages, relevant, SERVED_TOP_K) if answerable else None,
-        mrr_at_5=metrics.reciprocal_rank(served_pages, relevant, SERVED_TOP_K) if answerable else None,
+        hit_at_5=metrics.hit_at_k(served_pages, relevant, METRIC_K) if answerable else None,
+        recall_at_5=metrics.recall_at_k(served_pages, relevant, METRIC_K) if answerable else None,
+        mrr_at_5=metrics.reciprocal_rank(served_pages, relevant, METRIC_K) if answerable else None,
         recall_at_10=metrics.recall_at_k(deep_pages, relevant, DEEP_TOP_K) if answerable else None,
         mrr_at_10=metrics.reciprocal_rank(deep_pages, relevant, DEEP_TOP_K) if answerable else None,
         ndcg_at_10=metrics.ndcg_at_k(deep_pages, relevant, DEEP_TOP_K) if answerable else None,

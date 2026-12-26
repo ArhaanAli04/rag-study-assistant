@@ -31,10 +31,9 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  the Day 26 close-out on feature/day26-e3-golden-set (PR #43 into develop, not merged yet; develop
-              = e14c927, the merge of PR #41, Day 25)
+Last commit:  develop = a592571, the merge of PR #43 (Day 26); Day 27 in progress on feature/day27-eval-gate
 Pushed:       master = v0.4.1 (tag v0.4.1 on f4bab39, release PR #38, 2026-12-10 UTC — the first release
-              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = e14c927. Production =
+              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = a592571. Production =
               v0.4.1 (Day 22's release automation + rollback-tolerant startup on top of v0.4.0's projects);
               Supabase rag at c9988b86e73e, rag_staging at 7987fdd4542d (Day 24's add-only revision, migrated
               by staging's deploy after PR #40)
@@ -185,7 +184,7 @@ Day 25:       Prompt management, structured logs, dashboards (no tracker ID; not
               files (error-rate widget empty = no errors); a manual smoke failed on a Gemini 503 → issue #42
               opened, the next passed → #42 closed automatically. Notes in docs/briefs/day25.md
 Day 26:       Golden eval set as a Langfuse dataset (E3, golden half; In Progress until Day 27's CI gate) + the
-              confidence replacement (B2 Done) — PR #43, CI green, not merged yet (2026-12-19 … 2026-12-24).
+              confidence replacement (B2 Done) — DONE, PR #43 merged as a592571 (2026-12-19 … 2026-12-24).
               Calibration v2 (fresh blind labels, owner-adjudicated: faithfulness 0.85, κ 0.72) → judge replicas:
               3 passes, median / majority, for anything that decides something. eval/datasets/golden_v1.jsonl
               (40 items: single / conversation / opinion / negative, 13 from owner chats), python -m eval.golden
@@ -203,7 +202,7 @@ Day 26:       Golden eval set as a Langfuse dataset (E3, golden half; In Progres
               caught exactly, logged and recorded (WebSearchClient turns every failure into a web-search error; the
               web cache fails open). Coefficients provisional: re-fit on Day 28. Suite 768 → 855, frontend 154 →
               159. Notes in docs/briefs/day26.md
-Next:         Merge PR #43, then Day 27 (CI eval gate, cache threshold; E3's second half). Day 26 finding: the
+Next:         Day 27, in progress (CI eval gate, cache threshold; E3's second half). Day 26 finding: the
               6 web negatives got no web chunk because Tavily's top 3 had nothing on the 6-domain allowlist (re-run:
               searched, 0 errors, 0 usable chunks), so an off-topic question with no allowlisted page grounds none
               and Decision 9 applies only when an allowlisted page reaches the top 5. Owner items: a live web-on

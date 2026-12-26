@@ -15,6 +15,8 @@ from pydantic import SecretStr
 from app.core import tracing
 from app.core.config import settings
 from app.core.tracing import build_tracer
+from app.retrieval.context_assembly import CHAT_TOP_K
+from scripts.smoke import build_pdf
 from tests.conftest import SAMPLES_DIR, Account, register_and_login
 from tests.fakes import FakeGemini
 
@@ -261,6 +263,26 @@ def test_chat_stream_follows_the_event_contract(client: Any, account: Account, g
     messages = client.get(f"/sessions/{session_id}/messages", headers=account.headers).json()
     assert [(m["role"], m["content"]) for m in messages] == [("user", QUESTION), ("assistant", result["answer"])]
     assert messages[1]["id"] == result["message_id"]
+
+
+def test_a_client_cannot_choose_top_k(client: Any, account: Account, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Day 27: the parameter is gone; an old frontend that still sends it gets the backend's value.
+    for number in range(CHAT_TOP_K + 1):  # one chunk each, all matching: more than CHAT_TOP_K to choose from
+        pdf = build_pdf([f"Handout {number}: how uploaded documents are processed by the retrieval pipeline."])
+        assert upload(client, account, f"handout{number}.pdf", pdf).status_code == 200
+    retrieval = client.app.state.services.retrieval_service
+    real, seen = retrieval.hybrid_retrieve, []
+
+    def spy(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        payload = real(*args, **kwargs)
+        seen.append((kwargs["top_k"], len(payload["results"])))
+        return payload
+
+    monkeypatch.setattr(retrieval, "hybrid_retrieve", spy)
+    response = client.get("/chat/stream", params={"query": QUESTION, "top_k": 2, "token": account.token})
+
+    assert_contract(parse_sse(response.text))
+    assert seen and set(seen) == {(CHAT_TOP_K, CHAT_TOP_K)}
 
 
 def test_an_embedding_outage_degrades_chat_to_keyword_search_instead_of_failing(

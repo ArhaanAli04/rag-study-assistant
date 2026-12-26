@@ -171,7 +171,6 @@ export default function ChatWindow({ sessionId, session, initialProjectId = null
     const url = new URL("/chat/stream",API_BASE_URL);
     url.searchParams.append("query", query);
     url.searchParams.append("session_id", sessionId || 0);
-    url.searchParams.append("top_k", 5);
     url.searchParams.append("mode", mode);
     // Only a new chat chooses its project; an existing chat keeps its own (the server ignores it too).
     if (!sessionId && newChatProjectId) {

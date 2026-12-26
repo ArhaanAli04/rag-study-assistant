@@ -31,6 +31,7 @@ from app.core.tracing import USAGE_UNKNOWN, Span, Tracer, UsageSink, child_span,
 from app.generation.llm_client import LLMClient
 from app.generation.topic_classifier import TopicClassifier
 from app.retrieval.confidence import LOW_CONFIDENCE_BELOW
+from app.retrieval.context_assembly import CHAT_TOP_K
 from app.retrieval.context_compressor import SimpleContextCompressor
 from app.retrieval.query_decomposer import QueryDecomposer
 from app.retrieval.retrieval_service import RetrievalService
@@ -122,7 +123,6 @@ class ChatPipeline:
         user: User,
         query: str,
         session_id: int,
-        top_k: int,
         mode: str,
         new_session_project: Optional[Project] = None,
     ) -> ChatStream:
@@ -137,12 +137,12 @@ class ChatPipeline:
         user_id_int = user.id
         doc_version = getattr(user, "doc_version", 0)
         with self.tracer.open_trace(
-            "chat", input=self.tracer.content(query), metadata={"mode": mode, "top_k": top_k},
+            "chat", input=self.tracer.content(query), metadata={"mode": mode, "top_k": CHAT_TOP_K},
         ) as root:
             try:
                 with self.tracer.trace_attributes(user_id=str(user_id_int), tags=[mode]):
                     return self._answer(
-                        db, root, user_id_int, doc_version, query, session_id, top_k, mode, new_session_project,
+                        db, root, user_id_int, doc_version, query, session_id, mode, new_session_project,
                     )
             except BaseException as exc:
                 root.record_exception(exc)
@@ -157,7 +157,6 @@ class ChatPipeline:
         doc_version: int,
         query: str,
         session_id: int,
-        top_k: int,
         mode: str,
         new_session_project: Optional[Project],
     ) -> ChatStream:
@@ -195,7 +194,7 @@ class ChatPipeline:
 
             prepared = prepare_answer(
                 self.retrieval_service, self.query_decomposer, self.compressor, self.llm_client,
-                query=query, user_id=str(user_id_int), doc_version=doc_version, top_k=top_k,
+                query=query, user_id=str(user_id_int), doc_version=doc_version, top_k=CHAT_TOP_K,
                 mode=mode, recent_messages=turn.history,
                 scope=turn.scope, project_instructions=turn.project_instructions, tracer=self.tracer,
             )

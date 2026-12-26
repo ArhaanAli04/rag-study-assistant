@@ -16,7 +16,6 @@ router = APIRouter(tags=["Chat"])
 def chat_stream(
     query: str,
     session_id: int = 0,
-    top_k: int = 5,
     mode: str = "quick",
     project_id: Optional[int] = None,
     current_user: User = Depends(get_user_from_query_token),
@@ -33,5 +32,5 @@ def chat_stream(
     A plain def, with sync event generators: FastAPI runs the pre-stream work in its threadpool and
     Starlette iterates the frames there, so the event loop (and /health) is never blocked (v0.3.1)."""
     project = require_project_target(db, current_user.id, project_id)
-    chat = services.chat_pipeline.answer(db, current_user, query, session_id, top_k, mode, project)
+    chat = services.chat_pipeline.answer(db, current_user, query, session_id, mode, project)
     return StreamingResponse(chat.events, media_type="text/event-stream", headers=chat.headers)

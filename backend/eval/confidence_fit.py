@@ -64,7 +64,7 @@ def collect() -> Tuple[List[Row], Dict[str, Any]]:
     from app.core.gemini import build_gemini_client
     from eval.golden.dataset import load_items
     from eval.retrieval.__main__ import DEFAULT_DATASET
-    from eval.retrieval.configs import CONFIGS, SERVED_TOP_K
+    from eval.retrieval.configs import CONFIGS, METRIC_K, SERVED_TOP_K
     from eval.retrieval.corpus import index_corpus
     from eval.retrieval.dataset import load_questions
     from eval.retrieval.embedding_cache import CachedEmbeddingService
@@ -83,7 +83,7 @@ def collect() -> Tuple[List[Row], Dict[str, Any]]:
                 q.question, corpus.user_id, doc_version=0, scope=DocumentScope.all(), top_k=SERVED_TOP_K, rerank_top_k=RERANK_TOP_K,
             )
             pages = [page_key(r) for r in served["results"]]
-            label = int(metrics.hit_at_k(pages, q.relevant_keys, SERVED_TOP_K)) if q.answerable else 0
+            label = int(metrics.hit_at_k(pages, q.relevant_keys, METRIC_K)) if q.answerable else 0
             rows.append(Row("retrieval_v1", q.id, q.type, label, q.answerable, float(served["confidence"]), [dict(served["signals"])]))
         for item in load_items():
             scope = corpus.scope(item.scope)
@@ -93,7 +93,7 @@ def collect() -> Tuple[List[Row], Dict[str, Any]]:
             pages = [page_key(r) for r in served["results"]]
             label: Optional[int] = None
             if item.scores_retrieval:
-                label = int(metrics.hit_at_k(pages, item.relevant_keys, SERVED_TOP_K))
+                label = int(metrics.hit_at_k(pages, item.relevant_keys, METRIC_K))
             elif not item.answerable:
                 label = 0
             context = assemble_context(

@@ -206,7 +206,7 @@ def test_a_closed_stream_ends_the_trace_as_client_disconnected(
     pipeline = client.app.state.services.chat_pipeline
     with SessionLocal() as db:
         user = users_repo.get_by_email(db, account.email)
-        stream = pipeline.answer(db, user, QUESTION, session_id=0, top_k=5, mode="quick")
+        stream = pipeline.answer(db, user, QUESTION, session_id=0, mode="quick")
         frames = stream.events
         assert json.loads(next(frames)[len("data: "):])["type"] == "metadata"
         assert json.loads(next(frames)[len("data: "):])["type"] == "token"

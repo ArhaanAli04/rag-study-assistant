@@ -156,6 +156,8 @@ test("a new chat in a project sends project_id, and the picker locks once the ch
   const url = new URL(FakeEventSource.instances[0].url);
   expect(url.searchParams.get("project_id")).toBe("3");
   expect(url.searchParams.get("session_id")).toBe("0");
+  // The backend decides how many chunks to retrieve (Day 27).
+  expect(url.searchParams.has("top_k")).toBe(false);
   expect(screen.getByLabelText("Project")).toBeDisabled();
 });
 

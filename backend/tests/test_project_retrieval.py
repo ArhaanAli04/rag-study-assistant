@@ -5,7 +5,7 @@ Two layers:
   disjointly in both halves, vector and keyword;
 - the whole chat (the real app, fake Gemini): a chat in project A never cites project B's document,
   the same question in B is not replayed from A (L1 or semantic cache), and once B's document is
-  moved into A, A's chat cites it on the next turn instead of replaying its old answer.
+  moved into A, the next chat in A cites it instead of replaying the old answer.
 """
 import hashlib
 import uuid
@@ -136,11 +136,10 @@ def test_a_chat_in_project_a_never_cites_project_b_until_the_document_moves_in(
     project_a, project_b = two_projects
 
     first = _ask(client, account, project_a["id"])
-    session_a = first["metadata"]["session_id"]
     assert _cited(first) == {"a.pdf"}
 
-    # The same question again in A: a semantic-cache replay, still only A's file.
-    replay = _ask(client, account, session_id=session_a)
+    # The same question in another chat of A: a cached replay, still only A's file.
+    replay = _ask(client, account, project_a["id"])
     assert gemini.stream_calls == 1, "the repeated question in the same scope was a cached replay"
     assert _cited(replay) == {"a.pdf"}
 
@@ -149,14 +148,14 @@ def test_a_chat_in_project_a_never_cites_project_b_until_the_document_moves_in(
     assert gemini.stream_calls == 2, "B's chat answered fresh instead of replaying A's answer"
     assert _cited(in_b) == {"b.pdf"}
 
-    # Move b.pdf into A. The next turn of A's chat must search again and cite it: the move bumped
+    # Move b.pdf into A. The next chat in A must search again and cite it: the move bumped
     # doc_version, so neither cache may replay the answer from before the move.
     b_document = next(d for d in client.get("/documents", headers=account.headers).json() if d["filename"] == "b.pdf")
     moved = client.patch(f"/documents/{b_document['id']}", headers=account.headers, json={"project_id": project_a["id"]})
     assert moved.status_code == 200, moved.text
 
-    after_move = _ask(client, account, session_id=session_a)
-    assert gemini.stream_calls == 3, "the turn after the move was replayed from the cache"
+    after_move = _ask(client, account, project_a["id"])
+    assert gemini.stream_calls == 3, "the chat after the move was replayed from the cache"
     assert _cited(after_move) == {"a.pdf", "b.pdf"}
 
     # B's chat no longer sees it.
@@ -177,7 +176,7 @@ def test_project_instructions_reach_the_final_user_turn_and_editing_them_stops_r
     project = create_project(client, account, "DL", instructions="Answer in exactly three bullet points.")
     upload_into(client, account, project["id"])
 
-    first = _ask(client, account, project["id"])
+    _ask(client, account, project["id"])
     final_turn = str(gemini.prompts[-1][-1])
     assert INSTRUCTIONS_OPEN in final_turn and INSTRUCTIONS_CLOSE in final_turn
     assert "Answer in exactly three bullet points." in final_turn
@@ -188,7 +187,7 @@ def test_project_instructions_reach_the_final_user_turn_and_editing_them_stops_r
                           json={"instructions": "Answer in one sentence."})
     assert edited.status_code == 200
 
-    _ask(client, account, session_id=first["metadata"]["session_id"])
+    _ask(client, account, project["id"])  # a new chat: a follow-up is never replayed anyway
     assert gemini.stream_calls == 2, "an answer built under the old instructions was replayed"
     assert "Answer in one sentence." in str(gemini.prompts[-1][-1])
 

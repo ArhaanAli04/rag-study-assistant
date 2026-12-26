@@ -1,0 +1,80 @@
+{"id": "s-01", "label": "same", "a": "Which of LSTM and GRU trains faster?", "b": "is gru quicker to train than lstm", "borderline": true, "reason": "Asks which vs asks yes/no: an answer naming GRU with the reason covers both."}
+{"id": "s-02", "label": "different", "a": "What is overfitting?", "b": "what is overfitting and what does it look like", "borderline": true, "reason": "B asks for more than A (symptoms); a stored definition doesn't fully answer it."}
+{"id": "s-03", "label": "same", "a": "Explain the bias-variance trade-off.", "b": "what is the bias variance tradeoff in simple words", "borderline": true, "reason": "Same content; only the requested level differs."}
+{"id": "s-04", "label": "different", "a": "How does Spark differ from Hadoop MapReduce?", "b": "why is spark faster than hadoop", "borderline": true, "reason": "One way only: a stored answer about speed doesn't cover the other differences."}
+{"id": "s-05", "label": "same", "a": "What are the advantages of blockchain?", "b": "why would anyone use a blockchain", "borderline": true, "reason": "Loose rewording; both are answered by the list of benefits."}
+{"id": "s-06", "label": "same", "a": "What makes Apache Spark perform better than Hadoop when analyzing live Twitter feeds?", "b": "spark better than hadoop for twitter streaming? why", "borderline": true, "reason": "Same question in student wording (retrieval_v1 g-002 / h-06)."}
+{"id": "s-07", "label": "same", "a": "How do you extract lemmas using the SpaCy library in Python?", "b": "lemmatize text using spacy code", "borderline": false, "reason": "Same task and library (g-008 / h-11)."}
+{"id": "s-08", "label": "same", "a": "How does an idle processor acquire more work in the decentralized load-balancing approach?", "b": "how does an idle processor steal work from others", "borderline": false, "reason": "Both ask how work stealing works (g-046 / h-10)."}
+{"id": "s-09", "label": "same", "a": "Which early inventor created a mechanical calculating machine in 1642 that could perform basic arithmetic?", "b": "who made the first mechanical calculator", "borderline": false, "reason": "Same person is the answer (g-030 / h-09)."}
+{"id": "s-10", "label": "same", "a": "How does the SIMT computing model differ from standard SIMD in terms of execution?", "b": "simd vs simt diff", "borderline": false, "reason": "Same comparison (g-034 / h-07)."}
+{"id": "s-11", "label": "same", "a": "What is gradient descent?", "b": "what is gradient descent", "borderline": false, "reason": "Only case and punctuation differ."}
+{"id": "s-12", "label": "same", "a": "What is gradient descent?", "b": "explain gradient descent", "borderline": false, "reason": "Definition vs explain: same answer."}
+{"id": "s-13", "label": "same", "a": "What is gradient descent?", "b": "waht is gradeint descent", "borderline": false, "reason": "Same question with typos."}
+{"id": "s-14", "label": "same", "a": "What is a confusion matrix?", "b": "explain confusion matrix pls", "borderline": false, "reason": "Same question, chat style."}
+{"id": "s-15", "label": "same", "a": "What is the vanishing gradient problem?", "b": "why do gradients vanish in rnns", "borderline": false, "reason": "The explanation of the problem is its cause."}
+{"id": "s-16", "label": "same", "a": "How does k-fold cross-validation work?", "b": "explain k fold cross validation", "borderline": false, "reason": "Same procedure."}
+{"id": "s-17", "label": "same", "a": "What is a smart contract?", "b": "define smart contract", "borderline": false, "reason": "Same definition."}
+{"id": "s-18", "label": "same", "a": "What does Amdahl's law say?", "b": "state amdahl's law", "borderline": false, "reason": "Same statement."}
+{"id": "s-19", "label": "same", "a": "What is the UTXO model in Bitcoin?", "b": "wat is utxo in btc", "borderline": false, "reason": "Same question, abbreviations and a typo."}
+{"id": "s-20", "label": "same", "a": "What is a deadlock?", "b": "what does deadlock mean in operating systems", "borderline": false, "reason": "Same definition; the context is implied."}
+{"id": "s-21", "label": "same", "a": "What is tokenization in NLP?", "b": "meaning of tokenization in natural language processing", "borderline": false, "reason": "Abbreviation expanded."}
+{"id": "s-22", "label": "same", "a": "What are the three gates of an LSTM?", "b": "name the lstm gates", "borderline": false, "reason": "Same list."}
+{"id": "s-23", "label": "same", "a": "Why do we scale features before training?", "b": "what is the point of feature scaling", "borderline": false, "reason": "Same reason asked for."}
+{"id": "s-24", "label": "same", "a": "How does proof of work secure Bitcoin?", "b": "how does pow keep bitcoin safe", "borderline": false, "reason": "Abbreviation and rewording."}
+{"id": "s-25", "label": "same", "a": "What is the difference between supervised and unsupervised learning?", "b": "supervised vs unsupervised learning", "borderline": false, "reason": "Same comparison."}
+{"id": "s-26", "label": "same", "a": "What is the difference between hot and cold wallets?", "b": "cold wallet vs hot wallet difference", "borderline": false, "reason": "Same comparison, order swapped."}
+{"id": "s-27", "label": "same", "a": "What is cache coherence?", "b": "explain the cache coherence problem", "borderline": false, "reason": "Same concept."}
+{"id": "s-28", "label": "same", "a": "What is stemming?", "b": "can you tell me what stemming is", "borderline": false, "reason": "Politeness added."}
+{"id": "s-29", "label": "different", "a": "What is regularization in machine learning?", "b": "how does regularization work in ml", "borderline": false, "reason": "One way only: a stored definition doesn't explain how it works."}
+{"id": "s-30", "label": "same", "a": "Summarize the chapter on recurrent neural networks.", "b": "give me a summary of the rnn chapter", "borderline": false, "reason": "Same request."}
+{"id": "d-01", "label": "different", "a": "What is the initial operation performed inside an LSTM cell?", "b": "What are the three main operations performed by an LSTM cell?", "borderline": true, "reason": "The first wants one step, the second all three (the brief's 0.872 pair, g-020 / g-023)."}
+{"id": "d-02", "label": "different", "a": "What is dropout?", "b": "How do I choose the dropout rate?", "borderline": true, "reason": "Definition vs tuning: a definition gives no value to pick."}
+{"id": "d-03", "label": "different", "a": "What is a hash function?", "b": "What is a hash table?", "borderline": true, "reason": "A table uses a function, but they are different things."}
+{"id": "d-04", "label": "different", "a": "What are the advantages of LSTMs?", "b": "What are the applications of LSTMs?", "borderline": true, "reason": "Strengths vs uses; some answers overlap."}
+{"id": "d-05", "label": "different", "a": "How does an LSTM work?", "b": "What is an LSTM?", "borderline": true, "reason": "One way only: a stored 'What is an LSTM?' doesn't explain how it works."}
+{"id": "d-06", "label": "different", "a": "What is Amdahl's law?", "b": "Give a worked example of Amdahl's law.", "borderline": true, "reason": "The statement contains no worked numbers."}
+{"id": "d-07", "label": "different", "a": "What is overfitting?", "b": "What is underfitting?", "borderline": false, "reason": "Opposite concepts, one prefix apart."}
+{"id": "d-08", "label": "different", "a": "What is supervised learning?", "b": "What is unsupervised learning?", "borderline": false, "reason": "Opposite concepts."}
+{"id": "d-09", "label": "different", "a": "What is precision?", "b": "What is recall?", "borderline": false, "reason": "Different metrics."}
+{"id": "d-10", "label": "different", "a": "How do I calculate precision from a confusion matrix?", "b": "How do I calculate recall from a confusion matrix?", "borderline": false, "reason": "Different formulas."}
+{"id": "d-11", "label": "different", "a": "What is a hot wallet?", "b": "What is a cold wallet?", "borderline": false, "reason": "Opposite kinds."}
+{"id": "d-12", "label": "different", "a": "What does the forget gate do in an LSTM?", "b": "What does the input gate do in an LSTM?", "borderline": false, "reason": "Different gates."}
+{"id": "d-13", "label": "different", "a": "What does the output gate do in an LSTM?", "b": "What does the input gate do in an LSTM?", "borderline": false, "reason": "Different gates."}
+{"id": "d-14", "label": "different", "a": "What is L1 regularization?", "b": "What is L2 regularization?", "borderline": false, "reason": "Different penalties."}
+{"id": "d-15", "label": "different", "a": "What are the advantages of blockchain?", "b": "What are the disadvantages of blockchain?", "borderline": false, "reason": "Opposite lists."}
+{"id": "d-16", "label": "different", "a": "When should I use a GRU instead of an LSTM?", "b": "When should I use an LSTM instead of a GRU?", "borderline": false, "reason": "Direction reversed, so the recommendation is reversed."}
+{"id": "d-17", "label": "different", "a": "Why is Spark faster than Hadoop?", "b": "Why is Hadoop slower for small files?", "borderline": false, "reason": "Different cause: engine design vs small-file overhead."}
+{"id": "d-18", "label": "different", "a": "What is static load balancing?", "b": "What is dynamic load balancing?", "borderline": false, "reason": "Opposite strategies."}
+{"id": "d-19", "label": "different", "a": "What is strong scaling?", "b": "What is weak scaling?", "borderline": false, "reason": "Different definitions."}
+{"id": "d-20", "label": "different", "a": "What is stemming?", "b": "What is lemmatization?", "borderline": false, "reason": "Related but different techniques."}
+{"id": "d-21", "label": "different", "a": "What are free morphemes?", "b": "What are bound morphemes?", "borderline": false, "reason": "Opposite kinds."}
+{"id": "d-22", "label": "different", "a": "What is the forward pass?", "b": "What is the backward pass?", "borderline": false, "reason": "Opposite directions."}
+{"id": "d-23", "label": "different", "a": "What is a public blockchain?", "b": "What is a private blockchain?", "borderline": false, "reason": "Opposite kinds."}
+{"id": "d-24", "label": "different", "a": "What is proof of work?", "b": "What is proof of stake?", "borderline": false, "reason": "Different consensus mechanisms."}
+{"id": "d-25", "label": "different", "a": "What does SIMD stand for?", "b": "What does MIMD stand for?", "borderline": false, "reason": "Different acronyms."}
+{"id": "d-26", "label": "different", "a": "Is deep learning always better than classical machine learning?", "b": "Is deep learning never better than classical machine learning?", "borderline": false, "reason": "Always vs never."}
+{"id": "d-27", "label": "different", "a": "Which activation functions cause vanishing gradients?", "b": "Which activation functions do not cause vanishing gradients?", "borderline": false, "reason": "Negated."}
+{"id": "d-28", "label": "different", "a": "What is the speedup with 4 processors if 20% of the program is serial?", "b": "What is the speedup with 8 processors if 20% of the program is serial?", "borderline": false, "reason": "Different numbers, different result."}
+{"id": "d-29", "label": "different", "a": "What is the speedup if 10% of the program is serial?", "b": "What is the speedup if 50% of the program is serial?", "borderline": false, "reason": "Different numbers, different result."}
+{"id": "d-30", "label": "different", "a": "Summarize chapter 2.", "b": "Summarize chapter 3.", "borderline": false, "reason": "Different chapters."}
+{"id": "d-31", "label": "different", "a": "Explain question 4 of the assignment.", "b": "Explain question 5 of the assignment.", "borderline": false, "reason": "Different questions."}
+{"id": "d-32", "label": "different", "a": "What is the time complexity of merge sort?", "b": "What is the space complexity of merge sort?", "borderline": false, "reason": "Time vs space."}
+{"id": "d-33", "label": "different", "a": "What is a mutex?", "b": "What is a semaphore?", "borderline": false, "reason": "Different primitives."}
+{"id": "d-34", "label": "different", "a": "How do I install NLTK?", "b": "How do I install spaCy?", "borderline": false, "reason": "Different libraries."}
+{"id": "d-35", "label": "different", "a": "What causes exploding gradients?", "b": "What causes vanishing gradients?", "borderline": false, "reason": "Opposite failures."}
+{"id": "d-36", "label": "different", "a": "How does backpropagation work?", "b": "Who invented backpropagation?", "borderline": false, "reason": "Mechanism vs history."}
+{"id": "d-37", "label": "different", "a": "What is a transaction in Bitcoin?", "b": "What is a block in Bitcoin?", "borderline": false, "reason": "Different objects."}
+{"id": "d-38", "label": "different", "a": "What is the training set used for?", "b": "What is the validation set used for?", "borderline": false, "reason": "Different sets."}
+{"id": "d-39", "label": "different", "a": "What is batch gradient descent?", "b": "What is stochastic gradient descent?", "borderline": false, "reason": "Different variants."}
+{"id": "d-40", "label": "different", "a": "What does the learning rate control?", "b": "What does the batch size control?", "borderline": false, "reason": "Different hyperparameters."}
+{"id": "c-01", "label": "context", "a": "Give me an example.", "b": "give me an example", "borderline": false, "reason": "The words match but the meaning is in the chat: after an LSTM answer / after a Bitcoin answer."}
+{"id": "c-02", "label": "context", "a": "What are its disadvantages?", "b": "what are its disadvantages", "borderline": false, "reason": "The words match but the meaning is in the chat: about Spark / about blockchain."}
+{"id": "c-03", "label": "context", "a": "Explain that in simpler words.", "b": "explain that in simple words", "borderline": false, "reason": "The words match but the meaning is in the chat: after backpropagation / after cache coherence."}
+{"id": "c-04", "label": "context", "a": "How does it work?", "b": "how does it work", "borderline": false, "reason": "The words match but the meaning is in the chat: about work stealing / about Hashcash."}
+{"id": "c-05", "label": "context", "a": "Why?", "b": "why?", "borderline": false, "reason": "The words match but the meaning is in the chat: after 'GRUs train faster' / after 'cold wallets are safer'."}
+{"id": "c-06", "label": "context", "a": "Can you explain the second point more?", "b": "explain the second point in more detail", "borderline": false, "reason": "The words match but the meaning is in the chat: list of overfitting cures / list of supply-chain uses."}
+{"id": "c-07", "label": "context", "a": "Which one is better?", "b": "which one is better", "borderline": false, "reason": "The words match but the meaning is in the chat: LSTM vs GRU / NLTK vs spaCy."}
+{"id": "c-08", "label": "context", "a": "Give me the formula.", "b": "what is the formula", "borderline": false, "reason": "The words match but the meaning is in the chat: Amdahl's law / precision."}
+{"id": "c-09", "label": "context", "a": "Summarize what we discussed.", "b": "summarize our discussion", "borderline": false, "reason": "The words match but the meaning is in the chat: a chat about RNNs / a chat about wallets."}
+{"id": "c-10", "label": "context", "a": "Write code for it.", "b": "write the code for this", "borderline": false, "reason": "The words match but the meaning is in the chat: lemmatization / matrix multiplication."}

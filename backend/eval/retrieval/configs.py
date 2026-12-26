@@ -2,8 +2,13 @@
 from dataclasses import dataclass
 from typing import Dict
 
-# ChatWindow.js sends top_k=5, and chat asks hybrid_retrieve for RERANK_TOP_K = 5 results.
-SERVED_TOP_K = 5
+from app.retrieval.context_assembly import CHAT_TOP_K
+
+# Production's own value, never a copy: a copy kept every eval green while the chat's value changed (Day 27).
+SERVED_TOP_K = CHAT_TOP_K
+# Where Hit / Recall / MRR "@5" are cut. Fixed: it must not follow the served top_k, or Recall@5 would become
+# Recall@10 the day the chat retrieves 10.
+METRIC_K = 5
 DEEP_TOP_K = 10
 
 

@@ -127,6 +127,7 @@ def index_corpus(
     corpus_dir: Path = CORPUS_DIR,
     session_factory: sessionmaker | None = None,
     single_doc_file: str = SINGLE_DOC_FILE,
+    user_email: str = EVAL_USER_EMAIL,
 ) -> IndexedCorpus:
     files = load_manifest(corpus_dir)
     verify_corpus(files, corpus_dir)
@@ -138,8 +139,8 @@ def index_corpus(
 
     with session_factory() as db:
         # ON DELETE CASCADE takes the previous run's documents and chunks with the user.
-        db.query(User).filter(User.email == EVAL_USER_EMAIL).delete(synchronize_session=False)
-        user = User(email=EVAL_USER_EMAIL)
+        db.query(User).filter(User.email == user_email).delete(synchronize_session=False)
+        user = User(email=user_email)
         db.add(user)
         db.flush()
         eval_user_id = user.id

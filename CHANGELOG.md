@@ -20,6 +20,13 @@ Day 22 from the tags and the day briefs (`docs/briefs/`).
   questions reach the failed-queries log.
 - Concept maps: "N% confident" now means how likely your documents hold the topic (a tooltip says so; web-only
   maps keep a fixed 70%). Maps made before this release keep their old score.
+- Repeated questions: a stored answer is now replayed only when a new chat starts with the same question
+  (ignoring case, spacing and end punctuation). **Matching by meaning is off until the cache redesign (Day 32)**:
+  on 80 labelled question pairs no similarity threshold was both safe and useful. "When should I use a GRU instead
+  of an LSTM?" and the reverse question score 0.979, while "What is gradient descent?" and the same words in lower
+  case score 0.861. At the old threshold (0.92) 5 of 43 different questions and 7 of 10 follow-ups such as "Why?"
+  would have received another question's answer. Follow-ups in a chat are now always answered fresh.
+- `GET /chat/stream` no longer accepts `top_k`.
 
 ## [0.4.1] - 2026-12-11
 ### Added

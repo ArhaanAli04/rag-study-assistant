@@ -154,7 +154,7 @@ def test_a_cache_replay_is_its_own_trace_without_retrieval_or_generation(
     assert not under_root & {"retrieve", "generation", "compression"}
     lookup = next(s for s in spans if s.name == "semantic_cache.lookup")
     output = json.loads(lookup.attributes["langfuse.observation.output"])
-    assert output["hit"] is True and output["entries_compared"] >= 1 and output["best_similarity"] >= 0.92
+    assert output["hit"] is True and output["entries_compared"] >= 1
 
 
 def test_a_refused_question_is_a_warning_trace_without_its_text(
@@ -206,7 +206,7 @@ def test_a_closed_stream_ends_the_trace_as_client_disconnected(
     pipeline = client.app.state.services.chat_pipeline
     with SessionLocal() as db:
         user = users_repo.get_by_email(db, account.email)
-        stream = pipeline.answer(db, user, QUESTION, session_id=0, top_k=5, mode="quick")
+        stream = pipeline.answer(db, user, QUESTION, session_id=0, mode="quick")
         frames = stream.events
         assert json.loads(next(frames)[len("data: "):])["type"] == "metadata"
         assert json.loads(next(frames)[len("data: "):])["type"] == "token"

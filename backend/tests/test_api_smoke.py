@@ -15,6 +15,8 @@ from pydantic import SecretStr
 from app.core import tracing
 from app.core.config import settings
 from app.core.tracing import build_tracer
+from app.retrieval.context_assembly import CHAT_TOP_K
+from scripts.smoke import build_pdf
 from tests.conftest import SAMPLES_DIR, Account, register_and_login
 from tests.fakes import FakeGemini
 
@@ -263,10 +265,30 @@ def test_chat_stream_follows_the_event_contract(client: Any, account: Account, g
     assert messages[1]["id"] == result["message_id"]
 
 
+def test_a_client_cannot_choose_top_k(client: Any, account: Account, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Day 27: the parameter is gone; an old frontend that still sends it gets the backend's value.
+    for number in range(CHAT_TOP_K + 1):  # one chunk each, all matching: more than CHAT_TOP_K to choose from
+        pdf = build_pdf([f"Handout {number}: how uploaded documents are processed by the retrieval pipeline."])
+        assert upload(client, account, f"handout{number}.pdf", pdf).status_code == 200
+    retrieval = client.app.state.services.retrieval_service
+    real, seen = retrieval.hybrid_retrieve, []
+
+    def spy(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        payload = real(*args, **kwargs)
+        seen.append((kwargs["top_k"], len(payload["results"])))
+        return payload
+
+    monkeypatch.setattr(retrieval, "hybrid_retrieve", spy)
+    response = client.get("/chat/stream", params={"query": QUESTION, "top_k": 2, "token": account.token})
+
+    assert_contract(parse_sse(response.text))
+    assert seen and set(seen) == {(CHAT_TOP_K, CHAT_TOP_K)}
+
+
 def test_an_embedding_outage_degrades_chat_to_keyword_search_instead_of_failing(
     client: Any, account: Account, gemini: FakeGemini
 ) -> None:
-    # Day 15: the query embedding (semantic cache + vector search) fails, the chat still answers from
+    # Day 15: the query embedding (vector search) fails, the chat still answers from
     # keyword search. QUESTION's words are in samples.pdf, so full-text search alone finds it.
     upload(client, account)
     gemini.embeddings_down = True
@@ -277,18 +299,36 @@ def test_an_embedding_outage_degrades_chat_to_keyword_search_instead_of_failing(
     assert "samples.pdf" in {s.get("file_name") for s in result["metadata"]["sources"]}
 
 
-def test_repeated_question_is_replayed_from_the_semantic_cache(
+def test_a_repeated_first_question_is_replayed_without_an_embedding(
     client: Any, account: Account, gemini: FakeGemini
 ) -> None:
     upload(client, account)
     first = assert_contract(chat(client, account))
     assert gemini.stream_calls == 1
+    embeds = gemini.embed_calls
 
-    second = assert_contract(chat(client, account, session_id=first["metadata"]["session_id"]))
+    second = assert_contract(chat(client, account, query=QUESTION.upper()))  # another chat, another case
 
     assert gemini.stream_calls == 1  # the replay never reached the LLM
+    assert gemini.embed_calls == embeds
     assert second["answer"] == first["answer"]
     assert second["message_id"] != first["message_id"]
+
+
+def test_a_follow_up_is_neither_replayed_nor_stored(client: Any, account: Account, gemini: FakeGemini) -> None:
+    # Day 27: "why?" matches "why?" word for word and still means something else in every chat.
+    upload(client, account)
+    chat_a = assert_contract(chat(client, account))["metadata"]["session_id"]
+    chat_b = assert_contract(chat(client, account, "What does the reranker do?"))["metadata"]["session_id"]
+    assert_contract(chat(client, account, "Why?", chat_a))
+    assert gemini.stream_calls == 3
+
+    assert_contract(chat(client, account, "Why?", chat_b))
+    assert gemini.stream_calls == 4, "chat B was served chat A's follow-up"
+    assert_contract(chat(client, account, "Why?"))
+    assert gemini.stream_calls == 5, "a follow-up's answer was stored"
+    assert_contract(chat(client, account, "why", chat_a))
+    assert gemini.stream_calls == 6, "a follow-up was answered from a first question's entry"
 
 
 def test_injection_phrase_is_refused_over_sse(client: Any, account: Account, gemini: FakeGemini) -> None:

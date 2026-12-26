@@ -448,6 +448,27 @@ def test_key_guard(tmp_path: Path) -> None:
         assert_eval_key("eval-key-WXYZ", tmp_path / "missing.env")
 
 
+def test_a_ci_job_may_declare_the_key_source_only_where_no_env_file_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file = tmp_path / ".env"
+    monkeypatch.setenv("EVAL_KEY_SOURCE", "github-environment-eval")
+    assert_eval_key("eval-key-WXYZ", env_file)
+
+    monkeypatch.setenv("EVAL_KEY_SOURCE", "somewhere-else")
+    with pytest.raises(ProductionKeyError, match="cannot confirm"):
+        assert_eval_key("eval-key-WXYZ", env_file)
+
+    # On a developer's machine the declaration changes nothing.
+    monkeypatch.setenv("EVAL_KEY_SOURCE", "github-environment-eval")
+    env_file.write_text("GEMINI_API_KEY=prod-key-ABCD\n", encoding="utf-8")
+    with pytest.raises(ProductionKeyError, match="is the production key"):
+        assert_eval_key("prod-key-ABCD", env_file)
+    env_file.write_text("JWT_SECRET_KEY=x\n", encoding="utf-8")
+    with pytest.raises(ProductionKeyError, match="cannot confirm"):
+        assert_eval_key("prod-key-ABCD", env_file)
+
+
 # ---------- end to end (fake embeddings, no network) ----------
 
 def _corpus_dir(tmp_path: Path) -> Path:

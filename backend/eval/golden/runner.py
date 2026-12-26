@@ -54,7 +54,7 @@ from eval.generation.runner import (
 )
 from eval.golden.dataset import GoldenItem
 from eval.retrieval import metrics as retrieval_metrics
-from eval.retrieval.configs import SERVED_TOP_K
+from eval.retrieval.configs import METRIC_K, SERVED_TOP_K
 from eval.retrieval.corpus import IndexedCorpus
 from eval.retrieval.generate_questions import DailyQuotaExhausted
 from eval.retrieval.runner import RESULTS_DIR, page_key
@@ -167,7 +167,7 @@ def evaluate_item(ctx: GoldenContext, item: GoldenItem) -> GoldenResult:
         served_pages = [page_key(r) for r in served["results"]]
         span.update(
             output=tracer.content([f"{f} p{p}" for f, p in served_pages]),
-            metadata={"scored": scored, "hit_at_5": retrieval_metrics.hit_at_k(served_pages, relevant, SERVED_TOP_K) if scored else None},
+            metadata={"scored": scored, "hit_at_5": retrieval_metrics.hit_at_k(served_pages, relevant, METRIC_K) if scored else None},
         )
 
     with tracer.span("answer", as_type="chain", input=tracer.content(item.question)) as answer_span:
@@ -203,9 +203,9 @@ def evaluate_item(ctx: GoldenContext, item: GoldenItem) -> GoldenResult:
         served_pages=[list(p) for p in served_pages],
         context_pages=[f"{c['metadata'].get('file_name', '')} p{c['metadata'].get('page_num') or c['metadata'].get('parent_page')}" for c in chunks],
         context_hit=bool(context_keys & relevant) if item.answerable else None,
-        hit_at_5=retrieval_metrics.hit_at_k(served_pages, relevant, SERVED_TOP_K) if scored else None,
-        recall_at_5=retrieval_metrics.recall_at_k(served_pages, relevant, SERVED_TOP_K) if scored else None,
-        mrr_at_5=retrieval_metrics.reciprocal_rank(served_pages, relevant, SERVED_TOP_K) if scored else None,
+        hit_at_5=retrieval_metrics.hit_at_k(served_pages, relevant, METRIC_K) if scored else None,
+        recall_at_5=retrieval_metrics.recall_at_k(served_pages, relevant, METRIC_K) if scored else None,
+        mrr_at_5=retrieval_metrics.reciprocal_rank(served_pages, relevant, METRIC_K) if scored else None,
     )
     if generation_error is not None:
         result.error = generation_error

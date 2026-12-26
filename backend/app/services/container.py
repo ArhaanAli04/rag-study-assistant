@@ -115,9 +115,7 @@ def build_services() -> Services:
     )
     generation_model = settings.GEMINI_GENERATION_MODEL
     llm_client = LLMClient(gemini_client, generation_model, prompts=prompts)
-    semantic_cache = SemanticCache(
-        embedding_service=query_embedding_service, redis_client=semantic_cache_redis_client, tracer=tracer,
-    )
+    semantic_cache = SemanticCache(redis_client=semantic_cache_redis_client, tracer=tracer)
 
     return Services(
         gemini_client=gemini_client,

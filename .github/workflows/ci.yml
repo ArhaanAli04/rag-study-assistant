@@ -110,6 +110,23 @@ jobs:
           alembic upgrade head
           alembic check
 
+      # The retrieval gate (E3, Day 27): Recall@5 and MRR@5 on a public mini-corpus against the committed baseline. On every
+      # PR and inside this required job, so it blocks a merge without a fourth required check. No key and no
+      # network: the vectors are recorded (backend/eval/gate/). Before pytest, so a red suite can't hide it.
+      - name: Retrieval gate
+        working-directory: backend
+        env:
+          PGHOST: localhost
+          POSTGRES_USER: postgres
+          POSTGRES_DB: rag_eval
+          DATABASE_SCHEMA: rag
+        run: |
+          createdb -U postgres rag_eval
+          sh ../scripts/postgres/init-rag-schema.sh
+          export EVAL_DATABASE_URL="postgresql+psycopg://rag_app:${RAG_APP_PASSWORD}@localhost:5432/rag_eval"
+          export DATABASE_URL="$EVAL_DATABASE_URL"
+          python -m eval.gate
+
       # The whole suite on Postgres (Day 14): production runs on it since v0.2.2, and it compares
       # types strictly (a filter like Document.user_id == str(user.id) passes on SQLite and fails
       # here). conftest wipes and re-migrates rag_test first; test_repositories.py uses it too.

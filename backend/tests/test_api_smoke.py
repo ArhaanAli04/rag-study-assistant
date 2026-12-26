@@ -288,7 +288,7 @@ def test_a_client_cannot_choose_top_k(client: Any, account: Account, monkeypatch
 def test_an_embedding_outage_degrades_chat_to_keyword_search_instead_of_failing(
     client: Any, account: Account, gemini: FakeGemini
 ) -> None:
-    # Day 15: the query embedding (semantic cache + vector search) fails, the chat still answers from
+    # Day 15: the query embedding (vector search) fails, the chat still answers from
     # keyword search. QUESTION's words are in samples.pdf, so full-text search alone finds it.
     upload(client, account)
     gemini.embeddings_down = True
@@ -299,18 +299,36 @@ def test_an_embedding_outage_degrades_chat_to_keyword_search_instead_of_failing(
     assert "samples.pdf" in {s.get("file_name") for s in result["metadata"]["sources"]}
 
 
-def test_repeated_question_is_replayed_from_the_semantic_cache(
+def test_a_repeated_first_question_is_replayed_without_an_embedding(
     client: Any, account: Account, gemini: FakeGemini
 ) -> None:
     upload(client, account)
     first = assert_contract(chat(client, account))
     assert gemini.stream_calls == 1
+    embeds = gemini.embed_calls
 
-    second = assert_contract(chat(client, account, session_id=first["metadata"]["session_id"]))
+    second = assert_contract(chat(client, account, query=QUESTION.upper()))  # another chat, another case
 
     assert gemini.stream_calls == 1  # the replay never reached the LLM
+    assert gemini.embed_calls == embeds
     assert second["answer"] == first["answer"]
     assert second["message_id"] != first["message_id"]
+
+
+def test_a_follow_up_is_neither_replayed_nor_stored(client: Any, account: Account, gemini: FakeGemini) -> None:
+    # Day 27: "why?" matches "why?" word for word and still means something else in every chat.
+    upload(client, account)
+    chat_a = assert_contract(chat(client, account))["metadata"]["session_id"]
+    chat_b = assert_contract(chat(client, account, "What does the reranker do?"))["metadata"]["session_id"]
+    assert_contract(chat(client, account, "Why?", chat_a))
+    assert gemini.stream_calls == 3
+
+    assert_contract(chat(client, account, "Why?", chat_b))
+    assert gemini.stream_calls == 4, "chat B was served chat A's follow-up"
+    assert_contract(chat(client, account, "Why?"))
+    assert gemini.stream_calls == 5, "a follow-up's answer was stored"
+    assert_contract(chat(client, account, "why", chat_a))
+    assert gemini.stream_calls == 6, "a follow-up was answered from a first question's entry"
 
 
 def test_injection_phrase_is_refused_over_sse(client: Any, account: Account, gemini: FakeGemini) -> None:

@@ -24,6 +24,10 @@ class EmbeddingFailure(RuntimeError):
     corrupt the eval, and caching one would poison every later run."""
 
 
+def embedding_key(model_name: str, dimension: int, text: str) -> str:
+    return hashlib.sha256(f"{model_name}|{dimension}|{text}".encode("utf-8")).hexdigest()
+
+
 class CachedEmbeddingService(EmbeddingService):
     def __init__(
         self, client: genai.Client, cache_path: Path = DEFAULT_CACHE_PATH, limiter: Optional[RateLimiter] = None
@@ -37,7 +41,7 @@ class CachedEmbeddingService(EmbeddingService):
         self.api_calls = 0
 
     def _key(self, text: str) -> str:
-        return hashlib.sha256(f"{self.model_name}|{self.dimension}|{text}".encode("utf-8")).hexdigest()
+        return embedding_key(self.model_name, self.dimension, text)
 
     def embed_texts(self, texts: List[str]) -> np.ndarray:
         if not texts:

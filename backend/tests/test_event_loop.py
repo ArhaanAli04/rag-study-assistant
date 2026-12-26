@@ -161,7 +161,7 @@ def test_health_answers_while_a_cached_answer_is_replayed(
     monkeypatch.setattr(ChatPipeline, "_close_turn", staticmethod(slow_close_turn))
 
     elapsed, events = health_time_while(
-        client, started, lambda: chat(client, account, session_id=first["metadata"]["session_id"])
+        client, started, lambda: chat(client, account)
     )
 
     assert gemini.stream_calls == 1  # the second turn was the cached replay

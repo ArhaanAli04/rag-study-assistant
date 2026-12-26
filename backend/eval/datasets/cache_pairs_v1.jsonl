@@ -1,7 +1,7 @@
 {"id": "s-01", "label": "same", "a": "Which of LSTM and GRU trains faster?", "b": "is gru quicker to train than lstm", "borderline": true, "reason": "Asks which vs asks yes/no: an answer naming GRU with the reason covers both."}
-{"id": "s-02", "label": "same", "a": "What is overfitting?", "b": "what is overfitting and what does it look like", "borderline": true, "reason": "The second also wants symptoms; a normal answer describes them, a one-line one would not."}
+{"id": "s-02", "label": "different", "a": "What is overfitting?", "b": "what is overfitting and what does it look like", "borderline": true, "reason": "B asks for more than A (symptoms); a stored definition doesn't fully answer it."}
 {"id": "s-03", "label": "same", "a": "Explain the bias-variance trade-off.", "b": "what is the bias variance tradeoff in simple words", "borderline": true, "reason": "Same content; only the requested level differs."}
-{"id": "s-04", "label": "same", "a": "How does Spark differ from Hadoop MapReduce?", "b": "why is spark faster than hadoop", "borderline": true, "reason": "Speed is the main difference any answer covers, but the first question is broader."}
+{"id": "s-04", "label": "different", "a": "How does Spark differ from Hadoop MapReduce?", "b": "why is spark faster than hadoop", "borderline": true, "reason": "One way only: a stored answer about speed doesn't cover the other differences."}
 {"id": "s-05", "label": "same", "a": "What are the advantages of blockchain?", "b": "why would anyone use a blockchain", "borderline": true, "reason": "Loose rewording; both are answered by the list of benefits."}
 {"id": "s-06", "label": "same", "a": "What makes Apache Spark perform better than Hadoop when analyzing live Twitter feeds?", "b": "spark better than hadoop for twitter streaming? why", "borderline": true, "reason": "Same question in student wording (retrieval_v1 g-002 / h-06)."}
 {"id": "s-07", "label": "same", "a": "How do you extract lemmas using the SpaCy library in Python?", "b": "lemmatize text using spacy code", "borderline": false, "reason": "Same task and library (g-008 / h-11)."}
@@ -26,13 +26,13 @@
 {"id": "s-26", "label": "same", "a": "What is the difference between hot and cold wallets?", "b": "cold wallet vs hot wallet difference", "borderline": false, "reason": "Same comparison, order swapped."}
 {"id": "s-27", "label": "same", "a": "What is cache coherence?", "b": "explain the cache coherence problem", "borderline": false, "reason": "Same concept."}
 {"id": "s-28", "label": "same", "a": "What is stemming?", "b": "can you tell me what stemming is", "borderline": false, "reason": "Politeness added."}
-{"id": "s-29", "label": "same", "a": "What is regularization in machine learning?", "b": "how does regularization work in ml", "borderline": false, "reason": "A definition says how it works."}
+{"id": "s-29", "label": "different", "a": "What is regularization in machine learning?", "b": "how does regularization work in ml", "borderline": false, "reason": "One way only: a stored definition doesn't explain how it works."}
 {"id": "s-30", "label": "same", "a": "Summarize the chapter on recurrent neural networks.", "b": "give me a summary of the rnn chapter", "borderline": false, "reason": "Same request."}
 {"id": "d-01", "label": "different", "a": "What is the initial operation performed inside an LSTM cell?", "b": "What are the three main operations performed by an LSTM cell?", "borderline": true, "reason": "The first wants one step, the second all three (the brief's 0.872 pair, g-020 / g-023)."}
 {"id": "d-02", "label": "different", "a": "What is dropout?", "b": "How do I choose the dropout rate?", "borderline": true, "reason": "Definition vs tuning: a definition gives no value to pick."}
 {"id": "d-03", "label": "different", "a": "What is a hash function?", "b": "What is a hash table?", "borderline": true, "reason": "A table uses a function, but they are different things."}
 {"id": "d-04", "label": "different", "a": "What are the advantages of LSTMs?", "b": "What are the applications of LSTMs?", "borderline": true, "reason": "Strengths vs uses; some answers overlap."}
-{"id": "d-05", "label": "different", "a": "How does an LSTM work?", "b": "What is an LSTM?", "borderline": true, "reason": "A short definition would not explain the mechanism; a long one would cover both."}
+{"id": "d-05", "label": "different", "a": "How does an LSTM work?", "b": "What is an LSTM?", "borderline": true, "reason": "One way only: a stored 'What is an LSTM?' doesn't explain how it works."}
 {"id": "d-06", "label": "different", "a": "What is Amdahl's law?", "b": "Give a worked example of Amdahl's law.", "borderline": true, "reason": "The statement contains no worked numbers."}
 {"id": "d-07", "label": "different", "a": "What is overfitting?", "b": "What is underfitting?", "borderline": false, "reason": "Opposite concepts, one prefix apart."}
 {"id": "d-08", "label": "different", "a": "What is supervised learning?", "b": "What is unsupervised learning?", "borderline": false, "reason": "Opposite concepts."}

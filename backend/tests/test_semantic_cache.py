@@ -1,27 +1,11 @@
-"""G6: the semantic cache must never serve one user's answer to another user."""
+"""G6: the cache must never serve one user's answer to another user; Day 27: only to the same question."""
 import json
-from typing import Any, Dict, List
+from typing import Any, Dict
 
-import numpy as np
 import pytest
 
-from app.retrieval.embeddings import EmbeddingError
-from app.services.caches.semantic_cache import SemanticCache, _cache_key
+from app.services.caches.semantic_cache import SemanticCache, _cache_key, normalize_question
 from tests.fakes import FakeRedis
-
-
-class FakeEmbedder:
-    """One-hot vector per distinct text: identical queries score 1.0, different ones 0.0."""
-
-    def __init__(self, dim: int = 32) -> None:
-        self.dim = dim
-        self.vocab: Dict[str, int] = {}
-
-    def embed_texts(self, texts: List[str]) -> np.ndarray:
-        out = np.zeros((len(texts), self.dim), dtype=np.float32)
-        for i, text in enumerate(texts):
-            out[i, self.vocab.setdefault(text, len(self.vocab))] = 1.0
-        return out
 
 
 QUERY = "summarize chapter 2"
@@ -44,7 +28,7 @@ def redis_stub() -> FakeRedis:
 
 @pytest.fixture
 def cache(redis_stub: FakeRedis) -> SemanticCache:
-    return SemanticCache(embedding_service=FakeEmbedder(), redis_client=redis_stub)
+    return SemanticCache(redis_client=redis_stub)
 
 
 def test_query_cached_for_user_a_misses_for_user_b(cache: SemanticCache) -> None:
@@ -111,22 +95,52 @@ def test_entries_are_stored_under_a_per_user_key(cache: SemanticCache, redis_stu
     assert set(redis_stub.store) == {_cache_key(USER_A), _cache_key(USER_B)}
 
 
-class FailingEmbedder:
-    def embed_texts(self, texts: List[str]) -> np.ndarray:
-        raise EmbeddingError("embedding text 1 of 1 failed: ClientError")
+def _hits(cache: SemanticCache, stored: str, asked: str) -> bool:
+    cache.store(stored, _answer("A"), user_id=USER_A, user_doc_version=0, mode="quick", scope_key=SCOPE)
+    return cache.lookup(asked, user_id=USER_A, user_doc_version=0, mode="quick", scope_key=SCOPE) is not None
 
 
-def test_a_failed_embedding_is_a_miss_on_lookup_and_a_no_op_on_store(redis_stub: FakeRedis) -> None:
-    # Day 15: the cache is an optimization, so an embedding outage must not fail the chat.
-    SemanticCache(embedding_service=FakeEmbedder(), redis_client=redis_stub).store(
-        QUERY, _answer("A"), user_id=USER_A, user_doc_version=0, mode="quick", scope_key=SCOPE
-    )
-    stored = dict(redis_stub.store)
-    broken = SemanticCache(embedding_service=FailingEmbedder(), redis_client=redis_stub)  # type: ignore[arg-type]
+@pytest.mark.parametrize("stored, asked", [
+    ("What is gradient descent?", "what is gradient descent"),  # s-11: cosine 0.861, missed at 0.92
+    ("What is a GRU?", "  what\tis\na\u00a0GRU?"),
+    ("Explain the \"vanishing gradient\", please.", "explain the vanishing gradient please"),
+    ("What is a \u201cGRU?\u201d", "what is a 'gru'"),
+    ("STRASSE", "stra\u00dfe"),  # casefold, not lower
+])
+def test_case_punctuation_and_whitespace_variants_hit(cache: SemanticCache, stored: str, asked: str) -> None:
+    assert _hits(cache, stored, asked)
 
-    assert broken.lookup(QUERY, user_id=USER_A, user_doc_version=0, mode="quick", scope_key=SCOPE) is None
-    broken.store("another question", _answer("A"), user_id=USER_A, user_doc_version=0, mode="quick", scope_key=SCOPE)
-    assert redis_stub.store == stored
+
+@pytest.mark.parametrize("stored, asked", [
+    # d-16: cosine 0.979, served as a hit at 0.92
+    ("When should I use a GRU instead of an LSTM?", "When should I use an LSTM instead of a GRU?"),
+    ("What is C?", "What is C#?"),
+    ("What is C?", "What is C++?"),
+    ("Is x > 5?", "Is x < 5?"),
+    ("Round 2.5", "Round 25"),
+    ("What is n!?", "What is n?"),
+    ("What is f'?", "What is f?"),
+    ("What does : mean?", "What does ; mean?"),
+    ("What is stemming?", "can you tell me what stemming is"),  # s-28: same intent, missed until Day 32
+])
+def test_other_questions_miss(cache: SemanticCache, stored: str, asked: str) -> None:
+    assert not _hits(cache, stored, asked)
+
+
+def test_normalizing_twice_changes_nothing() -> None:
+    once = normalize_question(" What is  a \"GRU\"?.. ")
+    assert once == "what is a gru" == normalize_question(once)
+
+
+def test_entries_with_an_embedding_but_no_question_never_match(cache: SemanticCache, redis_stub: FakeRedis) -> None:
+    cache.store(QUERY, _answer("A"), user_id=USER_A, user_doc_version=0, mode="quick", scope_key=SCOPE)
+    entries = json.loads(redis_stub.store[_cache_key(USER_A)])
+    for entry in entries:  # the shape stored before Day 27
+        del entry["question"]
+        entry.update(query=QUERY, embedding=[1.0, 0.0])
+    redis_stub.store[_cache_key(USER_A)] = json.dumps(entries)
+
+    assert cache.lookup(QUERY, user_id=USER_A, user_doc_version=0, mode="quick", scope_key=SCOPE) is None
 
 
 def test_foreign_entry_under_a_users_key_is_ignored(cache: SemanticCache, redis_stub: FakeRedis) -> None:

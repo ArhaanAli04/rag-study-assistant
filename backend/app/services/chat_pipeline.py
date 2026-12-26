@@ -170,7 +170,7 @@ class ChatPipeline:
             return ChatStream(refusal_sse_events(message, session_id, mode), NO_CACHE)
 
         # The session is opened first (Day 18): its project decides the semantic cache's scope. The
-        # turn's transaction is committed inside, so no connection is held while the lookup embeds.
+        # turn's transaction is committed inside, so no connection is held during the lookup.
         with self.tracer.span("open_turn") as span:
             turn = self._open_turn(db, user_id_int, session_id, query, new_session_project)
             span.update(metadata={
@@ -183,7 +183,9 @@ class ChatPipeline:
             session_id=str(turn.session_id),
             metadata={"doc_version": doc_version, "mode": mode, "scope": turn.scope.cache_key},
         ):
-            cached = self.semantic_cache.lookup(
+            # A follow-up's text ("why?") doesn't say what it is about, so only a chat's first question is looked
+            # up or stored (Day 27: 7 of 10 follow-ups matched another topic's answer).
+            cached = None if turn.history else self.semantic_cache.lookup(
                 query, user_id=user_id_int, user_doc_version=doc_version, mode=mode, scope_key=turn.answer_scope_key,
             )
             if cached:
@@ -199,7 +201,7 @@ class ChatPipeline:
                 scope=turn.scope, project_instructions=turn.project_instructions, tracer=self.tracer,
             )
             root.update(metadata={
-                "semantic_cache": "miss",
+                "semantic_cache": "skipped" if turn.history else "miss",
                 "grounding_level": prepared.grounding_level,
                 "confidence": round(prepared.context.confidence, 2),
                 "web_fallback": prepared.context.fallback_used,
@@ -475,20 +477,21 @@ class ChatPipeline:
             yield _sse({"type": "message_id", "data": assistant_msg_id})
             yield "data: [DONE]\n\n"
 
-            resp_dict = {
-                "answer": full_answer,
-                "session_id": chat_session_id,
-                "confidence": final_confidence,
-                "fallback_used": any_fallback,
-                "grounding_level": grounding_level,
-                "sources": [c["metadata"] for c in compressed_context],
-                "followups": [],
-            }
-            with child_span(root, "semantic_cache.store"):
-                self.semantic_cache.store(
-                    query, resp_dict, user_id=user_id_int, user_doc_version=doc_version, mode=mode,
-                    scope_key=turn.answer_scope_key,
-                )
+            if not turn.history:
+                resp_dict = {
+                    "answer": full_answer,
+                    "session_id": chat_session_id,
+                    "confidence": final_confidence,
+                    "fallback_used": any_fallback,
+                    "grounding_level": grounding_level,
+                    "sources": [c["metadata"] for c in compressed_context],
+                    "followups": [],
+                }
+                with child_span(root, "semantic_cache.store"):
+                    self.semantic_cache.store(
+                        query, resp_dict, user_id=user_id_int, user_doc_version=doc_version, mode=mode,
+                        scope_key=turn.answer_scope_key,
+                    )
             root.update(output=self.tracer.content(full_answer))
 
         except RuntimeError as e:

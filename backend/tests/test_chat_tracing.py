@@ -154,7 +154,7 @@ def test_a_cache_replay_is_its_own_trace_without_retrieval_or_generation(
     assert not under_root & {"retrieve", "generation", "compression"}
     lookup = next(s for s in spans if s.name == "semantic_cache.lookup")
     output = json.loads(lookup.attributes["langfuse.observation.output"])
-    assert output["hit"] is True and output["entries_compared"] >= 1 and output["best_similarity"] >= 0.92
+    assert output["hit"] is True and output["entries_compared"] >= 1
 
 
 def test_a_refused_question_is_a_warning_trace_without_its_text(

@@ -10,3 +10,8 @@
 {"id": "q-10", "question": "where in the cell is most atp made from glucose", "type": "hard", "relevant": [{"file_name": "bio_respiration.pdf", "page": 1}], "multi_part": false}
 {"id": "q-11", "question": "why split a table instead of repeating the customer address on each order", "type": "hard", "relevant": [{"file_name": "db_normalization.pdf", "page": 1}], "multi_part": false}
 {"id": "q-12", "question": "what is shared between threads but not between processes", "type": "hard", "relevant": [{"file_name": "os_processes_threads.pdf", "page": 1}], "multi_part": false}
+{"id": "q-13", "question": "too many programs open and my laptop gets slower, the disk light never stops", "type": "hard", "relevant": [{"file_name": "os_working_set.pdf", "page": 1}], "multi_part": false}
+{"id": "q-14", "question": "can someone on the same cafe wifi read what i type into a website", "type": "hard", "relevant": [{"file_name": "net_tls.pdf", "page": 1}], "multi_part": false}
+{"id": "q-15", "question": "why do my legs burn and i get out of breath when i sprint", "type": "hard", "relevant": [{"file_name": "bio_lactate.pdf", "page": 1}], "multi_part": false}
+{"id": "q-16", "question": "two people booked the last seat at the same moment, how do i stop that", "type": "hard", "relevant": [{"file_name": "db_lost_update.pdf", "page": 1}], "multi_part": false}
+{"id": "q-17", "question": "the page shows old prices for a few seconds after i change them", "type": "hard", "relevant": [{"file_name": "db_replication_lag.pdf", "page": 1}], "multi_part": false}

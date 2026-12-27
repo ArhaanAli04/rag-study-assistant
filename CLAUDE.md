@@ -31,9 +31,9 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  develop = a592571, the merge of PR #43 (Day 26); Day 27 done on feature/day27-eval-gate, PR #44 (not merged yet)
+Last commit:  develop = ce515c5, the merge of PR #44 (Day 27); Day 28 in progress on feature/day28-r1-reranker
 Pushed:       master = v0.4.1 (tag v0.4.1 on f4bab39, release PR #38, 2026-12-10 UTC — the first release
-              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = a592571. Production =
+              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = ce515c5. Production =
               v0.4.1 (Day 22's release automation + rollback-tolerant startup on top of v0.4.0's projects);
               Supabase rag at c9988b86e73e, rag_staging at 7987fdd4542d (Day 24's add-only revision, migrated
               by staging's deploy after PR #40)
@@ -202,8 +202,9 @@ Day 26:       Golden eval set as a Langfuse dataset (E3, golden half; In Progres
               caught exactly, logged and recorded (WebSearchClient turns every failure into a web-search error; the
               web cache fails open). Coefficients provisional: re-fit on Day 28. Suite 768 → 855, frontend 154 →
               159. Notes in docs/briefs/day26.md
-Day 27:       CI eval gate + semantic-cache threshold (E3 second half, CO5 part 1) — DONE on feature/day27-eval-gate,
-              PR #44 (2026-12-26). eval/gate/: 48 public pages, 17 questions, recorded vectors (no key, no network), a
+Day 27:       CI eval gate + semantic-cache threshold (E3 second half, CO5 part 1) — DONE, PR #44 merged as ce515c5
+              (2026-12-26). Throwaway PR #45 (CHAT_TOP_K 2) failed the gate and its merge was BLOCKED.
+              eval/gate/: 48 public pages, 17 questions, recorded vectors (no key, no network), a
               step of the required backend job on every PR (2 s): blocks Recall@5 < 0.832 or MRR@5 < 0.644 (baseline
               0.882 / 0.744, tolerances 0.05 / 0.10). `baseline` refuses to write unless CHAT_TOP_K 2, RERANK_TOP_K 2 and
               reversed vector scores (B8) all fail: B8 kept Recall@5 and only MRR@5 caught it. CHAT_TOP_K = 5
@@ -215,9 +216,8 @@ Day 27:       CI eval gate + semantic-cache threshold (E3 second half, CO5 part 
               and set up; rehearsed locally only. Retrieval eval unchanged (0.909 / 0.808). Suite 855 → 886, frontend
               159. Notes in docs/briefs/day27.md
 Next:         Day 28 (a real reranker, R1; also re-fit the confidence coefficients). The retrieval gate can't see a step
-              that calls Gemini: record its replies or accept that only the fallback is gated. Owner list: (1) before
-              merging #44, the throwaway PR with CHAT_TOP_K = 2 (backend red, merge blocked) + its screenshot for post
-              5; (2) Day 32, before the v0.5.0 release PR merges: decide whether the six course files may be stored on
+              that calls Gemini: record its replies or accept that only the fallback is gated. Owner list: Day 32,
+              before the v0.5.0 release PR merges: decide whether the six course files may be stored on
               GitHub (private repo), then the weekly run's setup (repo, `eval` environment, deploy key, three other
               secrets, one variable: docs/runbooks/deploy.md, "Weekly run: owner setup"), or disable the workflow.
               Day 26 finding: the

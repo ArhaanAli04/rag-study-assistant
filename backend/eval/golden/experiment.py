@@ -32,7 +32,6 @@ from eval.golden.runner import (
     judged_question,
     log_item,
 )
-from eval.retrieval.configs import SERVED_TOP_K
 from eval.retrieval.generate_questions import DailyQuotaExhausted
 
 logger = logging.getLogger("eval.golden")
@@ -202,7 +201,7 @@ def plan(ctx: GoldenContext, items: Sequence[GoldenItem]) -> Plan:
     for item in items:
         prepared = prepare_answer(
             ctx.eval.retrieval_service, QueryDecomposer(), SimpleContextCompressor(), ctx.eval.llm_client,
-            query=item.question, user_id=ctx.eval.user_id, doc_version=0, top_k=SERVED_TOP_K,
+            query=item.question, user_id=ctx.eval.user_id, doc_version=0, top_k=ctx.eval.top_k,
             mode=item.mode, recent_messages=item.recent_messages(), scope=ctx.corpus.scope(item.scope),
             project_instructions=None,
         )

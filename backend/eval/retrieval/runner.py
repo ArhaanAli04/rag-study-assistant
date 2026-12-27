@@ -1,10 +1,10 @@
 """Run one configuration over the question set and write results/{date}-{config}[-{label}].{json,md}.
 
 Each question gets three calls on the same RetrievalService:
-- served: hybrid_retrieve with production's parameters (top_k = rerank_top_k = 5). Recall@5, MRR@5,
+- served: hybrid_retrieve with the config's top_k (production's 5 unless it says otherwise), 5 results. Recall@5, MRR@5,
   confidence and web share come from here, because this is what the chat sends the model.
-- deep: top_k = rerank_top_k = 10 for Recall@10, MRR@10 and nDCG@10. Fetching 10 changes min-max
-  normalization and confidence, so the deep pass's own top 5 is not reported.
+- deep: 10 results, from a pool of 10 or the config's own if that is larger, for Recall@10, MRR@10 and
+  nDCG@10. A different pool changes min-max normalization, so the deep pass's own top 5 is not reported.
 - context: assemble_context(), the chat's own decompose → retrieve → expand → compress, to check
   whether the evidence quote survives into what the model reads.
 """
@@ -14,6 +14,7 @@ import logging
 import subprocess
 from collections import Counter
 from dataclasses import asdict, dataclass, field
+from math import ceil
 from pathlib import Path
 from statistics import fmean, quantiles
 from typing import Any, Dict, List, Literal, Optional, Sequence, Set
@@ -25,6 +26,7 @@ from app.retrieval.context_assembly import RERANK_TOP_K, AssembledContext, assem
 from app.retrieval.context_compressor import SimpleContextCompressor
 from app.retrieval.pg_chunk_search import PgChunkSearch
 from app.retrieval.query_decomposer import QueryDecomposer
+from app.retrieval.reranker import Reranker
 from app.retrieval.retrieval_service import RetrievalService
 from eval.retrieval import metrics
 from eval.retrieval.configs import DEEP_TOP_K, METRIC_K, SERVED_TOP_K, RetrievalConfig
@@ -32,6 +34,7 @@ from eval.retrieval.corpus import IndexedCorpus, sha256_of
 from eval.retrieval.dataset import EvalQuestion
 from eval.retrieval.legacy_confidence import legacy_confidence
 from eval.retrieval.metrics import PageKey
+from eval.retrieval.reranking import CachedReranker, RerankCall
 
 logger = logging.getLogger("eval.retrieval")
 
@@ -67,9 +70,11 @@ class MemoryWebCache:
 
 
 def build_retrieval_service(
-    config: RetrievalConfig, corpus: IndexedCorpus, tracer: Tracer = NOOP_TRACER,
+    config: RetrievalConfig, corpus: IndexedCorpus, tracer: Tracer = NOOP_TRACER, reranker: Optional[Reranker] = None,
 ) -> RetrievalService:
     """``tracer``: only the golden Langfuse experiment passes one (Day 26); every other eval stays untraced."""
+    if config.rerank and reranker is None:
+        raise ValueError(f"config {config.name} needs a reranker")
     return RetrievalService(
         embedding_service=corpus.embedding_service,
         chunk_search=PgChunkSearch(corpus.session_factory, tracer),
@@ -80,6 +85,7 @@ def build_retrieval_service(
         l1_cache_enabled=False,
         vector_weight=config.vector_weight,
         keyword_weight=config.keyword_weight,
+        reranker=reranker if config.rerank else None,
     )
 
 
@@ -145,28 +151,38 @@ class QuestionResult:
     legacy_confidence: Optional[float] = None  # the heuristic B2 replaced, on the same retrieval (Day 26)
     web_only: bool = False
     web_search: Dict[str, Any] = field(default_factory=dict)  # the served pass's web step: ran, chunks, error
+    pool_recall: Optional[float] = None  # labelled pages anywhere in the candidate pool: the reranker's ceiling
+    rerank_failure: Optional[str] = None  # the served pass fell back to the fusion order
+    rerank_calls: List[Dict[str, Any]] = field(default_factory=list)  # one chat turn's: every sub-query's call
 
 
 def _first_relevant_rank(ranked: Sequence[PageKey], relevant: Set[PageKey]) -> Optional[int]:
     return next((rank for rank, page in enumerate(ranked, start=1) if page in relevant), None)
 
 
-def evaluate_question(service: RetrievalService, question: EvalQuestion, user_id: str) -> QuestionResult:
+def evaluate_question(
+    service: RetrievalService, question: EvalQuestion, user_id: str, top_k: int = SERVED_TOP_K,
+    reranker: Optional[CachedReranker] = None,
+) -> QuestionResult:
     # The eval user's whole corpus, unassigned: scope "all" searches exactly what it did before Day 18.
     scope = DocumentScope.all()
     served = service.hybrid_retrieve(
-        question.question, user_id, doc_version=0, scope=scope, top_k=SERVED_TOP_K, rerank_top_k=RERANK_TOP_K
+        question.question, user_id, doc_version=0, scope=scope, top_k=top_k, rerank_top_k=RERANK_TOP_K
     )
     deep = service.hybrid_retrieve(
-        question.question, user_id, doc_version=0, scope=scope, top_k=DEEP_TOP_K, rerank_top_k=DEEP_TOP_K
+        question.question, user_id, doc_version=0, scope=scope, top_k=max(DEEP_TOP_K, top_k), rerank_top_k=DEEP_TOP_K
     )
+    if reranker is not None:
+        reranker.take_calls()  # the two passes above; a chat turn is the assemble_context below
     context = assemble_context(
         service, QueryDecomposer(), SimpleContextCompressor(),
-        query=question.question, user_id=user_id, doc_version=0, top_k=SERVED_TOP_K, scope=scope,
+        query=question.question, user_id=user_id, doc_version=0, top_k=top_k, scope=scope,
     )
+    turn_calls: List[RerankCall] = reranker.take_calls() if reranker is not None else []
 
     served_pages = [page_key(r) for r in served["results"]]
     deep_pages = [page_key(r) for r in deep["results"]]
+    pool_pages = [page_key(c) for c in served["all_candidates"]]
     relevant = question.relevant_keys
     answerable = question.answerable
 
@@ -196,9 +212,13 @@ def evaluate_question(service: RetrievalService, question: EvalQuestion, user_id
             float(c["score"]) for c in served["all_candidates"] if c["metadata"].get("source_type") != "web"
         ],
         signals=dict(served["signals"]),
-        legacy_confidence=legacy_confidence(question.question, served, SERVED_TOP_K),
+        # The old heuristic read a pool of 5; on any other pool it would not be the old heuristic.
+        legacy_confidence=legacy_confidence(question.question, served, top_k) if top_k == METRIC_K else None,
         web_only=bool(served.get("web_only")),
         web_search=dict(served.get("web_search") or {}),
+        pool_recall=metrics.recall_at_k(pool_pages, relevant, len(pool_pages)) if answerable else None,
+        rerank_failure=served["rerank"]["failure"],
+        rerank_calls=[asdict(c) for c in turn_calls],
     )
 
 
@@ -289,7 +309,7 @@ def _web_block(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
         "local_candidates_below_web_score": (
             sum(1 for s in scores if s < WEB_FLAT_SCORE) / len(scores) if scores else None
         ),
-        "web_share_of_top5": sum(r.web_in_top5 for r in rows) / (SERVED_TOP_K * len(rows)) if rows else None,
+        "web_share_of_top5": sum(r.web_in_top5 for r in rows) / (RERANK_TOP_K * len(rows)) if rows else None,
         "questions_with_web_in_top5": sum(1 for r in rows if r.web_in_top5),
         # Day 26: why a question got no web chunk. An error is Tavily / embedding failing; ran with 0 chunks and
         # no error is Tavily returning nothing on the allowlist (the log line says which of the two).
@@ -297,6 +317,52 @@ def _web_block(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
         "web_searched_without_chunks": sum(
             1 for r in rows if r.web_search.get("ran") and not r.web_search.get("error") and not r.web_search.get("chunks")
         ),
+    }
+
+
+def percentile(values: Sequence[float], q: float) -> Optional[float]:
+    """Nearest rank: always a value that was measured."""
+    ordered = sorted(values)
+    return ordered[max(0, ceil(q * len(ordered)) - 1)] if ordered else None
+
+
+def _rerank_block(rows: Sequence[QuestionResult]) -> Optional[Dict[str, Any]]:
+    """What reranking cost. A turn is the sum of its sub-queries' calls: they run one after another."""
+    turns = [r.rerank_calls for r in rows if r.rerank_calls]
+    calls = [c for turn in turns for c in turn]
+    if not calls:
+        return None
+    per_turn = [sum(c["seconds"] for c in turn) for turn in turns]
+    per_call = [c["seconds"] for c in calls]
+    prompt_tokens = [c["prompt_tokens"] for c in calls if c["prompt_tokens"] is not None]
+    output_tokens = [c["output_tokens"] for c in calls if c["output_tokens"] is not None]
+    return {
+        "turns": len(turns), "calls": len(calls), "max_calls_per_turn": max(len(t) for t in turns),
+        "call_p50": percentile(per_call, 0.50), "call_p95": percentile(per_call, 0.95),
+        "turn_p50": percentile(per_turn, 0.50), "turn_p95": percentile(per_turn, 0.95), "turn_max": max(per_turn),
+        "prompt_chars_mean": fmean(c["prompt_chars"] for c in calls),
+        "prompt_tokens_mean": fmean(prompt_tokens) if prompt_tokens else None,
+        "prompt_tokens_max": max(prompt_tokens, default=None),
+        "output_tokens_mean": fmean(output_tokens) if output_tokens else None,
+        "call_failures": dict(Counter(c["failure"] for c in calls if c["failure"])),
+        "served_fallbacks": [r.id for r in rows if r.rerank_failure],
+    }
+
+
+def compare(rows: Sequence[QuestionResult], other: Dict[str, Any]) -> Dict[str, Any]:
+    """This run against an earlier results JSON, question by question, on the questions both answered."""
+    before = {q["id"]: q for q in other["questions"]}
+    shared = [r for r in rows if r.mrr_at_5 is not None and before.get(r.id, {}).get("mrr_at_5") is not None]
+
+    def split(name: str) -> Dict[str, Any]:
+        wins = [r.id for r in shared if getattr(r, name) > before[r.id][name]]
+        losses = [r.id for r in shared if getattr(r, name) < before[r.id][name]]
+        return {"before": fmean(before[r.id][name] for r in shared), "after": fmean(getattr(r, name) for r in shared),
+                "wins": wins, "losses": losses, "p": metrics.sign_test(len(wins), len(losses))}
+
+    return {
+        "against": other["config"]["name"], "date": other["meta"]["date"], "questions": len(shared),
+        "metrics": {name: split(name) for name in ("hit_at_5", "mrr_at_5", "recall_at_5")} if shared else {},
     }
 
 
@@ -316,6 +382,8 @@ def aggregate(rows: Sequence[QuestionResult], by_document: Dict[str, List[Questi
         "evidence": evidence_counts,
         "web": _web_block(rows),
         "decomposed_questions": sum(1 for r in rows if r.sub_queries > 1),
+        "pool_recall": fmean(pools) if (pools := [r.pool_recall for r in rows if r.pool_recall is not None]) else None,
+        "rerank": _rerank_block(rows),
     }
 
 
@@ -347,13 +415,14 @@ class RunResult:
 
 
 def run(
-    config: RetrievalConfig, corpus: IndexedCorpus, questions: Sequence[EvalQuestion], dataset_path: Path
+    config: RetrievalConfig, corpus: IndexedCorpus, questions: Sequence[EvalQuestion], dataset_path: Path,
+    reranker: Optional[CachedReranker] = None, against: Optional[Dict[str, Any]] = None,
 ) -> RunResult:
-    service = build_retrieval_service(config, corpus)
+    service = build_retrieval_service(config, corpus, reranker=reranker)
     rows: List[QuestionResult] = []
     by_document: Dict[str, List[QuestionResult]] = {}
     for number, question in enumerate(questions, start=1):
-        row = evaluate_question(service, question, corpus.user_id)
+        row = evaluate_question(service, question, corpus.user_id, config.top_k, reranker)
         rows.append(row)
         if question.relevant:
             by_document.setdefault(question.relevant[0].file_name, []).append(row)
@@ -367,10 +436,13 @@ def run(
             "chunks": corpus.chunk_counts,
         },
         "git": _git_state(),
-        "served_top_k": SERVED_TOP_K,
-        "deep_top_k": DEEP_TOP_K,
+        "served_top_k": config.top_k,
+        "deep_top_k": max(DEEP_TOP_K, config.top_k),
     }
-    return RunResult(config, meta, aggregate(rows, by_document), rows)
+    summary = aggregate(rows, by_document)
+    if against is not None:
+        summary["comparison"] = compare(rows, against)
+    return RunResult(config, meta, summary, rows)
 
 
 def _fmt(value: Optional[float], digits: int = 3) -> str:
@@ -383,6 +455,32 @@ def _metric_cell(block: Dict[str, Any], name: str) -> str:
         return "–"
     low, high = entry["ci95"]
     return f"{entry['mean']:.3f} [{low:.2f}–{high:.2f}]"
+
+
+def _rerank_lines(block: Dict[str, Any]) -> List[str]:
+    return [
+        "## What the reranker costs", "",
+        "| | p50 | p95 |\n|---|---|---|",
+        f"| per call, seconds | {_fmt(block['call_p50'], 2)} | {_fmt(block['call_p95'], 2)} |",
+        f"| **per chat turn** (all its sub-queries, one after another), seconds | {_fmt(block['turn_p50'], 2)} | "
+        f"**{_fmt(block['turn_p95'], 2)}** |", "",
+        f"{block['calls']} calls over {block['turns']} turns (at most {block['max_calls_per_turn']} in one), slowest turn "
+        f"{_fmt(block['turn_max'], 2)} s. Prompt: {block['prompt_chars_mean']:.0f} characters, {_fmt(block['prompt_tokens_mean'], 0)} "
+        f"tokens on average, {block['prompt_tokens_max'] or '–'} at most; output {_fmt(block['output_tokens_mean'], 0)} tokens. "
+        f"Failed calls: {block['call_failures'] or 'none'}; questions served in fusion order because of one: "
+        f"{', '.join(block['served_fallbacks']) or 'none'}.", "",
+    ]
+
+
+def _comparison_lines(comparison: Dict[str, Any]) -> List[str]:
+    lines = [
+        f"## Against `{comparison['against']}` ({comparison['date']}), question by question", "",
+        "| Metric | Before | After | Better | Worse | Sign test p |\n|---|---|---|---|---|---|",
+    ]
+    for name, m in comparison["metrics"].items():
+        better, worse = (f"{len(ids)}" + (f" ({', '.join(ids)})" if ids else "") for ids in (m["wins"], m["losses"]))
+        lines.append(f"| {name} | {m['before']:.3f} | {m['after']:.3f} | {better} | {worse} | {m['p']:.3f} |")
+    return [*lines, "", f"{comparison['questions']} questions in both runs.", ""]
 
 
 def render_markdown(result: RunResult) -> str:
@@ -429,6 +527,12 @@ def render_markdown(result: RunResult) -> str:
         *[row(f"doc: {d}", b) for d, b in s["by_document"].items()],
         "",
     ]
+    lines += [f"Labelled pages anywhere in the candidate pool of {m['served_top_k']} (no order can serve more than this): "
+              f"**{_fmt(s['pool_recall'])}**.", ""]
+    if s.get("comparison"):
+        lines += _comparison_lines(s["comparison"])
+    if s["rerank"]:
+        lines += _rerank_lines(s["rerank"])
     pairs = s["pairs"]
     if pairs:
         hard_hits = sum(1 for p in pairs if p["hard_hit_at_5"])

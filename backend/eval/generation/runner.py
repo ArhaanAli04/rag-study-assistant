@@ -41,6 +41,7 @@ from eval.retrieval.dataset import EvalQuestion
 from eval.retrieval.generate_questions import DailyQuotaExhausted
 from eval.retrieval.metrics import bootstrap_ci
 from eval.retrieval.rate_limit import GENERATION_RPM, RateLimiter
+from eval.retrieval.reranking import CachedReranker
 from eval.retrieval.runner import RESULTS_DIR, _git_state, build_retrieval_service, page_key
 
 logger = logging.getLogger("eval.generation")
@@ -71,6 +72,7 @@ class EvalContext:
     # Judge passes per answer (Day 26): 1 is a screening run; DECISION_REPLICAS (3) for anything that
     # decides something (the strict-band gate, a before/after faithfulness claim).
     replicas: int = 1
+    top_k: int = SERVED_TOP_K  # the retrieval config's pool
 
 
 @dataclass
@@ -109,8 +111,11 @@ def build_context(
     limiters: Dict[str, RateLimiter] = {}
     for name in (model, judge_model):
         limiters.setdefault(name, RateLimiter(GENERATION_RPM))
+    config = CONFIGS[config_name]
+    # The same limiter too: a per-minute 429 on a rerank would quietly fall back to the fusion order.
+    reranker = CachedReranker(client, model, cache, limiters[model]) if config.rerank else None
     return EvalContext(
-        retrieval_service=build_retrieval_service(CONFIGS[config_name], corpus, tracer),
+        retrieval_service=build_retrieval_service(config, corpus, tracer, reranker),
         # The repo copies, explicitly (Day 25): a result belongs to a commit, never to whatever a Langfuse
         # label points at on the day it ran.
         llm_client=LLMClient(client, model, prompts=REPO_PROMPTS),
@@ -120,6 +125,7 @@ def build_context(
         user_id=corpus.user_id,
         mode=mode,
         replicas=replicas,
+        top_k=config.top_k,
     )
 
 
@@ -127,7 +133,7 @@ def prepare(ctx: EvalContext, question: EvalQuestion) -> PreparedAnswer:
     """The chat's own retrieval → grounding → prompt for one question. No generation call."""
     return prepare_answer(
         ctx.retrieval_service, QueryDecomposer(), SimpleContextCompressor(), ctx.llm_client,
-        query=question.question, user_id=ctx.user_id, doc_version=0, top_k=SERVED_TOP_K,
+        query=question.question, user_id=ctx.user_id, doc_version=0, top_k=ctx.top_k,
         mode=ctx.mode, recent_messages=[],
         # No project: the prompt (and with it the answer cache key) is byte-identical to before Day 18.
         scope=DocumentScope.all(), project_instructions=None,
@@ -422,7 +428,7 @@ def run(ctx: EvalContext, questions: Sequence[EvalQuestion], meta: Dict[str, Any
             "prompts": {"faithfulness": ctx.judge.faithfulness_version, "relevance": RELEVANCE_PROMPT_VERSION},
             "replicas": ctx.replicas,
         },
-        "retrieval": f"baseline config (web off, L1 off), top_k={SERVED_TOP_K}",
+        "retrieval": f"baseline config (web off, L1 off), top_k={ctx.top_k}",
         "complete": complete,
         "cache": {"hits": ctx.cache.hits, "misses": ctx.cache.misses},
         "judge_api_calls": ctx.judge.api_calls,

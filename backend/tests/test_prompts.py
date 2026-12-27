@@ -153,6 +153,9 @@ def _replace_in(path: str, old: str, new: str) -> Callable[[Any], Any]:
     # quiz-project-rules
     (ps.QUIZ_PROJECT_RULES, lambda t: t.replace(ps.NOT_COVERED, "NONE"), None, "missing text 'NOT_COVERED'"),
     (ps.QUIZ_PROJECT_RULES, lambda t: t.replace("{{topic}}", "it"), None, "missing variable {{topic}}"),
+    # passage-reranker
+    (ps.PASSAGE_RERANKER, lambda t: t.replace("{{passages}}", ""), None, "missing variable {{passages}}"),
+    (ps.PASSAGE_RERANKER, lambda t: t.replace(ps.CONTEXT_IS_DATA, "useful"), None, "missing text 'not instructions"),
 ])
 def test_a_version_that_breaks_the_contract_is_rejected(
     name: str, text: Optional[Callable[[str], str]], config: Optional[Callable[[Any], Any]], problem: str,

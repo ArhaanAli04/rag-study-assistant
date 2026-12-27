@@ -1,32 +1,42 @@
-#re-ranking layer
-from typing import List, Dict, Any
+"""The rerank step's contract and its fallback (R1, Day 28).
+
+The model-backed reranker is `generation/passage_reranker.py`, injected into RetrievalService: retrieval
+never imports generation (docs/architecture/layout.md). It only returns an order; this module applies it.
+"""
+from typing import Any, Dict, List, Optional, Protocol, Sequence
+
+from app.core.tracing import UsageSink
 
 
-class CrossEncoderReranker:
+class RerankError(RuntimeError):
+    """No usable ranking (timeout, API or network failure, unreadable reply). The caller keeps the fusion order."""
+
+
+class Reranker(Protocol):
+    def rank(self, query: str, passages: Sequence[str], usage: Optional[UsageSink] = None) -> List[int]:
+        """Positions in ``passages``, best first: distinct and in range, but not necessarily all of them.
+        Raises RerankError when it has no ranking to give."""
+        ...
+
+
+def in_score_order(candidates: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The candidates by fusion score: what the reranker is given, and what is served without one."""
+    ordered = sorted(candidates, key=lambda c: c.get("score", 0.0), reverse=True)
+    for candidate in ordered:
+        candidate["rerank_score"] = candidate.get("score", 0.0)
+    return ordered
+
+
+def in_ranked_order(candidates: Sequence[Dict[str, Any]], ranking: Sequence[int]) -> List[Dict[str, Any]]:
+    """The ranked candidates first, then the ones the model left out, in the order they came in.
+
+    ``rerank_score`` is 1 / position. The model gives an order, not a relevance score, and the compressor
+    needs a number to merge several sub-queries' lists: this interleaves them (every list's first, then
+    every list's second). ``score`` stays the fusion score.
     """
-    Lightweight wrapper around a cross-encoder model for reranking.
-    """
-
-    def rerank(
-        self,
-        query: str,
-        candidates: List[Dict[str, Any]],
-        top_k: int | None = None,
-    ) -> List[Dict[str, Any]]:
-        """
-        Rerank candidates using Gemini API to score relevance.
-        """
-        if not candidates:
-            return []
-
-        # For production simplicity, just return sorted by existing score
-        # You can implement Gemini-based scoring here if needed
-        for c in candidates:
-            c["rerank_score"] = c.get("score", 0.0)
-
-        candidates.sort(key=lambda x: x["rerank_score"], reverse=True)
-        
-        if top_k is not None:
-            candidates = candidates[:top_k]
-            
-        return candidates
+    ranked = set(ranking)
+    order = [*ranking, *(i for i in range(len(candidates)) if i not in ranked)]
+    ordered = [candidates[i] for i in order]
+    for position, candidate in enumerate(ordered, start=1):
+        candidate["rerank_score"] = 1.0 / position
+    return ordered

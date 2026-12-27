@@ -19,6 +19,8 @@ class RetrievalConfig:
     vector_weight: float = 0.6
     keyword_weight: float = 0.4
     web_search_enabled: bool = False
+    top_k: int = SERVED_TOP_K  # each search's depth and the pool after fusion; 5 are served from it either way
+    rerank: bool = False
 
 
 CONFIGS: Dict[str, RetrievalConfig] = {
@@ -30,6 +32,13 @@ CONFIGS: Dict[str, RetrievalConfig] = {
         RetrievalConfig(
             "web", "production fusion with Tavily on: where the flat 0.5 web score lands",
             web_search_enabled=True,
+        ),
+        # Day 28 (R1): what the deeper pool does alone (also the reranker's fallback), and with the model on top.
+        RetrievalConfig("fusion_20", "production fusion over a pool of 20, no reranker, web off", top_k=20),
+        RetrievalConfig("rerank_20", "a pool of 20 reranked by Gemini, web off", top_k=20, rerank=True),
+        RetrievalConfig(
+            "web_rerank_20", "a pool of 20 documents plus Tavily's chunks, reranked together",
+            web_search_enabled=True, top_k=20, rerank=True,
         ),
     )
 }

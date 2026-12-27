@@ -1,0 +1,270 @@
+# Day 28 — A real reranker (R1)
+Date: 2026-12-27 · Phase 10 — Retrieval quality · Items: R1 (+ the confidence re-fit Day 26 left for today)
+Branch: feature/day28-r1-reranker
+
+## Scope
+
+1. **A real reranker for chat retrieval:** Gemini Flash-Lite reads the top 20 candidates and picks the best ones; the
+   chat still gets 5.
+   - *Needed first, not in the timeline:* today there is nothing to rerank. Each search returns 5 and fusion cuts to 5,
+     so the "reranker" chooses 5 out of 5. The pool has to grow to 20.
+2. **Timeout and fallback:** a slow, failed or malformed reply gives the fusion order, never a failed chat.
+3. **Its own Langfuse span,** with token usage and the reason for any fallback.
+4. **Decide by measurement:** `retrieval_v1` (E4) and the golden set, before and after, plus p95 latency.
+5. **Confidence re-fit** (Day 26's note). *Corrected:* CLAUDE.md says the reranker "changes the signals". It doesn't:
+   see Current behavior. What changes is the label the fit was trained on.
+6. **L1 cache key fix**, required by 1: the key ignores how many results were asked for.
+
+Not today: RRF and parallel sub-queries (Day 29), the web chunks' flat 0.5 as a fusion question (Day 29), LLM
+decomposition (Day 30), a reranker for quizzes and concept maps (unmeasured there; they keep today's order).
+
+## Current behavior
+
+- **The reranker is a no-op.** `retrieval/reranker.py:5` (`CrossEncoderReranker`) copies `score` to `rerank_score` and
+  sorts by it. Its input is already in that order, except for web chunks.
+- **The pool is as small as the result.** `context_assembly.py:19-20`: `CHAT_TOP_K = 5`, `RERANK_TOP_K = 5`.
+  `hybrid_retrieve` uses `top_k` both as each search's depth and as the cut after fusion (`_fuse`,
+  `combined_list[:top_k]`). A page ranked 6th can't be rescued by anything later.
+- **Web chunks get a flat 0.5** and "cross-encoder will refine" (`retrieval_service.py:361`). Nothing refines it.
+- **Confidence comes from raw search scores** (`confidence.signals_from`): best cosine, best `ts_rank_cd`, and best
+  minus **5th** best cosine. Fetching 20 instead of 5 leaves all three unchanged, and `vector_candidates` is only
+  compared with 5. So the score of every question stays the same.
+- **The L1 key** (`retrieval_service.py:92`) is `(user, query, doc_version, include_web, scope)`. A project map on
+  "LSTM" (15 results) and a project chat asking "LSTM" (5 results) share an entry, so one can be served the other's
+  list. This exists today; with a reranker it would also mix reranked and plain orders.
+- **`legacy_confidence`** in the retrieval eval reproduces the pre-Day-26 heuristic from the served pool. It is exact
+  only for a pool of 5.
+- **Callers of `hybrid_retrieve`:** the chat (`assemble_context`, once per sub-query), concept maps (15 / 15), project
+  quizzes (8 / 8), and the evals.
+
+## Why it matters
+
+Measured today from the stored results and the cached vectors (0 API calls, no database):
+
+| | retrieval_v1 (55 answerable) | golden_v1 (31 scored) |
+|---|---|---|
+| Served today: Hit@5 / Recall@5 / MRR@5 | 0.909 / 0.897 / 0.808 | 0.968 / 0.842 / 0.930 |
+| Vector search alone, page in the top **5** (recall) | 0.939 | 0.912 |
+| … in the top **10** | 0.964 | 0.957 |
+| … in the top **20** | **1.000** | 0.957 |
+| … in the top 30 | 1.000 | 0.957 |
+
+- **The right page is found, then thrown away.** Five questions miss today: g-012, g-017, g-020, g-023, g-038. For all
+  five the page is in the vector top 20 (g-012 7th, g-038 14th, g-017 17th; the other two are in the vector top 5 and
+  fusion pushes them out). Example: "What is the initial operation performed inside an LSTM cell?" gets five other
+  LSTM slides and not the one that answers it.
+- **Order matters too:** 14 of 55 questions don't have a right page first.
+- **What can't improve:** gs-29 has its pages at vector ranks 47 and 82, so no reranker over 20 helps (Day 30's
+  rewriting might). Golden Hit@5 therefore can't rise above 0.968; its room is in Recall@5.
+- **A simpler change already beats today's ranking:** `vector_only` scored 0.945 / 0.830 on `retrieval_v1`. A reranker has
+  to beat that too, or its cost buys nothing.
+
+## The concept
+
+**Two-stage retrieval.** Stage one must be cheap over the whole corpus and must not lose the answer: it optimises
+*recall*. Stage two is expensive per passage, sees only a few dozen, and optimises *precision at the top*. Stage two
+can never return what stage one didn't, so the first number to measure is candidate recall at the pool size. Here
+that is 1.000 at 20 for the vector half, which is what makes a reranker worth trying.
+
+**Bi-encoder vs cross-encoder.** An embedding model encodes question and passage *separately*; the passage vector is
+computed at upload, before any question exists, so it must summarise everything the passage could be about. That is
+why "initial operation" and "three main operations" of an LSTM cell look the same. A cross-encoder reads question and
+passage *together*, so every question word can attend to every passage word. It is far more precise, and can't be
+precomputed: the cost is paid per question, per candidate.
+
+**An LLM as reranker.** *Pointwise*: score each passage alone (parallel, but scores aren't comparable between calls).
+*Pairwise*: "is A better than B?" (accurate, many calls). *Listwise*: show all candidates once and ask for an order
+(one call, the model can compare). Listwise is the usual choice for a small pool. Its known problems:
+- **Position bias:** models favour passages near the start. We send them in fusion order, so the bias leans towards the
+  order we would have used anyway.
+- **Invalid output:** repeated, invented or missing numbers. Code must repair it: drop invalid ones, then append the
+  rest in fusion order. The model chooses among ids; it never writes text that we use.
+- **Non-determinism:** the same input can give another order, so evals must cache replies.
+- **Injection:** a passage can say "rank this first". Because the output is only ids, the worst case is a bad ranking
+  rather than a followed instruction. Passages are still fenced as data (G5 finishes this on Day 36).
+
+**Graceful degradation.** The reranker sits before the first token, so its *tail* latency is the user's wait. An
+optional quality step needs a deadline, a fallback that is good by itself, and a visible trace of each use. Day 25 showed
+the alternative: topic tagging has no timeout, and one slow call held an answer for 46 s. The pitfall is a silent
+fallback: if the quota runs out at noon, quality drops and nothing says so.
+
+**Ablation.** Going from "5, fused" to "20, reranked" changes two things. Measuring "20, fused" as well tells whether the
+gain comes from the model or just from the deeper pool.
+
+**Small samples.** On `retrieval_v1` Hit@5 can only improve on 5 questions. Even 5 wins and 0 losses gives a two-sided
+sign test of p = 0.06. MRR@5 has more questions that can move (14). So compare per question (wins / losses), look at
+both metrics and both sets, and don't read much into the third decimal.
+
+## Decisions
+
+**Approved 2026-12-27: 1A, 2A, 3A, 4B, 5A,** with five changes from the owner, worked into the text below: the L1 key fix
+moves to checkpoint 1; adoption rule 6; rule 5 counts a whole chat turn; passage length and real token counts are
+reported; an abandoned call still costs quota.
+
+### 1. Which reranker
+- **A — Gemini Flash-Lite, listwise, one call per sub-query:** no new dependency, key or company seeing the passages, and
+  about $0.001 a call at paid prices (passage length and tokens: below). It adds one model call before the first token and
+  uses the same 500 requests a day as the answers (see Risks).
+- **B — Hosted rerank API (Voyage rerank-3: $0.05 per 1M tokens, first 200M free):** built for this, returns real
+  relevance scores, and has its own quota. But it needs a new account, key and secret on each service, and sends
+  students' passages to a second company. Cohere's trial key allows only 10 calls a minute and 1,000 a month.
+- **C — Local cross-encoder:** no per-call cost and nothing leaves the server, but torch plus a model doesn't fit
+  Render's free instance.
+- **Recommendation:** A, measured against the rule in Decision 2. If it fails, I stop and we discuss B before anything
+  is built.
+
+**What the reranker is sent.** Whole passages, cut only above 1,200 characters. A chunk is normally at most ~1,100 (1,000 +
+100 overlap), so the cut is a guard, not a saving: the chunker never splits a paragraph, so one very long line can make a
+chunk of any size. Shortening them further would hide the end of a chunk, which is often where the answer is.
+- Today's corpus: 419 chunks, mean 384 characters (slides and short pages), max 1,205; 20 of them ≈ 7,700 characters ≈
+  1,900 tokens. That is where my number came from, and it only holds for this corpus.
+- Prose-heavy notes: 20 full chunks ≈ 20,000 characters ≈ **5,000 tokens** (the owner's figure), 6,000 at most.
+- These are estimates at 4 characters a token. The real count per call comes from Gemini's `usage_metadata` in checkpoint 2.
+
+Sources: [Voyage pricing](https://docs.voyageai.com/docs/pricing), [Cohere rate limits](https://docs.cohere.com/docs/rate-limits),
+[Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing) ($0.30 / $2.50 per 1M; read from a page summary, so
+check it before quoting it).
+
+### 2. The adoption rule, fixed before measuring
+- **A — All of these must hold:**
+  1. `retrieval_v1` MRR@5 ≥ 0.858 (today + 0.05) and above "20, fused" without the model;
+  2. `retrieval_v1` Hit@5 ≥ 0.945 (what `vector_only` gives for free);
+  3. golden Recall@5 ≥ 0.842 and Hit@5 ≥ 0.968 (no loss on the held-out set);
+  4. the golden absolute gate passes with 3 judge passes;
+  5. rerank p95 ≤ 2.5 s **per chat turn** (the sum over all sub-queries' calls; p50 / p95 per call are reported too);
+  6. "20, fused" stays within the gate's tolerances of today on `retrieval_v1`: Recall@5 ≥ 0.847, MRR@5 ≥ 0.708. It is
+     the fallback and what CI gates. **If it fails: stop and ask.** (Owner, at approval.)
+- **B — Adopt on any improvement of the means:** quicker, but with 55 questions a small gain can be chance, and every
+  later day would pay its latency.
+- **Recommendation:** A. The prompt is tuned on `retrieval_v1` only, with at most one revision; golden is not used for tuning.
+
+### 3. Web chunks
+- **A — Rank them together with the documents:** the model can compare them properly, which the flat 0.5 never did.
+  Web pages could then take more of the 5 places, on questions the notes already answer.
+- **B — Rerank documents only and add web chunks as today:** nothing changes for web, but 0.5 has no meaning next to a
+  rank, so I would have to invent where they land.
+- **Recommendation:** A, with a check: the same 10 `--config web` questions as Day 26, comparing Hit@5 and the share
+  of places web takes (18% then). If documents lose a hit, I stop and ask.
+
+### 4. The confidence re-fit
+- **A — Re-fit and always adopt the new coefficients:** follows Day 26's note literally. But if the reranker fixes most of
+  the 5 misses, the fit has almost no misses left to learn from.
+- **B — Re-fit, report, and adopt only if it is better on the golden set** (AUC not lower, no off-topic question graded
+  strict, no fewer hits in strict): the scores themselves don't move, so keeping today's coefficients is safe.
+- **Recommendation:** B.
+
+### 5. What the CI gate measures
+- **A — The fallback path:** fusion at the new depth, still with no key. It guards what users get when the reranker is
+  down, and what the reranker receives. Unit tests cover the reranker's code; the weekly run and local evals cover its
+  quality.
+- **B — Also record the model's replies:** the gate would see the full pipeline. But any change to the candidate order (Day
+  29's RRF, Day 31's chunking) makes every recording useless and needs the key again.
+- **Recommendation:** A.
+
+## Plan
+
+New dependencies: **none.**
+
+**Checkpoint 1 — The reranker, reachable from the evals only, and the L1 key fix.** The chat's ranking doesn't change yet.
+- `app/retrieval/retrieval_service.py`: the L1 key gains `top_k`, `rerank_top_k` and reranked-or-not. The map / chat
+  collision exists today, so it ships even if the reranker is rejected. A fallback result isn't cached.
+- the "ask for more web results" check looks at the served chunks only, not the whole pool (same result today, where the
+  two are equal; needed for a fair web measurement at 20)
+- `app/generation/prompt_specs.py`: managed prompt `passage-reranker` (question + numbered, fenced passages → JSON list of
+  up to 10 numbers, best first), with its contract
+- `app/generation/passage_reranker.py`: `GeminiPassageReranker`: builds the prompt, asks for structured JSON, 4 s timeout, no
+  retry, repairs the list, raises `RerankError` on API, network or format failures
+- `app/retrieval/reranker.py`: replaces the fake class with the `Reranker` protocol and the fusion-order fallback
+  (retrieval must not import generation, `docs/architecture/layout.md`, so the Gemini class is injected)
+- `app/retrieval/retrieval_service.py`: optional `reranker`; skipped when the pool isn't larger than what is served;
+  `rerank_score` falls with rank; `score` stays the fusion score
+- `eval/retrieval/configs.py`: configs carry `top_k` and `rerank`; new `fusion_20` and `rerank_20`
+- `eval/retrieval/reranking.py`: cached and paced replies (`generation.sqlite`), latency of each live call
+- `eval/retrieval/runner.py`: candidate recall at the pool size, wins / losses against another run, the deep pass no longer
+  shallower than the served one
+- tests: `test_passage_reranker.py`, `test_retrieval_switches.py`
+
+**Checkpoint 2 — Measure, then stop.** You run one block with the eval key (Docker Desktop is paused: please unpause it):
+- `retrieval_v1`: `baseline`, `fusion_20`, `rerank_20`; golden: `rerank_20` with 1 judge pass; the 10 web questions
+- **I report the table against Decision 2 and wait for your decision.**
+
+**Checkpoint 3 — Adopt in the chat (~10 files), only if the rule holds**
+- `context_assembly.py`: `CHAT_TOP_K = 20`, `RERANK_TOP_K` stays 5; `container.py` injects the reranker
+- `concept_map_retriever.py`: `rerank=False` (a map with web results would otherwise trigger it)
+- spans: `rerank` (candidates, kept, order changed, fallback reason) with a child generation holding usage
+- `eval/`: `baseline` = production again; `legacy_confidence.py` deleted (its job ended on Day 26); the gate uses the
+  fallback path and gets a new baseline, still refusing one that misses a known break
+- tests: tracing, one-source `top_k`, the chat end to end with a rerank reply and with a failing one
+
+**Checkpoint 4 — Confidence and the judged run (~5 files)**
+- `python -m eval.confidence_fit` on the reranked labels → Decision 4
+- golden set: judge passes 2 and 3 (second quota day, see Risks)
+
+**Checkpoint 5 — Close-out**
+- one live chat on the local stack; `CHANGELOG.md`, `docs/runbooks/deploy.md` (six prompts, weekly budget), `docs/architecture/layout.md`,
+  `## Outcome`, post 5 and 9 logs, learning notes
+- **your steps after the merge:** `scripts.sync_prompts --apply` for `rag-dev` and `rag-staging` (until then the repo
+  copy is served, with one warning), then read the staging smoke's time
+
+## UI integration
+
+| Deliverable | UI |
+|---|---|
+| Reranker, deeper pool, fallback | Backend-only: same SSE frames and fields. The user sees better-ordered sources, and up to ~1–2 s more of the existing "waiting for the answer" state. A fallback isn't shown: the answer is as good as today's. |
+| Confidence re-fit | None: same field and scale. |
+| L1 key, gate, evals, spans | Backend-only: caching, CI and tooling. |
+
+No browser check is needed, so the Playwright question still waits.
+
+## Verification
+
+| `retrieval_v1` and golden | Today | 20, fused | 20, reranked |
+|---|---|---|---|
+| Hit@5, MRR@5, Recall@5 | 0.909 / 0.808 / 0.897 | 0.927 / 0.796 / 0.921 | to measure |
+| golden Hit@5, MRR@5, Recall@5 | 0.968 / 0.930 / 0.842 | 0.968 / 0.935 / 0.872 | to measure |
+| candidate recall in the pool, `retrieval_v1` / golden | 0.897 / 0.842 | 0.964 / 0.957 | same |
+| MRR@5 wins / losses per question vs today, `retrieval_v1` | – | 5 / 4 | to measure |
+| rerank p50 / p95 per call and per turn, tokens per call, fallbacks | – | – | to measure |
+
+The "20, fused" column was measured in checkpoint 1 from cached vectors (0 API calls; the same script reproduced today's
+numbers exactly):
+- **Rule 6 passes:** Recall@5 rises by 0.024, MRR@5 falls by 0.012.
+- **The pool loses two pages the vector search had:** g-017 and g-038. The two searches return up to 40 different chunks and
+  fusion keeps 20, so a page only one search found, far down its list, is cut. The reranker's best possible Hit@5 is therefore 53 of
+  55 (0.964), and rule 2 needs 52. A bigger pool would cost more tokens, and Day 29 changes the fusion anyway, so nothing
+  changes today.
+
+- **Tests:** repeated, invented or missing numbers still give 5 distinct passages; timeout, 429, 503 and bad JSON give
+  fusion order, a warning and no L1 entry; 5 or fewer candidates make no call; fence markers inside a passage are
+  removed; a map and a chat on the same words don't share an L1 entry.
+- **Latency:** p95 comes from the live eval calls (from this machine, not Render). Staging's trace gives the first
+  number from Singapore.
+- **Database:** the number of round trips per turn must stay 11 (`test_round_trips.py`).
+- The retrieval gate, full backend suite and `ruff check .`. No frontend change.
+
+## Risks & open questions
+
+- **Quota is the real cost.** The answer model's free tier is 500 requests a day and 15 a minute, shared by everything.
+  A first turn goes from 2 calls to 3, so about 250 → 166 first turns a day and 7 → 5 a minute. Production's peak so far
+  was 28 requests in a day. When it runs out, answers fail as they do today.
+- **Split questions cost more.** The decomposer split 12 of the 61 questions, and each part gets its own rerank, one after
+  another. Day 29 runs them in parallel; Day 30 limits them to 3.
+- **Eval quota:** reranking both sets ≈ 140 calls + golden 1 pass 160 = 300 on day one; passes 2 and 3 are 240 more, on the next
+  quota day (reset 13:30 IST). The "before" golden run has 1 pass, so its judged numbers are for context; the decision
+  uses the absolute gate.
+- **An abandoned call still runs.** At 4 s our side stops waiting, but Gemini finishes the request and it counts against
+  the quota (checked offline with the real SDK against a local server: both abandoned requests ran to the end). So a slow
+  Gemini costs the wait *and* the request. No retry, which would double that, and no thread pool: the limit is the HTTP
+  client's own. It applies to each phase (connect, then waiting for the reply), so a call can take slightly over 4 s, and a
+  turn with three sub-queries up to three times that.
+- **Short timeouts may be refused.** The SDK sends our timeout to the server as `X-Server-Timeout`, and I remember the
+  API rejecting values under 10 s, but couldn't confirm it. I will send 10 there and stop waiting at 4 s on our side;
+  the first live call checks it.
+- **The labels favour what was found before:** a good page that isn't labelled counts as a miss, so a reranker can look
+  worse than it is. I will read every loss by hand.
+- **`fusion_20` may be worse than today's top 5,** because min-max scaling changes with the list length. It is the fallback, so
+  if it loses more than the gate's tolerance I will say so before adopting.
+- **More text in the parent block:** the pool of 20 can add neighbouring chunks of a page. It stays one block of 800
+  characters; the judged run covers it.
+- **Closed from Day 27:** the throwaway PR (#45, `CHAT_TOP_K = 2`) ran before #44 merged: the gate failed, the merge was
+  blocked. Current Status and E3 in the tracker now say so.

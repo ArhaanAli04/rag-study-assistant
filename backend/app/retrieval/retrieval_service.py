@@ -13,7 +13,7 @@ from app.retrieval.query_preprocessor import (
     preprocess_query_for_vector,
     preprocess_query_for_keyword,
 )
-from app.retrieval.reranker import CrossEncoderReranker
+from app.retrieval.reranker import Reranker, RerankError, in_ranked_order, in_score_order
 from app.retrieval.web.search_client import WEB_SEARCH_ERRORS, WebSearchClient
 from app.retrieval.web.scraper import fetch_and_extract_text
 from app.retrieval.context_compressor import SimpleContextCompressor
@@ -68,12 +68,14 @@ class RetrievalService:
         vector_weight: float = 0.6,
         keyword_weight: float = 0.4,
         tracer: Tracer = NOOP_TRACER,
+        reranker: Optional[Reranker] = None,
     ) -> None:
         self.embedding_service = embedding_service
         self.chunk_search = chunk_search
         self.query_cache = query_cache
         self.web_cache = web_cache
-        self.reranker = CrossEncoderReranker()
+        # Day 28 (R1). None = the fusion order is served, which is also the fallback when a ranking fails.
+        self.reranker = reranker
         # The retrieval eval (E4) turns web search and the L1 cache off: web results have no relevance
         # labels, and an L1 hit would replay another configuration's ranking.
         self.web_search_enabled = web_search_enabled
@@ -88,8 +90,10 @@ class RetrievalService:
         # Per instance: a class-level dict was shared by every RetrievalService in the process.
         # Keyed on every input that changes the result: include_web too, or a documents-only call
         # (concept maps, Day 17) could replay a ranking that contains web chunks, and vice versa;
-        # and the document scope (Day 18), or a project chat could replay another project's ranking.
-        self._l1_cache: Dict[Tuple[str, str, int, bool, str], Dict[str, Any]] = {}
+        # and the document scope (Day 18), or a project chat could replay another project's ranking;
+        # and how many results were asked for and whether they were reranked (Day 28), or a project map's
+        # 15 results could be replayed to a chat that asked for 5 with the same words.
+        self._l1_cache: Dict[Tuple[str, str, int, bool, str, int, int, bool], Dict[str, Any]] = {}
 
     def _embed_texts(self, texts: List[str]) -> np.ndarray:
         """The same embedding model as the stored chunks, so local and web scores are comparable."""
@@ -97,9 +101,20 @@ class RetrievalService:
 
     # -------- L1 exact-match cache (per process) --------
     def l1_cache_lookup(
-        self, user_id: str, query: str, doc_version: int, scope: DocumentScope, include_web: bool = True
+        self,
+        user_id: str,
+        query: str,
+        doc_version: int,
+        scope: DocumentScope,
+        *,
+        top_k: int,
+        rerank_top_k: int,
+        reranked: bool,
+        include_web: bool = True,
     ) -> Optional[Dict[str, Any]]:
-        return self._l1_cache.get((user_id, query, doc_version, include_web, scope.cache_key))
+        return self._l1_cache.get(
+            (user_id, query, doc_version, include_web, scope.cache_key, top_k, rerank_top_k, reranked)
+        )
 
     def l1_cache_store(
         self,
@@ -108,9 +123,14 @@ class RetrievalService:
         doc_version: int,
         scope: DocumentScope,
         value: Dict[str, Any],
+        *,
+        top_k: int,
+        rerank_top_k: int,
+        reranked: bool,
         include_web: bool = True,
     ) -> None:
-        self._l1_cache[(user_id, query, doc_version, include_web, scope.cache_key)] = value
+        key = (user_id, query, doc_version, include_web, scope.cache_key, top_k, rerank_top_k, reranked)
+        self._l1_cache[key] = value
         if len(self._l1_cache) > L1_CACHE_MAX_ENTRIES:
             # naive eviction: pop oldest
             self._l1_cache.pop(next(iter(self._l1_cache)))
@@ -249,6 +269,7 @@ class RetrievalService:
         top_k: int = 8,
         rerank_top_k: int = 5,
         include_web: bool = True,
+        rerank: bool = True,
     ) -> Dict[str, Any]:
         """
         Full retrieval pipeline for chat:
@@ -256,21 +277,29 @@ class RetrievalService:
         - Vector (pgvector) + keyword (Postgres full-text) hybrid
         - Confidence scoring
         - Optional web fallback flag
-        - Cross-encoder reranking
+        - Reranking: the ``top_k`` candidates (+ web chunks) down to ``rerank_top_k``
 
         include_web=False skips web search for this call even when the service has it on: a
         documents-only concept map would otherwise pay for a Tavily search and embed every web chunk
         (free-tier quota, counted per text) only to discard them.
+
+        rerank=False keeps the fusion order even when the service has a reranker (Day 28).
 
         ``scope`` (required, Day 18) says which of the user's documents may be searched: all of them
         (eval, a concept map in no project), the unassigned ones (a chat outside any project) or one
         project's (a project chat, map or quiz, Day 20). Required on purpose: a forgotten scope would silently widen a project chat.
         """
 
+        # What the caller asked for, not what happened: a ranking that failed isn't stored at all.
+        use_reranker = rerank and self.reranker is not None
+
         # 1. L1 exact-match cache
         with self.tracer.span("l1_cache") as l1_span:
             cached = (
-                self.l1_cache_lookup(user_id, query, doc_version, scope, include_web) if self.l1_cache_enabled else None
+                self.l1_cache_lookup(
+                    user_id, query, doc_version, scope,
+                    top_k=top_k, rerank_top_k=rerank_top_k, reranked=use_reranker, include_web=include_web,
+                ) if self.l1_cache_enabled else None
             )
             l1_span.update(output={"hit": cached is not None, "enabled": self.l1_cache_enabled})
         if cached is not None:
@@ -300,7 +329,7 @@ class RetrievalService:
         with self.tracer.span(
             "fusion", metadata={"vector_weight": self.vector_weight, "keyword_weight": self.keyword_weight},
         ) as fusion_span:
-            combined_list, force_web = self._fuse(query, vector_results, keyword_results, top_k)
+            combined_list, force_web = self._fuse(query, vector_results, keyword_results, top_k, rerank_top_k)
             # Day 26 (B2, Decision 7A): the fitted score from the raw signals of the user's documents. The
             # keyword / example heuristic only decides how many web results to ask for.
             confidence = conf.score_from_signals(signals)
@@ -358,16 +387,29 @@ class RetrievalService:
                 {
                     "text": wc["text"],
                     "metadata": meta,
-                    "score": 0.5,  # neutral base score; cross-encoder will refine
+                    "score": 0.5,  # neutral: only the reranker compares web text with the documents
                 }
             )
 
-        # 10. Rerank using cross-encoder across local + web
+        # 10. Rerank documents and web chunks together (R1). With no more candidates than places there is
+        # nothing to choose, so no model call is spent on it.
         with self.tracer.span("rerank") as rerank_span:
-            reranked = self.reranker.rerank(query, candidates, top_k=rerank_top_k)
+            candidates = in_score_order(candidates)
+            ordered = candidates
+            rerank_failure: Optional[str] = None
+            model_ranked = False
+            if use_reranker and self.reranker is not None and len(candidates) > rerank_top_k:
+                try:
+                    ordered = in_ranked_order(candidates, self.reranker.rank(query, [c["text"] for c in candidates]))
+                    model_ranked = True
+                except RerankError as exc:
+                    rerank_failure = str(exc)
+                    logger.warning("Reranking failed (%s); serving the fusion order", rerank_failure)
+                    rerank_span.update(level="WARNING", status_message=f"rerank failed: {rerank_failure}")
+            reranked = ordered[:rerank_top_k]
             rerank_span.update(
                 output=chunk_views(reranked, self.tracer),
-                metadata={"candidates": len(candidates), "kept": len(reranked)},
+                metadata={"candidates": len(candidates), "kept": len(reranked), "model_ranked": model_ranked},
             )
 
         # 10.5 Decision 9: web chunks in the served top 5 and documents below loose → exactly loose, so a turn
@@ -382,10 +424,11 @@ class RetrievalService:
         result_payload: Dict[str, Any] = {
             "query": query,
             "results": reranked,
-            "all_candidates": candidates,  # before compression / parent
+            "all_candidates": ordered,  # before compression / parent; best first, so the best page's parent is too
             "confidence": final_confidence,
             "web_only": web_only,
             "web_search": web_search,
+            "rerank": {"model_ranked": model_ranked, "failure": rerank_failure},
             "signals": signals.as_dict(),
             "fallback_used": fallback_used,
             "web_results": [
@@ -395,9 +438,13 @@ class RetrievalService:
         }
 
         # A degraded (keyword-only) result isn't cached: the same question should get full retrieval
-        # once embeddings work again, not a replay of the degraded ranking until the next upload.
-        if self.l1_cache_enabled and query_embedding is not None:
-            self.l1_cache_store(user_id, query, doc_version, scope, result_payload, include_web)
+        # once embeddings work again, not a replay of the degraded ranking until the next upload. The same
+        # goes for a failed reranking.
+        if self.l1_cache_enabled and query_embedding is not None and rerank_failure is None:
+            self.l1_cache_store(
+                user_id, query, doc_version, scope, result_payload,
+                top_k=top_k, rerank_top_k=rerank_top_k, reranked=use_reranker, include_web=include_web,
+            )
 
         return result_payload
     
@@ -407,6 +454,7 @@ class RetrievalService:
         vector_results: List[Dict[str, Any]],
         keyword_results: List[Dict[str, Any]],
         top_k: int,
+        served_k: int,
     ) -> Tuple[List[Dict[str, Any]], bool]:
         """Min-max normalize both lists, fuse them with the fixed weights, and run the keyword / example
         heuristic. Returns (fused top-k, force_web). Since Day 26 the heuristic only asks for more web
@@ -465,7 +513,9 @@ class RetrievalService:
         combined_list = combined_list[:top_k]
 
         # 7. Topic + example heuristic: if no top chunk contains a meaningful query keyword, or the query
-        # asks for an example the chunks lack, ask Tavily for more results.
+        # asks for an example the chunks lack, ask Tavily for more results. Only the ``served_k`` best count: a
+        # weak match deep in a 20-chunk pool says nothing about what the answer will be built from.
+        likely_served = combined_list[:served_k]
         query_lower = query.lower()
         # crude keyword extraction: words longer than 4 chars
         keywords = [w for w in query_lower.split() if len(w) > 4]
@@ -480,12 +530,12 @@ class RetrievalService:
             text = c.get("text", "").lower()
             return any(k in text for k in keywords)
 
-        has_matching_chunk = any(chunk_matches(c) for c in combined_list)
+        has_matching_chunk = any(chunk_matches(c) for c in likely_served)
         has_example_in_context = any(
             "example" in c.get("text", "").lower() or 
             "e.g." in c.get("text", "").lower() or
             any(char.isdigit() for char in c.get("text", ""))  # Has numbers
-            for c in combined_list
+            for c in likely_served
         )
 
         force_web = bool(keywords and not has_matching_chunk) or (needs_example and not has_example_in_context)

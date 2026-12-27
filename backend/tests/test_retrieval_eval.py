@@ -7,8 +7,10 @@ import types
 from pathlib import Path
 from typing import Any, Dict, List
 
+import fitz
 import pytest
 
+from eval.generation.answer_cache import ResultCache
 from eval.retrieval import metrics
 from eval.retrieval.configs import CONFIGS
 from eval.retrieval.corpus import CorpusError, CorpusFile, index_corpus, verify_corpus, write_manifest
@@ -34,10 +36,11 @@ from eval.retrieval.key_guard import ProductionKeyError, assert_eval_key
 from eval.retrieval.rate_limit import EMBEDDING_RPM, EMBEDDING_TPM, RateLimiter, estimate_tokens
 from app.ingestion.models import DocumentChunk
 from google.genai import errors as genai_errors
+from eval.retrieval.reranking import CachedReranker
 from eval.retrieval.runner import evidence_status, render_markdown, run, write_results
 from app.db.session import SessionLocal
 from app.retrieval.context_assembly import AssembledContext
-from tests.fakes import FakeGenaiClient
+from tests.fakes import FakeGenaiClient, FakeUsageMetadata
 
 QUOTA_ERROR = genai_errors.ClientError(429, {"error": {"code": 429, "message": "RESOURCE_EXHAUSTED"}})
 
@@ -536,3 +539,53 @@ def test_end_to_end_run_is_deterministic(tmp_path: Path) -> None:
     paths = write_results(first, tmp_path / "results", label="test")
     assert [p.name.split("-", 3)[-1] for p in paths] == ["baseline-test.json", "baseline-test.md"]
     assert "# Retrieval eval — baseline" in render_markdown(first)
+
+
+class _AlwaysRanks:
+    """A Gemini client that answers every rerank call the same way."""
+
+    def __init__(self) -> None:
+        self.models = self
+        self.calls = 0
+
+    def generate_content(self, **request: Any) -> Any:
+        self.calls += 1
+        return types.SimpleNamespace(text='{"ranking": [3, 1]}', usage_metadata=FakeUsageMetadata(1900, 12))
+
+
+def test_a_rerank_run_reports_its_cost_and_the_comparison(tmp_path: Path) -> None:
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir()
+    lines = [f"Lecture {i}: gradient descent step {i} lowers the loss." for i in range(8)]
+    document = fitz.open()
+    for line in lines:
+        document.new_page().insert_text((72, 72), line)
+    document.save(corpus_dir / "notes.pdf")
+    document.close()
+    write_manifest(corpus_dir)
+    embeddings = CachedEmbeddingService(FakeGenaiClient(), tmp_path / "e.sqlite")  # type: ignore[arg-type]
+    corpus = index_corpus(embeddings, corpus_dir, SessionLocal)
+    questions = [
+        EvalQuestion("g-1", lines[2], "generated", (RelevantPage("notes.pdf", 3),), lines[2][:30]),
+        EvalQuestion("n-1", "Who won the 1998 football World Cup?", "negative", ()),
+    ]
+    dataset = tmp_path / "set.jsonl"
+    write_questions(dataset, questions)
+    client = _AlwaysRanks()
+    reranker = CachedReranker(client, "fake-model", ResultCache(tmp_path / "r.sqlite"))  # type: ignore[arg-type]
+
+    before = run(CONFIGS["fusion_20"], corpus, questions, dataset)
+    [before_json, _] = write_results(before, tmp_path / "results")
+    after = run(CONFIGS["rerank_20"], corpus, questions, dataset, reranker, json.loads(before_json.read_text(encoding="utf-8")))
+    embeddings.close()
+
+    # The served, deep and chat passes ask the same thing, so each question costs one call.
+    assert client.calls == len(questions)
+    assert before.summary["rerank"] is None and before.questions[0].legacy_confidence is None
+    assert after.summary["rerank"]["turns"] == 2
+    assert after.summary["rerank"]["prompt_tokens_mean"] == 1900
+    assert after.summary["pool_recall"] == 1.0
+    assert after.summary["comparison"]["against"] == "fusion_20"
+    assert after.summary["comparison"]["questions"] == 1
+    report = render_markdown(after)
+    assert "per chat turn" in report and "Against `fusion_20`" in report

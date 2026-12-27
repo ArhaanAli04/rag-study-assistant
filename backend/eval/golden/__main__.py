@@ -8,7 +8,8 @@ python -m eval.golden run --langfuse …   the same run, also synced to the rag-
 python -m eval.golden run --fail-on-gate …   exit 3 when the run is below the absolute gate, 2 when an item has no
                                  verdict (weekly-golden.yml)
 python -m eval.golden plan --config … [--replicas N] [--ids …]
-                                 the Gemini calls and Langfuse units a run would cost, from the caches (no call)
+                                 the Gemini calls and Langfuse units a run would cost, from the caches (no call,
+                                 except a rerank config's rankings: they shape the prompts, and the run reuses them)
 python -m eval.golden sync       upsert the dataset into this shell's Langfuse project (no Gemini key needed)
 python -m eval.golden render <results.json>    re-aggregate and re-render a run from its stored passes (no calls)
 python -m eval.golden spotcheck <results.json>
@@ -283,7 +284,7 @@ def main() -> None:
     parser.add_argument("step", choices=["check", "sheet", "run", "plan", "sync", "spotcheck", "render"])
     parser.add_argument("results", nargs="?", type=Path, help="spotcheck / render: the run's results JSON")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_PATH)
-    parser.add_argument("--config", default="baseline", choices=sorted(c for c in CONFIGS if c != "web"))
+    parser.add_argument("--config", default="baseline", choices=sorted(n for n, c in CONFIGS.items() if not c.web_search_enabled))
     parser.add_argument("--model", default="gemini-3.5-flash-lite", help="the answering model")
     parser.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL)
     parser.add_argument("--replicas", type=int, default=1, choices=range(1, 6), metavar="{1..5}")

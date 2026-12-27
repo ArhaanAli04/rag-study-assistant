@@ -55,6 +55,9 @@ PATTERN_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bgit\b.*\bbranch\b.*\s-D\b"), "`git branch -D` force-deletes a branch"),
     (re.compile(r"\bredis-cli\b.*\bflush(all|db)\b", re.IGNORECASE), "FLUSHALL/FLUSHDB wipes every Redis cache"),
 )
+# The stored eval key (scripts/eval-key-store.ps1) is decrypted only inside scripts/eval.ps1. Checked on
+# the whole command, quotes included, because a path is usually quoted. An accident guard, like the rest.
+EVAL_KEY_ACCESS = re.compile(r"eval-gemini-key|eval-key-store", re.IGNORECASE)
 DROP_SQL = re.compile(r"\bdrop\s+(table|database)\b", re.IGNORECASE)
 QUOTED_STRING = re.compile(r"\"[^\"]*\"|'[^']*'")
 HEREDOC_START = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -276,6 +279,8 @@ def downgrade_block_reason(command: str, root: str) -> str | None:
 
 def find_block_reason(command: str, root: str) -> str | None:
     """Return the reason the first dangerous segment of `command` must be blocked, or None."""
+    if EVAL_KEY_ACCESS.search(command):
+        return "the stored eval key is read only by scripts/eval.ps1, and only the owner runs eval-key-store.ps1"
     segments = split_segments(strip_heredoc_bodies(command))
     if any(ALEMBIC_DOWNGRADE.search(QUOTED_STRING.sub('""', segment)) for segment in segments):
         reason = downgrade_block_reason(command, root)

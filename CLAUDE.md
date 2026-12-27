@@ -649,6 +649,16 @@ ruff check .
 gh pr checks <N>                          # the three required jobs: backend, frontend, docker
 gh run list --branch develop --limit 5    # recent runs; gh run view <id> --log-failed for a red one
 
+# Evals run by Claude (Day 28, owner decision): the owner stores the EVAL key once, in their own terminal,
+# with .\scripts\eval-key-store.ps1 (hidden prompt, DPAPI-encrypted for their Windows user, refuses .env's
+# production key). Then Claude runs any eval itself, from the repo root, with no key in its commands:
+#   .\scripts\eval.ps1 retrieval --config rerank_20 --label x      (also generation, golden, gate,
+#   .\scripts\eval.ps1 golden run --config baseline                 cache_threshold, confidence_fit)
+# It sets GEMINI_API_KEY + EVAL_DATABASE_URL for that one process and removes them after. Local live checks
+# too: .\scripts\local-backend.ps1 [-Port 8001] runs the venv backend on the same stored key with
+# WEB_SEARCH_ENABLED=false (needs compose postgres + redis); run it in the background, stop it after the
+# check. Both share scripts\_eval_key.ps1. The guard hook blocks any command that names the key file or the
+# store script; never read or decrypt the key otherwise.
 # Retrieval eval (E4, Day 11) — from backend/. Set $env:GEMINI_API_KEY to the EVAL project's key first
 # (a real env var overrides .env); the key guard refuses production's. No Redis. Since Day 15 it needs
 # its own database: EVAL_DATABASE_URL (name must end in _eval; migrated to head and its eval user

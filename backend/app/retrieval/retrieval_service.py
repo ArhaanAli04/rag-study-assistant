@@ -13,7 +13,7 @@ from app.retrieval.query_preprocessor import (
     preprocess_query_for_vector,
     preprocess_query_for_keyword,
 )
-from app.retrieval.reranker import Reranker, RerankError, in_ranked_order, in_score_order
+from app.retrieval.reranker import RerankBudget, Reranker, RerankError, in_ranked_order, in_score_order
 from app.retrieval.web.search_client import WEB_SEARCH_ERRORS, WebSearchClient
 from app.retrieval.web.scraper import fetch_and_extract_text
 from app.retrieval.context_compressor import SimpleContextCompressor
@@ -270,6 +270,7 @@ class RetrievalService:
         rerank_top_k: int = 5,
         include_web: bool = True,
         rerank: bool = True,
+        rerank_budget: Optional[RerankBudget] = None,
     ) -> Dict[str, Any]:
         """
         Full retrieval pipeline for chat:
@@ -283,7 +284,8 @@ class RetrievalService:
         documents-only concept map would otherwise pay for a Tavily search and embed every web chunk
         (free-tier quota, counted per text) only to discard them.
 
-        rerank=False keeps the fusion order even when the service has a reranker (Day 28).
+        rerank=False keeps the fusion order even when the service has a reranker (Day 28). ``rerank_budget`` is
+        the time the chat turn has left for it; a call that isn't part of a turn gets its own.
 
         ``scope`` (required, Day 18) says which of the user's documents may be searched: all of them
         (eval, a concept map in no project), the unassigned ones (a chat outside any project) or one
@@ -400,7 +402,9 @@ class RetrievalService:
             model_ranked = False
             if use_reranker and self.reranker is not None and len(candidates) > rerank_top_k:
                 try:
-                    ordered = in_ranked_order(candidates, self.reranker.rank(query, [c["text"] for c in candidates]))
+                    budget = RerankBudget() if rerank_budget is None else rerank_budget
+                    ranking = self.reranker.rank(query, [c["text"] for c in candidates], budget)
+                    ordered = in_ranked_order(candidates, ranking)
                     model_ranked = True
                 except RerankError as exc:
                     rerank_failure = str(exc)

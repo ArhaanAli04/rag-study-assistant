@@ -34,6 +34,7 @@ def main() -> None:
     parser.add_argument("--label", help="suffix for the result files, e.g. before-b8")
     parser.add_argument("--limit", type=int, help="only the first N questions (smoke runs)")
     parser.add_argument("--ids", help="comma-separated question ids, in this order (before --limit)")
+    parser.add_argument("--fresh-rerank", action="store_true", help="ignore stored rerank replies: time every question anew")
     parser.add_argument("--against", type=Path, help="an earlier results JSON to compare with, question by question")
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     args = parser.parse_args()
@@ -58,7 +59,7 @@ def main() -> None:
     embeddings = CachedEmbeddingService(client, limiter=RateLimiter(EMBEDDING_RPM, EMBEDDING_TPM))
     replies = ResultCache()
     reranker = CachedReranker(
-        client, settings.GEMINI_GENERATION_MODEL, replies, RateLimiter(GENERATION_RPM)
+        client, settings.GEMINI_GENERATION_MODEL, replies, RateLimiter(GENERATION_RPM), fresh=args.fresh_rerank
     ) if config.rerank else None
     try:
         corpus = index_corpus(embeddings)

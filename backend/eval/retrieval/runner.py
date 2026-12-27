@@ -14,7 +14,6 @@ import logging
 import subprocess
 from collections import Counter
 from dataclasses import asdict, dataclass, field
-from math import ceil
 from pathlib import Path
 from statistics import fmean, quantiles
 from typing import Any, Dict, List, Literal, Optional, Sequence, Set
@@ -34,7 +33,7 @@ from eval.retrieval.corpus import IndexedCorpus, sha256_of
 from eval.retrieval.dataset import EvalQuestion
 from eval.retrieval.legacy_confidence import legacy_confidence
 from eval.retrieval.metrics import PageKey
-from eval.retrieval.reranking import CachedReranker, RerankCall
+from eval.retrieval.reranking import CachedReranker, RerankCall, rerank_lines, rerank_summary
 
 logger = logging.getLogger("eval.retrieval")
 
@@ -320,35 +319,6 @@ def _web_block(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
     }
 
 
-def percentile(values: Sequence[float], q: float) -> Optional[float]:
-    """Nearest rank: always a value that was measured."""
-    ordered = sorted(values)
-    return ordered[max(0, ceil(q * len(ordered)) - 1)] if ordered else None
-
-
-def _rerank_block(rows: Sequence[QuestionResult]) -> Optional[Dict[str, Any]]:
-    """What reranking cost. A turn is the sum of its sub-queries' calls: they run one after another."""
-    turns = [r.rerank_calls for r in rows if r.rerank_calls]
-    calls = [c for turn in turns for c in turn]
-    if not calls:
-        return None
-    per_turn = [sum(c["seconds"] for c in turn) for turn in turns]
-    per_call = [c["seconds"] for c in calls]
-    prompt_tokens = [c["prompt_tokens"] for c in calls if c["prompt_tokens"] is not None]
-    output_tokens = [c["output_tokens"] for c in calls if c["output_tokens"] is not None]
-    return {
-        "turns": len(turns), "calls": len(calls), "max_calls_per_turn": max(len(t) for t in turns),
-        "call_p50": percentile(per_call, 0.50), "call_p95": percentile(per_call, 0.95),
-        "turn_p50": percentile(per_turn, 0.50), "turn_p95": percentile(per_turn, 0.95), "turn_max": max(per_turn),
-        "prompt_chars_mean": fmean(c["prompt_chars"] for c in calls),
-        "prompt_tokens_mean": fmean(prompt_tokens) if prompt_tokens else None,
-        "prompt_tokens_max": max(prompt_tokens, default=None),
-        "output_tokens_mean": fmean(output_tokens) if output_tokens else None,
-        "call_failures": dict(Counter(c["failure"] for c in calls if c["failure"])),
-        "served_fallbacks": [r.id for r in rows if r.rerank_failure],
-    }
-
-
 def compare(rows: Sequence[QuestionResult], other: Dict[str, Any]) -> Dict[str, Any]:
     """This run against an earlier results JSON, question by question, on the questions both answered."""
     before = {q["id"]: q for q in other["questions"]}
@@ -366,7 +336,9 @@ def compare(rows: Sequence[QuestionResult], other: Dict[str, Any]) -> Dict[str, 
     }
 
 
-def aggregate(rows: Sequence[QuestionResult], by_document: Dict[str, List[QuestionResult]]) -> Dict[str, Any]:
+def aggregate(
+    rows: Sequence[QuestionResult], by_document: Dict[str, List[QuestionResult]], attempts: Sequence[RerankCall] = (),
+) -> Dict[str, Any]:
     types = sorted({r.type for r in rows})
     evidence_counts: Dict[str, int] = {}
     for r in rows:
@@ -383,7 +355,7 @@ def aggregate(rows: Sequence[QuestionResult], by_document: Dict[str, List[Questi
         "web": _web_block(rows),
         "decomposed_questions": sum(1 for r in rows if r.sub_queries > 1),
         "pool_recall": fmean(pools) if (pools := [r.pool_recall for r in rows if r.pool_recall is not None]) else None,
-        "rerank": _rerank_block(rows),
+        "rerank": rerank_summary(rows, attempts),
     }
 
 
@@ -438,8 +410,9 @@ def run(
         "git": _git_state(),
         "served_top_k": config.top_k,
         "deep_top_k": max(DEEP_TOP_K, config.top_k),
+        "fresh_rerank": reranker.fresh if reranker is not None else None,
     }
-    summary = aggregate(rows, by_document)
+    summary = aggregate(rows, by_document, reranker.attempts if reranker is not None else ())
     if against is not None:
         summary["comparison"] = compare(rows, against)
     return RunResult(config, meta, summary, rows)
@@ -457,22 +430,7 @@ def _metric_cell(block: Dict[str, Any], name: str) -> str:
     return f"{entry['mean']:.3f} [{low:.2f}–{high:.2f}]"
 
 
-def _rerank_lines(block: Dict[str, Any]) -> List[str]:
-    return [
-        "## What the reranker costs", "",
-        "| | p50 | p95 |\n|---|---|---|",
-        f"| per call, seconds | {_fmt(block['call_p50'], 2)} | {_fmt(block['call_p95'], 2)} |",
-        f"| **per chat turn** (all its sub-queries, one after another), seconds | {_fmt(block['turn_p50'], 2)} | "
-        f"**{_fmt(block['turn_p95'], 2)}** |", "",
-        f"{block['calls']} calls over {block['turns']} turns (at most {block['max_calls_per_turn']} in one), slowest turn "
-        f"{_fmt(block['turn_max'], 2)} s. Prompt: {block['prompt_chars_mean']:.0f} characters, {_fmt(block['prompt_tokens_mean'], 0)} "
-        f"tokens on average, {block['prompt_tokens_max'] or '–'} at most; output {_fmt(block['output_tokens_mean'], 0)} tokens. "
-        f"Failed calls: {block['call_failures'] or 'none'}; questions served in fusion order because of one: "
-        f"{', '.join(block['served_fallbacks']) or 'none'}.", "",
-    ]
-
-
-def _comparison_lines(comparison: Dict[str, Any]) -> List[str]:
+def comparison_lines(comparison: Dict[str, Any]) -> List[str]:
     lines = [
         f"## Against `{comparison['against']}` ({comparison['date']}), question by question", "",
         "| Metric | Before | After | Better | Worse | Sign test p |\n|---|---|---|---|---|---|",
@@ -530,9 +488,9 @@ def render_markdown(result: RunResult) -> str:
     lines += [f"Labelled pages anywhere in the candidate pool of {m['served_top_k']} (no order can serve more than this): "
               f"**{_fmt(s['pool_recall'])}**.", ""]
     if s.get("comparison"):
-        lines += _comparison_lines(s["comparison"])
+        lines += comparison_lines(s["comparison"])
     if s["rerank"]:
-        lines += _rerank_lines(s["rerank"])
+        lines += rerank_lines(s["rerank"])
     pairs = s["pairs"]
     if pairs:
         hard_hits = sum(1 for p in pairs if p["hard_hit_at_5"])

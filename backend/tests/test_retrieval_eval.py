@@ -11,6 +11,8 @@ import fitz
 import pytest
 
 from eval.generation.answer_cache import ResultCache
+from eval.golden.dataset import GoldenItem
+from eval.golden.retrieval_run import METRICS, run_retrieval, write_retrieval
 from eval.retrieval import metrics
 from eval.retrieval.configs import CONFIGS
 from eval.retrieval.corpus import CorpusError, CorpusFile, index_corpus, verify_corpus, write_manifest
@@ -577,7 +579,6 @@ def test_a_rerank_run_reports_its_cost_and_the_comparison(tmp_path: Path) -> Non
     before = run(CONFIGS["fusion_20"], corpus, questions, dataset)
     [before_json, _] = write_results(before, tmp_path / "results")
     after = run(CONFIGS["rerank_20"], corpus, questions, dataset, reranker, json.loads(before_json.read_text(encoding="utf-8")))
-    embeddings.close()
 
     # The served, deep and chat passes ask the same thing, so each question costs one call.
     assert client.calls == len(questions)
@@ -588,4 +589,19 @@ def test_a_rerank_run_reports_its_cost_and_the_comparison(tmp_path: Path) -> Non
     assert after.summary["comparison"]["against"] == "fusion_20"
     assert after.summary["comparison"]["questions"] == 1
     report = render_markdown(after)
-    assert "per chat turn" in report and "Against `fusion_20`" in report
+    assert "2 of 2 chat turns (100%)" in report and "Against `fusion_20`" in report
+
+    items = [GoldenItem(
+        id="gs-1", question=lines[2], type="single", history=(), mode="quick", scope="all", source="written",
+        relevant=(RelevantPage("notes.pdf", 3),), expected_points=("x",),
+    )]
+    golden = run_retrieval(
+        CONFIGS["rerank_20"], corpus, items, {"path": "g.jsonl", "sha256": "0" * 64, "items": 1}, reranker,
+        {"meta": {"config": "baseline", "date": "2026-12-24"}, "results": [{"id": "gs-1", **dict.fromkeys(METRICS, 0.0)}]},
+    )
+    assert client.calls == len(questions)  # the same passages and question: the stored ranking
+    assert golden["summary"]["metrics"]["hit_at_5"] == 1.0
+    assert golden["summary"]["comparison"]["metrics"]["hit_at_5"]["wins"] == ["gs-1"]
+    golden_report = write_retrieval(golden, tmp_path / "results")[1].read_text(encoding="utf-8")
+    assert "1 of 1 chat turns" in golden_report and lines[2] not in golden_report
+    embeddings.close()

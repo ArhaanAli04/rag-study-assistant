@@ -11,6 +11,7 @@ from app.core.tracing import NOOP_TRACER, Tracer
 from app.db.scope import DocumentScope
 from app.retrieval.context_compressor import SimpleContextCompressor
 from app.retrieval.query_decomposer import QueryDecomposer
+from app.retrieval.reranker import RerankBudget
 from app.retrieval.retrieval_service import RetrievalService
 from app.retrieval.trace_views import chunk_views
 
@@ -54,11 +55,12 @@ def assemble_context(
         sub_queries = query_decomposer.decompose(query)
         span.update(output=tracer.content(list(sub_queries)), metadata={"sub_queries": len(sub_queries)})
 
+    rerank_budget = RerankBudget()  # one for the whole turn
     for subq in sub_queries:
         with tracer.span("retrieve", as_type="retriever", input=tracer.content(subq)) as span:
             retrieval_result = retrieval_service.hybrid_retrieve(
                 query=subq, user_id=user_id, doc_version=doc_version, scope=scope,
-                top_k=top_k, rerank_top_k=RERANK_TOP_K,
+                top_k=top_k, rerank_top_k=RERANK_TOP_K, rerank_budget=rerank_budget,
             )
             child_chunks = retrieval_result["results"]
             span.update(

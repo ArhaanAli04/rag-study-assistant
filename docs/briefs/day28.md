@@ -206,6 +206,42 @@ New dependencies: **none.**
 - **your steps after the merge:** `scripts.sync_prompts --apply` for `rag-dev` and `rag-staging` (until then the repo
   copy is served, with one warning), then read the staging smoke's time
 
+## Checkpoint 2 — first measurement and the revised rules
+
+**2026-12-27, 4 s limit per call** (reports: `eval/results/2026-12-27-{fusion_20,rerank_20,golden-rerank_20-screening}.md`):
+
+| | Today | 20, fused | 20, reranked |
+|---|---|---|---|
+| `retrieval_v1` Hit@5 / MRR@5 / Recall@5 | 0.909 / 0.808 / 0.897 | 0.927 / 0.796 / 0.921 | 0.964 / 0.902 / 0.958 |
+| golden Hit@5 / MRR@5 / Recall@5 | 0.968 / 0.930 / 0.842 | 0.968 / 0.935 / 0.872 | 0.968 / 0.952 / 0.918 |
+| rerank per turn, p50 / p95 | – | – | 1.80 s / **6.06 s** |
+
+- Rules 1, 2, 3 and 6 passed, rule 4 on one judge pass; **rule 5 failed.** 56 of 179 calls failed (36 timeouts, 20 Gemini
+  503), spread over the half hour and not tied to prompt length. Real prompt size: 2,123 tokens on average, 2,969 at most.
+- The per-turn figure was too kind: 17 of 61 questions failed on their first try, and 9 of those were hidden because a later pass
+  of the same run asked again and succeeded. Fixed: a run now asks each prompt once.
+- The two web runs didn't finish (the PC ran out of memory).
+
+**Owner's decision (A), fixed on 2026-12-27 before any re-measure. Nothing below changes after the numbers are seen:**
+- **Rule 5 (replaced):** one deadline of 2.5 s for all of a chat turn's reranking together. Past it, the rest of the turn uses
+  the fusion order.
+- **Rule 7 (new):** at least 80% of turns fully reranked, i.e. every sub-query got its ranking inside the deadline.
+- **Rules 1–3** are judged on that same deadline-limited run.
+- Every question gets a fresh call (`--fresh-rerank`). Reported: p50 / p95 per turn, the share reranked, 503s and timeouts.
+- **If rule 7 fails: option C** (a pool of 20, fused; the reranker stays in the code but switched off), and stop. A hosted
+  reranker is a separate, later decision.
+- **Order on the next quota day:** `retrieval_v1` and golden re-measure → rule check → stop and report. Judge passes 2–3 and the web
+  runs only after adoption.
+
+**How the deadline works.** `assemble_context` gives each turn one `RerankBudget` of 2.5 s and every sub-query's call takes its time
+from it. The HTTP client gives up 0.1 s early, because it overshot by up to 0.13 s; a reply that still comes late is not used. With
+less than 0.8 s left no request is sent (the fastest of 126 replies took 0.81 s). No retry and no threads.
+
+**Known before the re-measure: rule 7 depends mostly on split questions.** 12 of 61 `retrieval_v1` questions and 12 of 40 golden ones
+become 2–3 sub-queries, reranked one after another inside the same 2.5 s. Drawing from the first run's reply times, *even with no
+failed call* about 67% and 61% of turns would be fully reranked; with that run's failure rate, about 46% and 41%. 80% needs
+replies near 1.2 s, which the 3-question smoke run had.
+
 ## UI integration
 
 | Deliverable | UI |

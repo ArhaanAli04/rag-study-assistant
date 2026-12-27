@@ -10,7 +10,7 @@ from app.retrieval.context_assembly import assemble_context
 from app.retrieval.context_compressor import SimpleContextCompressor
 from app.retrieval.embeddings import EmbeddingError
 from app.retrieval.query_decomposer import QueryDecomposer
-from app.retrieval.reranker import RerankError
+from app.retrieval.reranker import TURN_RERANK_SECONDS, RerankBudget, RerankError
 from app.retrieval.retrieval_service import RetrievalService
 from app.services.caches.query_cache import QueryCache
 from app.services.caches.web_cache import WebCache
@@ -186,9 +186,11 @@ class ScriptedReranker:
     def __init__(self, ranking: Any) -> None:
         self.ranking = ranking
         self.passages: List[List[str]] = []
+        self.budgets: List[RerankBudget] = []
 
-    def rank(self, query: str, passages: Sequence[str], usage: Optional[Any] = None) -> List[int]:
+    def rank(self, query: str, passages: Sequence[str], budget: RerankBudget, usage: Optional[Any] = None) -> List[int]:
         self.passages.append(list(passages))
+        self.budgets.append(budget)
         if isinstance(self.ranking, Exception):
             raise self.ranking
         return list(self.ranking)
@@ -262,6 +264,25 @@ def test_rerank_false_keeps_the_fusion_order() -> None:
     assert _served(result) == [0, 1, 2, 3, 4]
 
 
+def test_all_sub_queries_of_a_turn_share_one_budget_and_each_turn_gets_its_own() -> None:
+    reranker = ScriptedReranker([1])
+    service = _service(deep_search(), web_search_enabled=False, l1_cache_enabled=False, reranker=reranker)
+    question = "What is photosynthesis and what is chlorophyll?"
+    parts = len(QueryDecomposer().decompose(question))
+    assert parts > 1
+
+    for _ in range(2):
+        assemble_context(
+            service, QueryDecomposer(), SimpleContextCompressor(),
+            query=question, user_id="1", doc_version=0, scope=ALL, top_k=20,
+        )
+
+    first, second = reranker.budgets[:parts], reranker.budgets[parts:]
+    assert len({id(b) for b in first}) == len({id(b) for b in second}) == 1
+    assert first[0] is not second[0]
+    assert first[0].remaining == TURN_RERANK_SECONDS
+
+
 def test_a_map_and_a_chat_with_the_same_words_do_not_share_an_l1_entry() -> None:
     # A project concept map (15 results) and a project chat (5) on "LSTM" shared one entry until Day 28.
     service = _service(deep_search(), web_search_enabled=False)
@@ -286,8 +307,10 @@ def test_reranked_and_plain_results_do_not_share_an_l1_entry() -> None:
 
 def test_the_model_ranks_web_pages_together_with_documents(monkeypatch: pytest.MonkeyPatch) -> None:
     class PrefersWeb(ScriptedReranker):
-        def rank(self, query: str, passages: Sequence[str], usage: Optional[Any] = None) -> List[int]:
-            super().rank(query, passages, usage)
+        def rank(
+            self, query: str, passages: Sequence[str], budget: RerankBudget, usage: Optional[Any] = None
+        ) -> List[int]:
+            super().rank(query, passages, budget, usage)
             return [list(passages).index("a web page")]
 
     reranker = PrefersWeb([])

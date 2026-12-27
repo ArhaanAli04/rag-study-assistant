@@ -8,14 +8,32 @@ from typing import Any, Dict, List, Optional, Protocol, Sequence
 from app.core.tracing import UsageSink
 
 
+# How long one chat turn may wait for reranking, all its sub-queries together (owner, Day 28: Gemini failed or
+# was slower than this on 4 in 10 of the first measurement's calls).
+TURN_RERANK_SECONDS = 2.5
+
+
+class RerankBudget:
+    """The reranking time one chat turn has left. Its sub-queries are reranked one after another and share it, so
+    a slow first one leaves the others the fusion order instead of a longer wait."""
+
+    def __init__(self, seconds: float = TURN_RERANK_SECONDS) -> None:
+        self.remaining = seconds
+
+    def spend(self, seconds: float) -> None:
+        self.remaining = max(0.0, self.remaining - seconds)
+
+
 class RerankError(RuntimeError):
     """No usable ranking (timeout, API or network failure, unreadable reply). The caller keeps the fusion order."""
 
 
 class Reranker(Protocol):
-    def rank(self, query: str, passages: Sequence[str], usage: Optional[UsageSink] = None) -> List[int]:
+    def rank(
+        self, query: str, passages: Sequence[str], budget: RerankBudget, usage: Optional[UsageSink] = None
+    ) -> List[int]:
         """Positions in ``passages``, best first: distinct and in range, but not necessarily all of them.
-        Raises RerankError when it has no ranking to give."""
+        Takes its time out of ``budget``. Raises RerankError when it has no ranking to give in time."""
         ...
 
 

@@ -10,6 +10,8 @@ python -m eval.golden run --fail-on-gate …   exit 3 when the run is below the 
 python -m eval.golden plan --config … [--replicas N] [--ids …]
                                  the Gemini calls and Langfuse units a run would cost, from the caches (no call,
                                  except a rerank config's rankings: they shape the prompts, and the run reuses them)
+python -m eval.golden retrieval --config … [--fresh-rerank] [--against <results.json>]
+                                 rankings and the reranker's cost per chat turn only: no answers, no judge
 python -m eval.golden sync       upsert the dataset into this shell's Langfuse project (no Gemini key needed)
 python -m eval.golden render <results.json>    re-aggregate and re-render a run from its stored passes (no calls)
 python -m eval.golden spotcheck <results.json>
@@ -38,14 +40,17 @@ from eval.generation.judge import DEFAULT_JUDGE_MODEL
 from eval.generation.runner import build_context
 from eval.golden import experiment
 from eval.golden.dataset import DEFAULT_PATH, GoldenItem, load_items, problems_against_corpus
+from eval.golden.retrieval_run import run_retrieval, write_retrieval
 from eval.golden.runner import GoldenContext, GoldenRun, judged_question, rerender, result_paths, run, write_results
 from eval.retrieval.configs import CONFIGS
 from eval.retrieval.corpus import SINGLE_DOC_FILE, index_corpus, indexed_page_texts, sha256_of
 from eval.retrieval.database import eval_session_factory
 from eval.retrieval.embedding_cache import CachedEmbeddingService
 from eval.retrieval.key_guard import assert_eval_key
+from eval.retrieval.generate_questions import DailyQuotaExhausted
 from eval.retrieval.metrics import PageKey
-from eval.retrieval.rate_limit import EMBEDDING_RPM, EMBEDDING_TPM, RateLimiter
+from eval.retrieval.rate_limit import EMBEDDING_RPM, EMBEDDING_TPM, GENERATION_RPM, RateLimiter
+from eval.retrieval.reranking import CachedReranker
 from eval.retrieval.runner import RESULTS_DIR
 
 logger = logging.getLogger("eval.golden")
@@ -279,9 +284,36 @@ def live_step(args: argparse.Namespace, items: List[GoldenItem]) -> None:
         raise SystemExit(code)
 
 
+def retrieval_step(args: argparse.Namespace, items: List[GoldenItem]) -> None:
+    items = selected(args, items)
+    against = json.loads(args.against.read_text(encoding="utf-8")) if args.against else None
+    config = CONFIGS[args.config]
+    assert_eval_key()
+    client = build_gemini_client()
+    embeddings = CachedEmbeddingService(client, limiter=RateLimiter(EMBEDDING_RPM, EMBEDDING_TPM))
+    replies = ResultCache()
+    reranker = CachedReranker(
+        client, args.model, replies, RateLimiter(GENERATION_RPM), fresh=args.fresh_rerank,
+    ) if config.rerank else None
+    try:
+        corpus = index_corpus(embeddings)
+        problems = problems_against_corpus(items, corpus.page_texts(), SINGLE_DOC_FILE)
+        if problems:
+            raise SystemExit("the golden set does not match the corpus:\n  " + "\n  ".join(problems))
+        dataset = {"path": args.dataset.name, "sha256": sha256_of(args.dataset), "items": len(items)}
+        payload = run_retrieval(config, corpus, items, dataset, reranker, against)
+    except DailyQuotaExhausted as exc:
+        raise SystemExit(f"{exc}; nothing written, re-run after the reset") from exc
+    finally:
+        embeddings.close()
+        replies.close()
+    for path in write_retrieval(payload, RESULTS_DIR, args.label):
+        logger.info("wrote %s", path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m eval.golden", description="Golden eval set (E3)")
-    parser.add_argument("step", choices=["check", "sheet", "run", "plan", "sync", "spotcheck", "render"])
+    parser.add_argument("step", choices=["check", "sheet", "run", "plan", "retrieval", "sync", "spotcheck", "render"])
     parser.add_argument("results", nargs="?", type=Path, help="spotcheck / render: the run's results JSON")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_PATH)
     parser.add_argument("--config", default="baseline", choices=sorted(n for n, c in CONFIGS.items() if not c.web_search_enabled))
@@ -291,6 +323,8 @@ def main() -> None:
     parser.add_argument("--ids", help="comma-separated item ids, in this order")
     parser.add_argument("--label", help="suffix for the result files")
     parser.add_argument("--force", action="store_true", help="overwrite today's results for this config/label")
+    parser.add_argument("--fresh-rerank", action="store_true", help="retrieval: ignore stored rerank replies")
+    parser.add_argument("--against", type=Path, help="retrieval: an earlier golden results JSON to compare with")
     parser.add_argument("--fail-on-gate", action="store_true", help="run: exit 3 below the absolute gate, 2 if an item has no verdict")
     parser.add_argument(
         "--langfuse", action="store_true",
@@ -308,6 +342,9 @@ def main() -> None:
     items = load_items(args.dataset)
     if args.step in ("run", "plan"):
         live_step(args, items)
+        return
+    if args.step == "retrieval":
+        retrieval_step(args, items)
         return
     if args.step == "sync":
         sync_step(args, items)

@@ -188,7 +188,8 @@ New dependencies: **none.**
 - `retrieval_v1`: `baseline`, `fusion_20`, `rerank_20`; golden: `rerank_20` with 1 judge pass; the 10 web questions
 - **I report the table against Decision 2 and wait for your decision.**
 
-**Checkpoint 3 — Adopt in the chat (~10 files), only if the rule holds**
+**Checkpoint 3 — Adopt in the chat (~10 files), only if the rule holds** (it didn't; what was built instead is in
+"Checkpoint 3 — option C in the chat" below, and checkpoint 4 shrank to the re-fit and one judge pass)
 - `context_assembly.py`: `CHAT_TOP_K = 20`, `RERANK_TOP_K` stays 5; `container.py` injects the reranker
 - `concept_map_retriever.py`: nothing to do; since the change below only a chat turn is reranked
 - spans: `rerank` (candidates, kept, order changed, fallback reason) with a child generation holding usage
@@ -203,8 +204,7 @@ New dependencies: **none.**
 **Checkpoint 5 — Close-out**
 - one live chat on the local stack; `CHANGELOG.md`, `docs/runbooks/deploy.md` (six prompts, weekly budget), `docs/architecture/layout.md`,
   `## Outcome`, post 5 and 9 logs, learning notes
-- **your steps after the merge:** `scripts.sync_prompts --apply` for `rag-dev` and `rag-staging` (until then the repo
-  copy is served, with one warning), then read the staging smoke's time
+- no prompt sync after the merge: with the reranker off, the app doesn't fetch its prompt
 
 ## Checkpoint 2 — first measurement and the revised rules
 
@@ -325,7 +325,7 @@ Also missing then: the call's tokens and cost in the trace (today only the log l
 
 | Deliverable | UI |
 |---|---|
-| Reranker, deeper pool, fallback | Backend-only: same SSE frames and fields. The user sees better-ordered sources, and up to ~1–2 s more of the existing "waiting for the answer" state. A fallback isn't shown: the answer is as good as today's. |
+| Deeper pool; reranker (off) | Backend-only: same SSE frames and fields, no extra wait. The user may see other sources than before. |
 | Confidence re-fit | None: same field and scale. |
 | L1 key, gate, evals, spans | Backend-only: caching, CI and tooling. |
 
@@ -335,11 +335,11 @@ No browser check is needed, so the Playwright question still waits.
 
 | `retrieval_v1` and golden | Today | 20, fused | 20, reranked |
 |---|---|---|---|
-| Hit@5, MRR@5, Recall@5 | 0.909 / 0.808 / 0.897 | 0.927 / 0.796 / 0.921 | to measure |
-| golden Hit@5, MRR@5, Recall@5 | 0.968 / 0.930 / 0.842 | 0.968 / 0.935 / 0.872 | to measure |
+| Hit@5, MRR@5, Recall@5 | 0.909 / 0.808 / 0.897 | 0.927 / 0.796 / 0.921 | 0.927 / 0.868 / 0.927 |
+| golden Hit@5, MRR@5, Recall@5 | 0.968 / 0.930 / 0.842 | 0.968 / 0.935 / 0.872 | 0.968 / 0.935 / 0.880 |
 | candidate recall in the pool, `retrieval_v1` / golden | 0.897 / 0.842 | 0.964 / 0.957 | same |
-| MRR@5 wins / losses per question vs today, `retrieval_v1` | – | 5 / 4 | to measure |
-| rerank p50 / p95 per call and per turn, tokens per call, fallbacks | – | – | to measure |
+| MRR@5 wins / losses per question vs today, `retrieval_v1` | – | 5 / 4 | see the report |
+| rerank per turn: p50 / p95, fallbacks | – | – | 2.40 / 2.71 s, 61 of 101 |
 
 The "20, fused" column was measured in checkpoint 1 from cached vectors (0 API calls; the same script reproduced today's
 numbers exactly):
@@ -383,3 +383,59 @@ numbers exactly):
   characters; the judged run covers it.
 - **Closed from Day 27:** the throwaway PR (#45, `CHAT_TOP_K = 2`) ran before #44 merged: the gate failed, the merge was
   blocked. Current Status and E3 in the tracker now say so.
+
+## Outcome
+
+Done 2026-12-28 on `feature/day28-r1-reranker`. The reranker is built and measured, and stays **off**; the chat got the deeper
+candidate pool alone. R1 stays In Progress.
+
+### The known trade (also in `CHANGELOG.md` and the PR description)
+**The retrieval gate's baseline went down: Recall@5 0.882 → 0.824, MRR@5 0.744 → 0.732.** One of its 17 questions, q-14 ("can
+someone on the same cafe wifi read what i type into a website"), lost its page. Accepted by the owner because both real sets gain
+recall: `retrieval_v1` 0.897 → 0.921, golden 0.842 → 0.872. Against the old baseline the gate would have blocked the change.
+
+Seen live: that page falls from 5th to 6th place, confidence stays 85, so grounding is strict and the chat **refuses** ("the provided
+context does not contain…"), though the file is there. Min-max scaling causes it: more candidates lift the middle of the list. Day 29's
+rank-based fusion replaces that scaling.
+
+### What changed against the plan
+- One rerank call per turn over a merged pool, with a 2.5 s limit (was: one per sub-query, 4 s). Then rules 2, 5 and 7 failed.
+- Checkpoint 4 became the confidence re-fit (not adopted) and one judge pass.
+- **The unused prompt isn't fetched.** The registry did fetch `passage-reranker` with the setting off, which would have logged a 404
+  warning on every deploy without a sync. The container now leaves it out unless `RERANK_ENABLED` is on.
+
+### Files
+- **Reranker:** `app/generation/{passage_reranker,prompt_specs}.py`, `app/retrieval/reranker.py`, `app/core/config.py`
+  (`RERANK_ENABLED`), `app/services/container.py`, `.env.example`.
+- **Chat retrieval:** `app/retrieval/{context_assembly,retrieval_service,confidence}.py` (pool of 20, L1 key, comment).
+- **Evals:** `eval/retrieval/{__main__,configs,metrics,reranking,runner}.py`, `eval/golden/{__main__,experiment,retrieval_run,runner}.py`,
+  `eval/generation/runner.py`, `eval/gate/baseline.json`, ten reports in `eval/results/`; `eval/retrieval/legacy_confidence.py` deleted.
+- **Tests:** new `test_passage_reranker.py`, `test_turn_reranking.py`; twelve files extended.
+- **Eval wrapper:** `scripts/{_eval_key,eval-key-store,eval,local-backend}.ps1`, `.claude/hooks/guard_commands.py`, `CLAUDE.md`.
+- **Docs:** `CHANGELOG.md`, `docs/{timeline,improvement-tracker}.md`, `docs/runbooks/deploy.md`, `docs/architecture/layout.md`, posts 5 and 9.
+
+### Checks
+- Backend suite: 942 passed; ruff clean. The gate passes on its new baseline, and the three known breaks fail it.
+- Golden, one judge pass: absolute gate passes (strict faithfulness 0.980, contradicted 0.000, full relevance 0.969).
+- **Live** (local stack, eval key, web off, throwaway account, 48 gate pages uploaded): two turns, a first question and a follow-up.
+  Frames in order, six source chips each, 20 candidates fused per search, no `rerank` span, no warning in the log, no mention of the
+  reranker's prompt. First token after 3.4 s and 1.9 s. The follow-up was answered with a correct citation; the first question was
+  q-14 (above). Account, files and chunks deleted; backend stopped.
+- **Not checked:** web results in the chat with the new pool (the web shares above are computed), and staging.
+
+### UI integration
+
+| Backend change | Frontend | What the user sees |
+|---|---|---|
+| 20 candidates per search, 5 served | none: same frames and fields | sometimes other sources; no extra wait |
+| Reranker (off), its setting and prompt | backend-only: nothing runs | – |
+| L1 key fix | backend-only: caching | a chat no longer receives a concept map's longer list |
+| Gate, evals, wrapper | backend-only: tooling | – |
+
+### Timeline bullets changed
+- "Reranker in the chat": built, off. The conditions for turning it on are in "Checkpoint 3 — option C in the chat".
+
+### For later days
+- **Day 29:** add gate questions when RRF re-baselines the gate (one flip of 17 moves Recall@5 by 0.06, more than the 0.05 tolerance);
+  q-14 is the example to win back; replace the flat web score; then re-measure R1.
+- **Day 31:** skip near-empty chunks at indexing, then reindex (gs-13).

@@ -20,7 +20,7 @@ from app.db.session import ReadOnlyAutocommitSession
 from app.generation.concept_extractor import ConceptExtractor
 from app.generation.llm_client import LLMClient
 from app.generation.passage_reranker import GeminiPassageReranker
-from app.generation.prompt_specs import PROMPT_SPECS
+from app.generation.prompt_specs import PASSAGE_RERANKER, PROMPT_SPECS
 from app.generation.topic_classifier import TopicClassifier
 from app.ingestion.upload_storage import FileStorage, LocalFileStorage, S3FileStorage
 from app.retrieval.concept_map_retriever import ConceptMapRetriever
@@ -89,8 +89,11 @@ def build_prompts(tracer: Tracer) -> Prompts:
     Building it fetches nothing: the lifespan calls warm() once the app is built."""
     if not tracer.enabled:
         return LocalPrompts(PROMPT_SPECS)
+    # A prompt nothing uses isn't fetched: with the reranker off its Langfuse version may not exist, and
+    # each start would warn about it.
+    specs = [spec for spec in PROMPT_SPECS if settings.RERANK_ENABLED or spec.name != PASSAGE_RERANKER]
     return PromptRegistry(
-        tracer, PROMPT_SPECS,
+        tracer, specs,
         label=settings.LANGFUSE_PROMPT_LABEL, cache_ttl_seconds=settings.LANGFUSE_PROMPT_CACHE_TTL,
     )
 

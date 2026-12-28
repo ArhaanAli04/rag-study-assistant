@@ -464,6 +464,12 @@ Focus: Reranker (R1), RRF (R4), parallelism (CO2), rewriting (C2, R2, R3), token
   - Day 11 after B8: fusion (0.909 / 0.801) ≤ vector_only (0.945 / 0.833); RRF must beat vector_only, not just the current blend.
 - Retrieve sub-queries concurrently with asyncio.gather (sync DB calls through asyncio.to_thread)
 - Verify: retrieval metrics vs. min-max fusion; latency of multi-part questions before/after
+- From Day 28: add questions to the retrieval gate when RRF re-baselines it. With 17 questions one flip moves Recall@5 by 0.06, more
+  than the 0.05 tolerance (Day 28's deeper pool lost q-14 alone and would have been blocked)
+- From Day 28: q-14 is also a case for B16 (strict grounding over-refuses). Its page fell from 5th to 6th place, confidence stayed 85, so
+  the chat refused with the strict sentence. Unlike gs-06, the page is not in the context, so B16's rule alone wouldn't answer it: first
+  see whether RRF brings the page back, then check that strict isn't chosen when the answer's page was cut
+- From Day 28: re-measure the reranker (R1) on the new pool against the same rules, after giving it a strict total deadline
 
 ### Day 30 — History-aware query rewriting and LLM decomposition (C2, R2)
 
@@ -479,6 +485,9 @@ Focus: Reranker (R1), RRF (R4), parallelism (CO2), rewriting (C2, R2, R3), token
 - Decision (C1): tiktoken is OpenAI's tokenizer and only approximates Gemini — use Gemini count_tokens for budgets and tiktoken only as a fast estimate, or drop tiktoken
 - Chunk by tokens (e.g. 300–500 with ~15% overlap) and budget the compressed context in tokens instead of 6 × 800 characters
 - Re-index with the Day 16 script
+- From Day 28: skip near-empty chunks at indexing (like B10's blank ones), then reindex; for that change alone the stored embeddings are
+  reused (0 calls), while new token-based chunks need new ones. Example gs-13: three 2-character chunks of another file took places in
+  the final six passages, the chunk with the answer was cut, and the answer became a refusal
 - Verify: the biggest retrieval change of the project — compare E4 and judge scores carefully before merging
 
 ### Day 32 — Semantic cache redesign (CO5, CO1) — release

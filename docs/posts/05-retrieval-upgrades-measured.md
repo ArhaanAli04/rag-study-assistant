@@ -70,5 +70,5 @@ a fixed golden set. Some helped a lot; one barely mattered.
   - [ ] Chart: seconds per rerank call against the 2.5 s line (needs the local results JSON; the .md reports hold p50 / p95 / max)
   - [ ] Card: the adoption rules, written before measuring, with pass / fail
   - [ ] Diagram: sub-queries → merged pool of 20 → one call → five passages, with the fallback arrow
-- Lesson / quote: dropped because free-tier Gemini timeouts made the 2.5 s limit unreachable, not because reranking doesn't work. And the first latency figure was too kind: second tries later in the same run hid 9 of 17 failed first tries.
+- Lesson / quote: dropped because free-tier Gemini timeouts made the 2.5 s limit unreachable, not because reranking doesn't work. And the first latency figure was too kind: second tries later in the same run hid 9 of 17 failed first tries. The cheap half has a price too: asked live, one test question (public wifi and websites) is now refused, because its page slipped from 5th to 6th place.
 - Concept source: docs/briefs/day28.md#the-concept

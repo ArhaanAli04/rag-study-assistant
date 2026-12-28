@@ -27,6 +27,18 @@ Day 22 from the tags and the day briefs (`docs/briefs/`).
   case score 0.861. At the old threshold (0.92) 5 of 43 different questions and 7 of 10 follow-ups such as "Why?"
   would have received another question's answer. Follow-ups in a chat are now always answered fresh.
 - `GET /chat/stream` no longer accepts `top_k`.
+- The chat looks at 20 candidates per search instead of 5 and still serves 5. More of the right pages reach the
+  answer (Recall@5 0.897 → 0.921 and 0.842 → 0.872 on the two eval sets), while the first right page sits slightly
+  lower on one of them (MRR@5 0.808 → 0.796). Known trade: the CI retrieval gate got a new, lower baseline (Recall@5
+  0.882 → 0.824, MRR@5 0.744 → 0.732), because one of its 17 questions (q-14) lost its page.
+- Web pages take fewer of the five places (about 43% → 34%, estimated) until rank-based fusion (Day 29); a few
+  off-topic questions are answered from general knowledge instead of a web page.
+### Added
+- A Gemini reranker for the chat, **switched off** (`RERANK_ENABLED=false`): with time it ranks clearly better, but on the
+  free tier only 40 of 101 test turns finished within its 2.5 s. No action needed; leave the variable unset.
+### Fixed
+- A project's concept map and a chat with the same words shared a cached search result, so the chat could be given
+  the map's longer list.
 
 ## [0.4.1] - 2026-12-11
 ### Added

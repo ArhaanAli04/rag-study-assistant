@@ -582,7 +582,7 @@ def test_a_rerank_run_reports_its_cost_and_the_comparison(tmp_path: Path) -> Non
 
     # Only the chat turn is reranked, once.
     assert client.calls == len(questions)
-    assert before.summary["rerank"] is None and before.questions[0].legacy_confidence is None
+    assert before.summary["rerank"] is None
     assert after.summary["rerank"]["turns"] == 2
     assert after.summary["rerank"]["prompt_tokens_mean"] == 1900
     assert after.summary["pool_recall"] == 1.0

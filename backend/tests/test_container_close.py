@@ -3,9 +3,13 @@ running uses the tracer's Langfuse client."""
 from dataclasses import fields
 from typing import Any, List
 
+import pytest
+
+from app.core.config import Settings, settings
 from app.core.prompts import LocalPrompts, PromptRegistry
 from app.core.tracing import NOOP_TRACER
-from app.services.container import Services, build_prompts
+from app.generation.passage_reranker import GeminiPassageReranker
+from app.services.container import Services, build_prompts, build_services
 
 
 class Recorder:
@@ -26,6 +30,23 @@ def test_close_stops_prompt_fetches_before_the_tracer_shuts_down() -> None:
     Services(**stubs).close()
 
     assert calls.index("prompts.close") < calls.index("tracer.shutdown")
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_the_reranker_exists_only_when_the_setting_is_on(enabled: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings.model_fields["RERANK_ENABLED"].default is False
+    monkeypatch.setattr(settings, "RERANK_ENABLED", enabled)
+    services = build_services()
+    try:
+        reranker = services.retrieval_service.reranker
+        if not enabled:
+            assert reranker is None
+            return
+        assert isinstance(reranker, GeminiPassageReranker)
+        assert reranker.client is services.gemini_client and reranker.prompts is services.prompts
+        assert reranker.model_name == settings.GEMINI_GENERATION_MODEL
+    finally:
+        services.close()
 
 
 def test_tracing_off_means_repo_copies_only() -> None:

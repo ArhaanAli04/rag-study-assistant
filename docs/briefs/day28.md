@@ -262,6 +262,65 @@ have missed rule 7 at the first run's speed even with no failed call (about 67% 
 
 Passing needs Gemini to be clearly faster than on 2026-12-27, not only free of errors.
 
+**The re-measure (2026-12-28, one run, 101 fresh calls): rule 7 failed, so option C.** Reports:
+`eval/results/2026-12-28-{rerank_20-deadline,golden-retrieval-rerank_20-deadline}.md`.
+
+| Rule | Needed | Measured | |
+|---|---|---|---|
+| 1. `retrieval_v1` MRR@5 | ≥ 0.858 and above the fused pool | 0.868 (fused 0.796) | pass |
+| 2. `retrieval_v1` Hit@5 | ≥ 0.945 | 0.927 | **fail** |
+| 3. golden Recall@5 / Hit@5 | ≥ 0.842 / ≥ 0.968 | 0.880 / 0.968 | pass |
+| 5. rerank per turn, p95 | ≤ 2.5 s | 2.71 s (p50 2.40, max 3.09) | **fail** |
+| 6. fused pool Recall@5 / MRR@5 | ≥ 0.847 / ≥ 0.708 | 0.921 / 0.796 | pass |
+| 7. turns reranked in time | ≥ 80% of 101 | 40 (39.6%): `retrieval_v1` 29 of 61, golden 11 of 40 | **fail** |
+
+61 turns fell back: 52 timeouts, 9 × 503.
+
+## Checkpoint 3 — option C in the chat
+
+- **The chat:** `CHAT_TOP_K` 5 → 20, still five served. No reranker is built, so each sub-query serves the first five of its own
+  pool in fusion order; the merged pool belongs to the reranker only. Checked offline: for all 77 unsplit questions the chat's five
+  chunks are the ones `fusion_20` measured. The evals score a split question on its whole text, while the chat searches its
+  parts; the fives of all parts together find as many labelled pages or more (`retrieval_v1` 1.000 = 1.000, golden 0.783 → 0.817).
+- **`fusion_20` re-run after the wiring:** 0.927 / 0.796 / 0.921, golden 0.968 / 0.935 / 0.872, the same five pages per question as
+  on 2026-12-27. `baseline` now means the same thing.
+- **The reranker is a setting:** `RERANK_ENABLED`, default `false`. On, the container injects it; off, it doesn't exist.
+- **Trace:** a `rerank` span only when the reranker is on.
+- **Deleted:** `eval/retrieval/legacy_confidence.py`; it was exact only on a pool of 5.
+- **The gate would have blocked this change:** Recall@5 0.882 → 0.824 (limit 0.832), MRR@5 0.744 → 0.732. One question, q-14 (cafe
+  wifi → `net_tls.pdf`), loses its page. Accepted as a deliberate trade, because the real sets gain recall (+0.024 and +0.030). The
+  new baseline still fails all three known breaks. It moves the limits down to 0.774 / 0.632. The gate searches the whole
+  question; 4 of its 17 would be split in the chat.
+- **Web pages get fewer of the five places** (their score is a flat 0.5, and a deeper pool lifts more documents above it).
+  Computed offline, assuming Tavily returns all it is asked for: `retrieval_v1` 43% → 34%, golden 44% → 31%; 9 of 69 and 9 of 43
+  sub-queries get none (before: every one got at least one). Two of `retrieval_v1`'s 6 off-topic questions lose their web
+  pages and so ground "none" instead of "loose". Day 29 replaces the flat score.
+- **Confidence re-fit (Decision 4B): not adopted.** Golden AUC against misses and negatives 0.989 → 0.985, against misses alone 0.967
+  both; no off-topic question strict either way; strict 26 → 28 answers. Three `retrieval_v1` misses would move to 65–68, close to strict
+  at 70. The score itself doesn't depend on the pool, so today's coefficients stay.
+
+- **What reaches the model** (after the final cut to six passages, offline): no question has fewer of its labelled pages than with
+  the pool of 5; g-020, h-03, gs-02, gs-03, gs-04 and gs-06 have more. Evidence quotes kept 36 → 37 of 43.
+- **Golden, one judge pass (a sanity check, not a decision run): the absolute gate passes.** Strict faithfulness 0.980 (≥ 0.9),
+  contradicted 0.000 (≤ 0.05), full relevance on answerable 0.969 (≥ 0.8), 0 fabricated of 192 citations, refusals 1 (before: 1). gs-14's
+  verdict was missing after four 503s and was completed with 3 more judge calls; everything else came from the cache.
+  - Answers to loose questions: faithfulness 0.833 → 0.703 on 5 items, almost all of it gs-02 (1.00 → 0.43: general knowledge added,
+    which loose allows, not contradictions). One pass can't tell this from noise.
+  - The refusal moved: gs-06 is answered now, gs-13 is refused although its page is in the context. See the next point.
+- **Found, not fixed: junk chunks crowd split questions.** The cut to six passages compares scores across sub-queries, but each
+  sub-query's scores are scaled on their own, so one with only weak matches still produces a "1.0". In gs-13, three chunks of 2
+  characters from another file took places while the answer's chunk was cut. In split questions such chunks hold 23 places
+  with either pool size (eval corpus: 6 chunks under 20 characters). Two fixes to weigh: skip near-empty chunks at indexing (like
+  B10's blank ones), and Day 29's rank-based fusion.
+
+**Before `RERANK_ENABLED` may be turned on** (R1 stays In Progress):
+1. **A strict total deadline.** 8 of 101 turns waited longer than 2.5 s, up to 3.09 s, because the HTTP client limits each phase of a
+   call (connect, then read) and not the whole call.
+2. **A re-measure after Day 29** (RRF and parallel sub-queries change the pool), against the same rules, on fresh calls.
+3. **The owner's decision.**
+
+Also missing then: the call's tokens and cost in the trace (today only the log line has them), and six managed prompts to sync.
+
 ## UI integration
 
 | Deliverable | UI |

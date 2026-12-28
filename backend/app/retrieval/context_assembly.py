@@ -19,7 +19,8 @@ from app.retrieval.trace_views import chunk_views
 
 # How many chunks a chat turn asks each search for. The only definition: no client can choose it, and the evals and
 # the CI gate import it, so a change here is measured (Day 27: the frontend, the route and the eval each had a copy).
-CHAT_TOP_K = 5
+# 20 since Day 28: five are still served, but a page one search ranks low can win on both together.
+CHAT_TOP_K = 20
 RERANK_TOP_K = 5
 MAX_PARENT_BLOCKS = 3
 

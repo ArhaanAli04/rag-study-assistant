@@ -36,7 +36,8 @@ MARGIN_RANK = 5
 
 # The fit (python -m eval.confidence_fit, 2026-12-24, eval/results/2026-12-24-confidence-fit.md): logistic
 # regressions on retrieval_v1 (50 hits, 5 misses, 6 negatives), golden_v1 held out. PROVISIONAL: 5 misses and
-# 6 negatives is thin, and Day 28's reranker changes the signals, so they are re-fitted then.
+# 6 negatives is thin. Re-fitted on the pool of 20 on Day 28 and not adopted: golden AUC against misses and
+# negatives fell from 0.989 to 0.985 (eval/results/2026-12-28-pool-20-confidence-fit.md).
 # Full model: cosine, ts_rank_cd and the margin (AUC hit vs miss + negatives 0.989 / golden 0.985).
 FIT_INTERCEPT = -9.519
 FIT_COSINE = 10.326

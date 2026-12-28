@@ -34,7 +34,6 @@ from eval.retrieval import metrics
 from eval.retrieval.configs import DEEP_TOP_K, METRIC_K, SERVED_TOP_K, RetrievalConfig
 from eval.retrieval.corpus import IndexedCorpus, sha256_of
 from eval.retrieval.dataset import EvalQuestion
-from eval.retrieval.legacy_confidence import legacy_confidence
 from eval.retrieval.metrics import PageKey
 from eval.retrieval.reranking import CachedReranker, RerankCall, rerank_lines, rerank_summary
 
@@ -150,7 +149,6 @@ class QuestionResult:
     web_in_top5: int
     local_candidate_scores: List[float] = field(default_factory=list)
     signals: Dict[str, float] = field(default_factory=dict)  # the served pass's raw signals (Day 26)
-    legacy_confidence: Optional[float] = None  # the heuristic B2 replaced, on the same retrieval (Day 26)
     web_only: bool = False
     web_search: Dict[str, Any] = field(default_factory=dict)  # the served pass's web step: ran, chunks, error
     pool_recall: Optional[float] = None  # labelled pages anywhere in the candidate pool: the reranker's ceiling
@@ -218,8 +216,6 @@ def evaluate_question(
             float(c["score"]) for c in served["all_candidates"] if c["metadata"].get("source_type") != "web"
         ],
         signals=dict(served["signals"]),
-        # The old heuristic read a pool of 5; on any other pool it would not be the old heuristic.
-        legacy_confidence=legacy_confidence(question.question, served, top_k) if top_k == METRIC_K else None,
         web_only=web_only,
         web_search=dict(served.get("web_search") or {}),
         pool_recall=metrics.recall_at_k(pool_pages, relevant, len(pool_pages)) if answerable else None,
@@ -273,26 +269,10 @@ def _confidence_block(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
         hits = sum(1 for r in in_band if r.hit_at_5)
         bands[band] = {"questions": len(in_band), "hit_at_5_rate": hits / len(in_band) if in_band else None}
     negatives = [r for r in rows if r.type == "negative"]
-    legacy = [r for r in rows if r.legacy_confidence is not None]
-    legacy_block: Optional[Dict[str, Any]] = None
-    if legacy:
-        def legacy_band(r: QuestionResult) -> str:
-            return conf.grounding_level(r.legacy_confidence or 0.0)
-
-        legacy_block = {
-            "auc_hit_vs_miss": metrics.auc(
-                [r.legacy_confidence for r in legacy if r.hit_at_5], [r.legacy_confidence for r in legacy if r.hit_at_5 == 0.0],
-            ),
-            "bands": {b: {"questions": sum(1 for r in legacy if r.hit_at_5 is not None and legacy_band(r) == b),
-                          "hits": sum(1 for r in legacy if r.hit_at_5 and legacy_band(r) == b)} for b in ("strict", "loose", "none")},
-            "negatives_grounding": {b: sum(1 for r in legacy if r.type == "negative" and legacy_band(r) == b)
-                                    for b in ("strict", "loose", "none")},
-        }
     return {
         "auc_hit_vs_miss": metrics.auc(hit_scores, miss_scores),
         "auc_hit_vs_rest": metrics.auc(hit_scores, miss_scores + [r.confidence for r in negatives]),
         "web_only": sum(1 for r in rows if r.web_only),
-        "legacy": legacy_block,
         "bands": bands,
         "negatives": {
             "questions": len(negatives),
@@ -537,17 +517,11 @@ def render_markdown(result: RunResult) -> str:
             f"max {_fmt(neg['max_confidence'], 1)}; grounding {neg['grounding']}.",
             "",
         ]
-    legacy = s["confidence"].get("legacy")
-    if legacy:
-        lines += [
-            f"AUC with the negatives counted as misses: **{_fmt(s['confidence'].get('auc_hit_vs_rest'))}**. Turns grounded "
-            f"loose on web pages only (Decision 9): {s['confidence'].get('web_only', 0)}.",
-            "",
-            f"**Before (the heuristic B2 replaced, on this same retrieval):** AUC {_fmt(legacy['auc_hit_vs_miss'])}; "
-            "bands (questions / hits) " + ", ".join(f"{b} {v['questions']} / {v['hits']}" for b, v in legacy["bands"].items())
-            + f"; negatives {legacy['negatives_grounding']}.",
-            "",
-        ]
+    lines += [
+        f"AUC with the negatives counted as misses: **{_fmt(s['confidence'].get('auc_hit_vs_rest'))}**. Turns grounded "
+        f"loose on web pages only (Decision 9): {s['confidence'].get('web_only', 0)}.",
+        "",
+    ]
     ev = s["evidence"]
     with_quote = sum(v for k, v in ev.items() if k != "no_evidence")
     lines += [

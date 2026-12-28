@@ -26,14 +26,14 @@ class RetrievalConfig:
 CONFIGS: Dict[str, RetrievalConfig] = {
     config.name: config
     for config in (
-        RetrievalConfig("baseline", "production fusion (0.6 vector / 0.4 BM25), web off"),
+        RetrievalConfig("baseline", f"production: a pool of {SERVED_TOP_K} by fusion (0.6 vector / 0.4 full-text), web off"),
         RetrievalConfig("vector_only", "vector half alone (1.0 / 0.0), web off", 1.0, 0.0),
         RetrievalConfig("keyword_only", "BM25 half alone (0.0 / 1.0), web off", 0.0, 1.0),
         RetrievalConfig(
             "web", "production fusion with Tavily on: where the flat 0.5 web score lands",
             web_search_enabled=True,
         ),
-        # Day 28 (R1): what the deeper pool does alone (also the reranker's fallback), and with the model on top.
+        # Day 28 (R1): the pool of 20 the chat adopted, as measured then, and the same pool with the model on top.
         RetrievalConfig("fusion_20", "production fusion over a pool of 20, no reranker, web off", top_k=20),
         RetrievalConfig("rerank_20", "a pool of 20 reranked by Gemini, web off", top_k=20, rerank=True),
         RetrievalConfig(

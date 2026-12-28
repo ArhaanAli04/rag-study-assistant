@@ -19,6 +19,7 @@ from app.core.tracing import Tracer, build_tracer
 from app.db.session import ReadOnlyAutocommitSession
 from app.generation.concept_extractor import ConceptExtractor
 from app.generation.llm_client import LLMClient
+from app.generation.passage_reranker import GeminiPassageReranker
 from app.generation.prompt_specs import PROMPT_SPECS
 from app.generation.topic_classifier import TopicClassifier
 from app.ingestion.upload_storage import FileStorage, LocalFileStorage, S3FileStorage
@@ -105,6 +106,7 @@ def build_services() -> Services:
     embedding_service = EmbeddingService(gemini_client, texts_per_minute=EMBED_TEXTS_PER_MINUTE)
     # The chat path gets one attempt (Day 16): see QUERY_MAX_ATTEMPTS.
     query_embedding_service = EmbeddingService(gemini_client, max_attempts=QUERY_MAX_ATTEMPTS)
+    generation_model = settings.GEMINI_GENERATION_MODEL
     retrieval_service = RetrievalService(
         embedding_service=query_embedding_service,
         chunk_search=PgChunkSearch(ReadOnlyAutocommitSession, tracer=tracer),
@@ -112,8 +114,10 @@ def build_services() -> Services:
         web_cache=WebCache(redis_client),
         web_search_enabled=settings.WEB_SEARCH_ENABLED,
         tracer=tracer,
+        reranker=(
+            GeminiPassageReranker(gemini_client, generation_model, prompts=prompts) if settings.RERANK_ENABLED else None
+        ),
     )
-    generation_model = settings.GEMINI_GENERATION_MODEL
     llm_client = LLMClient(gemini_client, generation_model, prompts=prompts)
     semantic_cache = SemanticCache(redis_client=semantic_cache_redis_client, tracer=tracer)
 

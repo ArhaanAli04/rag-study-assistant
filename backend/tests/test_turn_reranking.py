@@ -9,7 +9,7 @@ from google.genai import errors as genai_errors
 from app.db.scope import DocumentScope
 from app.generation.passage_reranker import GeminiPassageReranker
 from app.retrieval import confidence as conf
-from app.retrieval.context_assembly import AssembledContext, assemble_context
+from app.retrieval.context_assembly import CHAT_TOP_K, RERANK_TOP_K, AssembledContext, assemble_context
 from app.retrieval.context_compressor import SimpleContextCompressor
 from app.retrieval.pg_chunk_search import Candidates
 from app.retrieval.query_decomposer import QueryDecomposer
@@ -145,11 +145,22 @@ def test_an_unsplit_question_is_ranked_over_its_own_pool_in_fusion_order() -> No
 
 
 @pytest.mark.parametrize("question", [WHOLE, SPLIT])
-def test_without_a_reranker_nothing_is_merged(question: str) -> None:
-    context = _turn(_service(range(0, 5), range(100, 105)), question, top_k=5)
+def test_without_a_reranker_each_sub_query_serves_the_five_of_its_own_pool(
+    question: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The chat as adopted on Day 28: what hybrid_retrieve alone serves, never the merged pool.
+    service = _service(range(0, 20), range(100, 120))
+    served: List[Any] = []
+
+    def spy(top_results: Any, all_results: Any, max_parents: int) -> List[Dict[str, Any]]:
+        served.append((_ids(top_results), len(all_results)))
+        return []
+
+    monkeypatch.setattr(service, "expand_to_parent_context", spy)
+    context = _turn(service, question, top_k=CHAT_TOP_K)
 
     assert context.ranking is None
-    assert len(context.chunks) == (5 if question == WHOLE else 6)  # five per sub-query, compressed to six
+    assert served == [([*range(RERANK_TOP_K)], 20), ([*range(100, 100 + RERANK_TOP_K)], 20)][: len(context.sub_queries)]
 
 
 @pytest.mark.parametrize("reply,seconds,failure", [

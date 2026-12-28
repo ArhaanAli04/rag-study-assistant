@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     # (`$env:TAVILY_API_KEY = ""` deletes it), so "no key" fell back to .env's real one and a "web
     # off" run made 21 live Tavily searches. false = no web client call anywhere in retrieval.
     WEB_SEARCH_ENABLED: bool = True
+    # The Gemini reranker (R1, Day 28), one call before each chat answer. Off: on the free tier only 40 of 101
+    # turns were reranked within its 2.5 s. docs/briefs/day28.md lists what must happen before it goes on.
+    RERANK_ENABLED: bool = False
 
     JWT_SECRET_KEY: SecretStr
     JWT_ALGORITHM: str = "HS256"

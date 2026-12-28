@@ -59,3 +59,16 @@ a fixed golden set. Some helped a lot; one barely mattered.
   - [ ] Code card: semantic_cache.normalize_question with "C" vs "C#"
 - Lesson / quote: the first version of the gate scored a perfect 1.000 and let a real old bug straight through; a test you haven't tried to break doesn't tell you much.
 - Concept source: docs/briefs/day27.md#the-concept
+
+### Day 28 — 2026-12-27 … 2026-12-28 — A real reranker, built, measured and switched off (R1)
+- Takeaway: I built a step where a small model re-sorts the search results before the answer. It clearly improved the order, but on the free tier it was too slow to rely on, so it ships switched off and the assistant got the cheap half of the gain: it now looks at 20 candidates instead of 5.
+- Numbers: 55 answerable questions, MRR@5 0.808 → 0.902 with up to 4 s per call (and a second try for some questions, so close to "unlimited time"); 0.868 under a real 2.5 s limit, with only 40 of 101 turns (40%) reranked in time (29 of 61 on this set). Failures: 52 timeouts, 9 × 503; p50 2.40 s, p95 2.71 s, max 3.09 s per turn. Needed: 80% in time. What shipped (pool of 20, no model): Hit@5 0.909 → 0.927, Recall@5 0.897 → 0.921, MRR@5 0.808 → 0.796.
+- Capture now (only what depends on today's app state and can't be recreated later):
+  - [ ] nothing today
+- Make when writing the post (recreatable any time from git, the brief or this log):
+  - [ ] Table card: today / pool of 20 / reranked with time / reranked in 2.5 s
+  - [ ] Chart: seconds per rerank call against the 2.5 s line (needs the local results JSON; the .md reports hold p50 / p95 / max)
+  - [ ] Card: the adoption rules, written before measuring, with pass / fail
+  - [ ] Diagram: sub-queries → merged pool of 20 → one call → five passages, with the fallback arrow
+- Lesson / quote: dropped because free-tier Gemini timeouts made the 2.5 s limit unreachable, not because reranking doesn't work. And the first latency figure was too kind: second tries later in the same run hid 9 of 17 failed first tries.
+- Concept source: docs/briefs/day28.md#the-concept

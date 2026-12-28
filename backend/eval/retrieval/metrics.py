@@ -56,6 +56,14 @@ def ndcg_at_k(ranked: Sequence[PageKey], relevant: Set[PageKey], k: int) -> floa
     return _dcg(gains(ranked, relevant)[:k]) / ideal
 
 
+def sign_test(wins: int, losses: int) -> float:
+    """Two-sided p: how likely a split at least this uneven is if neither side is better. Ties say nothing."""
+    n = wins + losses
+    if n == 0:
+        return 1.0
+    return min(1.0, 2 * sum(math.comb(n, k) for k in range(min(wins, losses) + 1)) / 2**n)
+
+
 def bootstrap_ci(
     values: Sequence[float], resamples: int = 2000, alpha: float = 0.05, seed: int = 0
 ) -> Tuple[float, float]:

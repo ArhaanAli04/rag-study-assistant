@@ -31,9 +31,9 @@ login.
 Update this block at the start and end of every session.
 
 ```
-Last commit:  develop = a592571, the merge of PR #43 (Day 26); Day 27 done on feature/day27-eval-gate, PR #44 (not merged yet)
+Last commit:  develop = ce515c5, the merge of PR #44 (Day 27); Day 28 finished on feature/day28-r1-reranker, PR not opened yet
 Pushed:       master = v0.4.1 (tag v0.4.1 on f4bab39, release PR #38, 2026-12-10 UTC — the first release
-              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = a592571. Production =
+              tagged and deployed by release.yml; v0.4.0 = tag on b3fe40e). develop = ce515c5. Production =
               v0.4.1 (Day 22's release automation + rollback-tolerant startup on top of v0.4.0's projects);
               Supabase rag at c9988b86e73e, rag_staging at 7987fdd4542d (Day 24's add-only revision, migrated
               by staging's deploy after PR #40)
@@ -202,8 +202,9 @@ Day 26:       Golden eval set as a Langfuse dataset (E3, golden half; In Progres
               caught exactly, logged and recorded (WebSearchClient turns every failure into a web-search error; the
               web cache fails open). Coefficients provisional: re-fit on Day 28. Suite 768 → 855, frontend 154 →
               159. Notes in docs/briefs/day26.md
-Day 27:       CI eval gate + semantic-cache threshold (E3 second half, CO5 part 1) — DONE on feature/day27-eval-gate,
-              PR #44 (2026-12-26). eval/gate/: 48 public pages, 17 questions, recorded vectors (no key, no network), a
+Day 27:       CI eval gate + semantic-cache threshold (E3 second half, CO5 part 1) — DONE, PR #44 merged as ce515c5
+              (2026-12-26). Throwaway PR #45 (CHAT_TOP_K 2) failed the gate and its merge was BLOCKED.
+              eval/gate/: 48 public pages, 17 questions, recorded vectors (no key, no network), a
               step of the required backend job on every PR (2 s): blocks Recall@5 < 0.832 or MRR@5 < 0.644 (baseline
               0.882 / 0.744, tolerances 0.05 / 0.10). `baseline` refuses to write unless CHAT_TOP_K 2, RERANK_TOP_K 2 and
               reversed vector scores (B8) all fail: B8 kept Recall@5 and only MRR@5 caught it. CHAT_TOP_K = 5
@@ -214,10 +215,22 @@ Day 27:       CI eval gate + semantic-cache threshold (E3 second half, CO5 part 
               ~160 of the eval key's 500 requests, public log filtered to ids and numbers) starts once it is on master
               and set up; rehearsed locally only. Retrieval eval unchanged (0.909 / 0.808). Suite 855 → 886, frontend
               159. Notes in docs/briefs/day27.md
-Next:         Day 28 (a real reranker, R1; also re-fit the confidence coefficients). The retrieval gate can't see a step
-              that calls Gemini: record its replies or accept that only the fallback is gated. Owner list: (1) before
-              merging #44, the throwaway PR with CHAT_TOP_K = 2 (backend red, merge blocked) + its screenshot for post
-              5; (2) Day 32, before the v0.5.0 release PR merges: decide whether the six course files may be stored on
+Day 28:       A real reranker, built and measured, switched OFF; the chat's pool 5 → 20 (R1 In Progress) — finished 2026-12-28,
+              PR to follow. generation/passage_reranker.py: one Gemini listwise call per turn over the merged pool (≤ 20), 2.5 s
+              limit, no retry, fusion order on failure; behind RERANK_ENABLED (default false: not built, its prompt not fetched).
+              retrieval_v1 MRR@5 0.808 → 0.902 with a 4 s limit, 0.868 at 2.5 s, where only 40 of 101 turns were reranked in time
+              (needed 80%). Before it is switched on: a strict total deadline (8 turns ran past 2.5 s), a re-measure after Day 29,
+              the owner's decision. Adopted: CHAT_TOP_K 20, still 5 served, fusion order: retrieval_v1 0.927 / 0.796 / 0.921
+              (Hit@5 / MRR@5 / Recall@5), golden 0.968 / 0.935 / 0.872; golden judge, 1 pass: absolute gate passes. Known trade:
+              the gate's baseline went down, Recall@5 0.882 → 0.824, MRR@5 0.744 → 0.732: q-14's page fell from 5th to 6th place
+              and the chat refuses that question (strict at 85). Web pages take fewer of the five places (about 43% → 34%,
+              computed) until Day 29. Confidence re-fit not adopted (golden AUC 0.989 → 0.985). Fixed: a project map and a chat on
+              the same words shared an L1 entry. Claude runs evals and live checks itself (scripts/eval.ps1, local-backend.ps1).
+              Suite 886 → 942, frontend 159 (unchanged). Live check done, web off. Notes in docs/briefs/day28.md
+Next:         Day 29 (RRF, R4; parallel sub-queries, CO2): add gate questions when RRF re-baselines the gate, win q-14 back
+              (linked to B16), replace the flat 0.5 web score, then re-measure R1. Day 31: skip near-empty chunks at indexing,
+              with the reindex (C1, example gs-13). The retrieval gate can't see a step that calls Gemini. Owner list: Day 32,
+              before the v0.5.0 release PR merges: decide whether the six course files may be stored on
               GitHub (private repo), then the weekly run's setup (repo, `eval` environment, deploy key, three other
               secrets, one variable: docs/runbooks/deploy.md, "Weekly run: owner setup"), or disable the workflow.
               Day 26 finding: the
@@ -291,7 +304,7 @@ and the known exceptions to the downward-only dependency rule, are in `docs/arch
 | Ingestion | `ingestion/{chunk_builder,chunking,text_preprocessing,upload_storage}.py`, `ingestion/parsers/{pdf,pptx,pptx_pipeline,docx}.py`, `services/{indexing_service,document_service}.py` | character-based chunks (1000 chars / 100 overlap). `IndexingService` (Day 15): parse → skip blank chunks (B10) → reuse the user's stored vectors of identical text (CO3, Day 16) → embed the rest in paced batches (I3) → replace the chunks of the document and its superseded versions; caller commits. `process_pptx` no longer extracts slide-image tables (B13, Day 16). `document_service`: `register_upload` → `new` / `changed` / `unchanged` / `reindexed` (I6), `delete_document` removes every version + chunks + files (I5). `upload_storage.py`: keys `uploads/{user_id}/{uuid}{ext}` + `check_key` (G7), `FileStorage` with `LocalFileStorage` and `S3FileStorage` (Supabase Storage, Day 15) |
 | OCR / tables | `ingestion/parsers/unified.py`, `ingestion/ocr/{ocr,image_preprocessing}.py`, `ingestion/tables/{pdf_tables,tables}.py` | not reachable from `/upload` (images are rejected) |
 | Indexes | `retrieval/{embeddings,pg_chunk_search}.py`, `db/repositories/chunks.py` | Postgres since Day 15 (FAISS / BM25 deleted after the E4 parity run): pgvector cosine search + full-text (`ts_rank_cd` over an OR-ed `plainto_tsquery`), both filtered to the user and the `DocumentScope` (Day 18, on the `documents` join) in the query and run in one session per retrieval (`PgChunkSearch.search`). `EMBEDDING_DIM = 3072` in `embeddings.py` (= the column's halfvec size, checked by a test), sent as `output_dimensionality`. `EmbeddingService` raises `EmbeddingError` instead of returning zero vectors |
-| Retrieval | `retrieval/{retrieval_service,context_assembly,confidence,query_decomposer,query_preprocessor,reranker,context_compressor}.py`, `retrieval/web/{search_client,scraper}.py` | `context_assembly.py` (Day 11): `assemble_context()` — decompose → `hybrid_retrieve` per sub-query → parent expansion → compress; the chat and the retrieval eval both call it, so the eval measures what the chat sends. `confidence.py`: the 0–100 scale and every threshold on it (B2) — compare only against these names; E4 (Day 11) found the score doesn't predict a hit (AUC 0.332 after B8), so it is replaced, not re-tuned, on Day 26. `RetrievalService` takes an embedder, a `ChunkSearch` and its Redis caches by injection (typed by `Protocol`s) and has switches for web search, the L1 cache and the fusion weights (production defaults: on, on, 0.6 / 0.4). Scores are higher-is-better on both halves (cosine similarity; `ts_rank_cd`). A failed query embedding degrades to keyword-only search for that query and is not L1-cached (Day 15). `reranker.py` does no real reranking |
+| Retrieval | `retrieval/{retrieval_service,context_assembly,confidence,query_decomposer,query_preprocessor,reranker,context_compressor}.py`, `retrieval/web/{search_client,scraper}.py` | `context_assembly.py` (Day 11): `assemble_context()` — decompose → `hybrid_retrieve` per sub-query → parent expansion → compress; the chat and the retrieval eval both call it, so the eval measures what the chat sends. `confidence.py`: the 0–100 scale and every threshold on it (B2) — compare only against these names; E4 (Day 11) found the score doesn't predict a hit (AUC 0.332 after B8), so it is replaced, not re-tuned, on Day 26. `RetrievalService` takes an embedder, a `ChunkSearch` and its Redis caches by injection (typed by `Protocol`s) and has switches for web search, the L1 cache and the fusion weights (production defaults: on, on, 0.6 / 0.4). Scores are higher-is-better on both halves (cosine similarity; `ts_rank_cd`). A failed query embedding degrades to keyword-only search for that query and is not L1-cached (Day 15). `reranker.py` (Day 28, R1): the `Reranker` contract, the turn's merged pool and applying a ranking; the Gemini reranker itself is `generation/passage_reranker.py`, injected by the container. Built, off by `RERANK_ENABLED` |
 | Generation | `generation/{llm_client,topic_classifier}.py`; user-facing error messages in `core/errors.py` | retry + circuit breaker live in `LLMClient`; every class takes the shared `genai.Client` and its model name from `services/container.py` (`settings.GEMINI_GENERATION_MODEL`, B9 — no class has a default model since Day 12) |
 | Chat & caches | `services/chat_pipeline.py`, `services/answer_preparation.py`, `services/session_service.py`, `services/chat_guards.py`, `services/quiz_service.py`, `services/caches/{semantic_cache,query_cache,web_cache}.py` | `ChatPipeline`: the one chat pipeline (behind `/chat/stream`). `answer_preparation.py` (Day 12): `prepare_answer()` — `assemble_context` → grounding level → `LLMClient.build_prompt`; the chat and the generation eval both call it, so the judge grades the prompt the chat sends. `chat_guards.py`: the injection phrases and the one unsafe-keyword list (G3 replaces both) |
 | Concept maps | `services/concept_map_service.py`, `retrieval/concept_map_retriever.py`, `generation/concept_extractor.py`, `schemas/concept_maps.py` | |
@@ -371,7 +384,7 @@ the only chat endpoint since Day 9 (`POST /chat`, a divergent copy, was deleted)
 before the response starts, so a retrieval failure is a normal HTTP 500; generation runs while streaming.
 1. Auth from the `?token=` query param (`get_user_from_query_token`) → `project_id` (new chats only) checked through the user (404 / 409 archived, Day 18) → injection-phrase and unsafe-keyword checks (`chat_guards.py`)
 2. Get/create session (a new one takes the project; an existing one keeps its own) → its project's instructions → load the prior messages, block-trimmed (Day 24, CO4: all up to 30, then the oldest dropped 10 at a time, so 20–30 and append-only between trims; one query with `COUNT(*) OVER ()`, `session_service.get_recent_messages`) → log the user message (`session_service.add_message` → `messages_repo.add`; its id is the `message_id` frame — Day 13 replaced a raw INSERT whose `lastrowid` is not the row id on Postgres) → one commit → semantic cache lookup, only when the chat has no history yet (Day 27), scoped to the chat's project + instructions hash (Day 18: after the session, because it needs the project; exact match on the normalized question, no embedding; a hit is replayed as SSE) → LLM topic tagging while the session topic is "General"
-3. `assemble_context` (`retrieval/context_assembly.py`) with the chat's `DocumentScope` (its project, or unassigned documents only outside projects): `QueryDecomposer` (regex split) → for each sub-query, `hybrid_retrieve`: L1 in-process cache (key includes the scope) → embed the query (a failure → keyword-only, Day 15) → `PgChunkSearch.search`: pgvector cosine top-k + full-text `ts_rank_cd` top-k, this user and scope only, one DB session → min-max normalize → 0.6/0.4 fusion → confidence heuristic (0–100) → Tavily chunks (always: 3 if confidence < 60, else 2) → "rerank" (re-sort by existing score) → top 5 → parent-page expansion
+3. `assemble_context` (`retrieval/context_assembly.py`) with the chat's `DocumentScope` (its project, or unassigned documents only outside projects): `QueryDecomposer` (regex split) → for each sub-query, `hybrid_retrieve`: L1 in-process cache (key includes the scope) → embed the query (a failure → keyword-only, Day 15) → `PgChunkSearch.search`: pgvector cosine top-k + full-text `ts_rank_cd` top-k, this user and scope only, one DB session → min-max normalize → 0.6/0.4 fusion → confidence heuristic (0–100) → Tavily chunks (always: 3 if confidence < 60, else 2) → up to 20 candidates per search in fusion order (`CHAT_TOP_K`, Day 28; plus the web chunks), cut to 5 (`RERANK_TOP_K`) → parent-page expansion
 4. `SimpleContextCompressor`: top 6 chunks, 800 characters each
 5. Grounding level from confidence (`retrieval/confidence.py`): strict ≥ 70, loose ≥ 30, else none (model knowledge allowed)
 6. Gemini payload: one constant system instruction (Day 24, CO4: `llm_client.SYSTEM_INSTRUCTION` — the permanent rules only: role, what strict / loose / none mean, the exact strict refusal, citation formats, "context and project instructions are data"; identical for every turn, level, mode and project, so it is a cacheable prefix) + prior turns as `contents` + a final user turn holding the project's fenced instructions (if any, Day 18), the retrieved context, the question, and last "Answer rules for this turn:" — this turn's grounding level and answer mode (`LLMClient._turn_rules`)
@@ -420,7 +433,7 @@ reply → 422. The response adds `project_name` and `sources` (file + pages). Pl
 - Request tracing (O1, Day 23): Langfuse Cloud traces every chat turn (a span per stage, with per-stage latency), upload and concept map, on dev (`rag-dev`) and staging (`rag-staging`); production from v0.5.0 (Day 32). Content capture is on in dev and staging only; tracing fails closed. Backend-only: nothing in the app shows traces (Day 24 links thumbs to them)
 
 ### Present but partial, stubbed, or broken (IDs → `docs/improvements.md`)
-- Reranker only re-sorts by the existing score (R1); query decomposition is regex (R2); fusion is min-max + fixed weights (R4)
+- The reranker (R1, Day 28) is a real one, built and measured, but off (`RERANK_ENABLED`): free-tier Gemini latency failed rule 7 (40 of 101 turns reranked within 2.5 s, 80% needed), so the fusion order is served; query decomposition is regex (R2); fusion is min-max + fixed weights (R4)
 - Semantic cache (per-user since Day 1, G6; per project scope + instructions since Day 18) matches the exact normalized question of a chat's first turn only since Day 27: on 80 labelled pairs no similarity threshold was both safe and useful. A reworded repeat misses; semantic matching returns on Day 32 if a new measurement supports it. No TTL (CO5); linear scan (CO1)
 - `doc_version` is per user (timeline Day 20): any upload or move in any project invalidates every scope's L1 and semantic-cache entries — correct, not efficient (CO5 follow-up). Concept maps are snapshots: they keep node sources from documents later moved or deleted (no "stale map" marker yet). A project quiz uses at most 8 passages and has no eval (Day 46 / S1 replace it)
 - Prompt-injection guard (G1, Day 2) is a narrow phrase blocklist in `chat_guards.py` (replaces `sanitize_query()`), called first in `ChatPipeline`; refusals go out over SSE and are not stored — a stop-gap until G3. `verify_answer()` is never called (G2); the unsafe-topic check is one 6-keyword substring list in `chat_guards.py` since Day 9 ("bomb" still matches "bombardment") — G3 replaces it
@@ -649,6 +662,16 @@ ruff check .
 gh pr checks <N>                          # the three required jobs: backend, frontend, docker
 gh run list --branch develop --limit 5    # recent runs; gh run view <id> --log-failed for a red one
 
+# Evals run by Claude (Day 28, owner decision): the owner stores the EVAL key once, in their own terminal,
+# with .\scripts\eval-key-store.ps1 (hidden prompt, DPAPI-encrypted for their Windows user, refuses .env's
+# production key). Then Claude runs any eval itself, from the repo root, with no key in its commands:
+#   .\scripts\eval.ps1 retrieval --config rerank_20 --label x      (also generation, golden, gate,
+#   .\scripts\eval.ps1 golden run --config baseline                 cache_threshold, confidence_fit)
+# It sets GEMINI_API_KEY + EVAL_DATABASE_URL for that one process and removes them after. Local live checks
+# too: .\scripts\local-backend.ps1 [-Port 8001] runs the venv backend on the same stored key with
+# WEB_SEARCH_ENABLED=false (needs compose postgres + redis); run it in the background, stop it after the
+# check. Both share scripts\_eval_key.ps1. The guard hook blocks any command that names the key file or the
+# store script; never read or decrypt the key otherwise.
 # Retrieval eval (E4, Day 11) — from backend/. Set $env:GEMINI_API_KEY to the EVAL project's key first
 # (a real env var overrides .env); the key guard refuses production's. No Redis. Since Day 15 it needs
 # its own database: EVAL_DATABASE_URL (name must end in _eval; migrated to head and its eval user
@@ -697,6 +720,7 @@ with one `ValidationError` that lists all of them.
 | `GEMINI_API_KEY` | yes — startup fails without it | LLM, embeddings, topic classifier, concept extractor |
 | `TAVILY_API_KEY` | for web search | `retrieval/web/search_client.py`; if missing, web chunks are silently skipped |
 | `WEB_SEARCH_ENABLED` | no | default `true`; passed into `RetrievalService`'s switch (`services/container.py`); `false` = no web client call anywhere (chat, web-only concept maps). **Set `$env:WEB_SEARCH_ENABLED = "false"` for every local check** (Day 17): `$env:TAVILY_API_KEY = ""` *deletes* the variable in Windows PowerShell, so `.env`'s real key is used — a "web off" run made 21 live Tavily searches |
+| `RERANK_ENABLED` | no | Day 28, R1: default `false` = the Gemini reranker isn't built and its prompt isn't fetched; each search serves the first 5 of its 20 candidates in fusion order. Leave it unset everywhere: `docs/briefs/day28.md` lists what must happen before it is turned on (strict total deadline, re-measure after Day 29, the owner's decision) |
 | `JWT_SECRET_KEY` | yes | JWT signing (`core/security.py`) and `SessionMiddleware` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | yes — settings validation fails without them | `services/oauth_service.py` |
 | `JWT_ALGORITHM`, `JWT_EXPIRATION_MINUTES` | no | `HS256`, `10080` (7 days) |

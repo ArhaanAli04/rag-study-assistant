@@ -84,7 +84,7 @@ def test_a_dry_run_reports_each_prompt_and_creates_nothing(
     assert "chat-answer: unchanged (production v1 is the repo copy)" in output
     assert "quiz: differs from production v2" in output
     assert "topic-classifier: missing (no production version)" in output
-    assert "Dry run: 4 to push, 1 unchanged. Run with --apply to push them." in output
+    assert f"Dry run: {len(PROMPT_SPECS) - 1} to push, 1 unchanged. Run with --apply to push them." in output
     assert set(client.fetch_labels) == {"production"}
 
 

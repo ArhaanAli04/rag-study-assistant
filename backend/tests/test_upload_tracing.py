@@ -98,7 +98,7 @@ def test_a_documents_only_concept_map_trace_nests_retrieval_and_counts_the_extra
 
     assert root.name == "concept_map"
     under_root = set(names_under(spans, root))
-    assert {"l1_cache", "embed_query", "vector_search", "keyword_search", "fusion", "rerank", "extract_concepts"} <= under_root
+    assert {"l1_cache", "embed_query", "vector_search", "keyword_search", "fusion", "extract_concepts"} <= under_root
     assert "web_search" not in under_root  # documents only
     extract = next(s for s in spans if s.name == "extract_concepts")
     assert extract.attributes["langfuse.observation.type"] == "generation"

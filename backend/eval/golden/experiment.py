@@ -32,7 +32,6 @@ from eval.golden.runner import (
     judged_question,
     log_item,
 )
-from eval.retrieval.configs import SERVED_TOP_K
 from eval.retrieval.generate_questions import DailyQuotaExhausted
 
 logger = logging.getLogger("eval.golden")
@@ -162,11 +161,13 @@ def run_experiment(
 # ---------- plan: what a run would cost, before it runs ----------
 
 # Observations per item, counted on the Day 26 spike's trace and the spans this module adds:
-# experiment-item-run, experiment-item-task, served_retrieval + its 6 retrieval spans, answer, decomposition,
-# compression, judge, experiment-item-evaluation + its evaluator span; 8 per sub-query (retrieve, its 6
-# spans, parent_expansion); 3 judge spans per pass; 1 eval_generation per uncached answer.
-FIXED_OBSERVATIONS = 15
-PER_SUB_QUERY = 8
+# experiment-item-run, experiment-item-task, served_retrieval + its 5 retrieval spans, answer, decomposition,
+# compression, judge, experiment-item-evaluation + its evaluator span; 6 per sub-query (retrieve, its 5
+# spans); parent_expansion per sub-query, or one rerank + one parent_expansion per turn with a reranker
+# (Day 28); 3 judge spans per pass; 1 eval_generation per uncached answer.
+FIXED_OBSERVATIONS = 14
+PER_SUB_QUERY = 6
+RERANKED_TURN = 2
 PER_JUDGE_PASS = 3
 
 
@@ -202,7 +203,7 @@ def plan(ctx: GoldenContext, items: Sequence[GoldenItem]) -> Plan:
     for item in items:
         prepared = prepare_answer(
             ctx.eval.retrieval_service, QueryDecomposer(), SimpleContextCompressor(), ctx.eval.llm_client,
-            query=item.question, user_id=ctx.eval.user_id, doc_version=0, top_k=SERVED_TOP_K,
+            query=item.question, user_id=ctx.eval.user_id, doc_version=0, top_k=ctx.eval.top_k,
             mode=item.mode, recent_messages=item.recent_messages(), scope=ctx.corpus.scope(item.scope),
             project_instructions=None,
         )
@@ -215,8 +216,10 @@ def plan(ctx: GoldenContext, items: Sequence[GoldenItem]) -> Plan:
                 material=faithfulness_material(item, prepared.context.chunks), question=judged_question(item),
                 points=item.expected_points, answer=answer, replicas=ctx.eval.replicas,
             )
+        parts = len(prepared.context.sub_queries)
         result.observations += (
-            FIXED_OBSERVATIONS + PER_SUB_QUERY * len(prepared.context.sub_queries) + per_answer_judges
+            FIXED_OBSERVATIONS + PER_SUB_QUERY * parts + per_answer_judges
+            + (RERANKED_TURN if prepared.context.ranking is not None else parts)
             + (1 if answer is None else 0)
         )
         result.scores += _planned_scores(item)

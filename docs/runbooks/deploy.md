@@ -275,7 +275,8 @@ Check the keys of the environment you're in, without printing them:
 
 ## Prompts (Langfuse prompt management, Day 25)
 
-Five managed prompts: `chat-answer` (the system instruction, with the grounding directives, answer modes
+Five managed prompts in use, plus `passage-reranker`, which the app neither uses nor fetches while
+`RERANK_ENABLED` is false (a sync lists it as "to push"; pushing it does no harm): `chat-answer` (the system instruction, with the grounding directives, answer modes
 and closing line in its config), `topic-classifier`, `concept-extractor`, `quiz`, `quiz-project-rules`.
 Every service reads the version labelled `production` in its own project (`LANGFUSE_PROMPT_LABEL`, default
 `production`; no deployed service sets it). Fetches run in the background, never on a request; a prompt is

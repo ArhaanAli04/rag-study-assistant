@@ -1,6 +1,6 @@
 """E4 needs retrieval with web search and the L1 cache off, and with chosen fusion weights; the
 defaults must stay what production has always run."""
-from typing import Any
+from typing import Any, List
 
 import pytest
 
@@ -16,6 +16,8 @@ from tests.fakes import FakeChunkSearch, FakeEmbedder, FakeRedis
 
 QUERY = "explain photosynthesis chlorophyll"
 ALL = DocumentScope.all()
+# What a plain hybrid_retrieve(top_k=5) asks for, as the L1 key records it.
+ASKED: Any = {"top_k": 5, "rerank_top_k": 5}
 TEXT = "Photosynthesis uses chlorophyll to turn light into chemical energy."
 
 
@@ -79,7 +81,7 @@ def test_include_web_is_part_of_the_l1_key() -> None:
 
     assert "from_l1_cache" not in documents_only  # a with-web result is never replayed as documents-only
     assert chunk_search.searches == 2
-    assert service.l1_cache_lookup("1", QUERY, 0, ALL, include_web=False) is not None
+    assert service.l1_cache_lookup("1", QUERY, 0, ALL, include_web=False, **ASKED) is not None
 
 
 def test_l1_cache_off_recomputes_a_repeated_query() -> None:
@@ -91,7 +93,7 @@ def test_l1_cache_off_recomputes_a_repeated_query() -> None:
 
     assert chunk_search.searches == 2
     assert "from_l1_cache" not in second
-    assert service.l1_cache_lookup("1", QUERY, 0, ALL) is None
+    assert service.l1_cache_lookup("1", QUERY, 0, ALL, **ASKED) is None
     assert first["results"] == second["results"]
 
 
@@ -146,7 +148,7 @@ def test_a_failed_query_embedding_degrades_to_keyword_only_and_is_not_cached() -
 
     assert chunk_search.embeddings == [None]  # the vector half is skipped, not searched with zeros
     assert [r["metadata"]["chunk_index"] for r in result["results"]] == [7]
-    assert service.l1_cache_lookup("1", QUERY, 0, ALL) is None
+    assert service.l1_cache_lookup("1", QUERY, 0, ALL, **ASKED) is None
 
 
 def test_fusion_weights_are_applied() -> None:
@@ -173,3 +175,42 @@ def test_assemble_context_matches_the_retrieval_result() -> None:
     assert context.fallback_used is direct["fallback_used"]
     assert 0 < len(context.chunks) <= SimpleContextCompressor().max_chunks
     assert all(len(c["text"]) <= SimpleContextCompressor().max_chars_per_chunk for c in context.chunks)
+
+
+# --- reranking (R1, Day 28) ------------------------------------------------------------------------
+
+
+def deep_search(count: int = 20) -> FakeChunkSearch:
+    return FakeChunkSearch(vector=[
+        {"score": 0.9 - i * 0.01, "text": f"photosynthesis passage {i}", "metadata": {"file_name": "notes.pdf", "chunk_index": i}}
+        for i in range(count)
+    ])
+
+
+def _retrieve(service: RetrievalService, top_k: int = 20, **kwargs: Any) -> Any:
+    return service.hybrid_retrieve(QUERY, user_id="1", doc_version=0, scope=ALL, top_k=top_k, **kwargs)
+
+
+def test_a_map_and_a_chat_with_the_same_words_do_not_share_an_l1_entry() -> None:
+    # A project concept map (15 results) and a project chat (5) on "LSTM" shared one entry until Day 28.
+    service = _service(deep_search(), web_search_enabled=False)
+
+    assert len(_retrieve(service, top_k=15, rerank_top_k=15)["results"]) == 15
+    chat = _retrieve(service, top_k=5)
+
+    assert "from_l1_cache" not in chat
+    assert len(chat["results"]) == 5
+    assert _retrieve(service, top_k=5)["from_l1_cache"] is True
+
+
+def test_a_weak_match_deep_in_the_pool_does_not_stop_the_extra_web_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    search = deep_search()
+    for i, chunk in enumerate(search.vector):
+        chunk["text"] = "photosynthesis" if i == 15 else "unrelated words"
+    service = _service(search)
+    requested: List[int] = []
+    monkeypatch.setattr(service, "get_web_chunks", lambda query, max_results: requested.append(max_results) or [])
+
+    _retrieve(service)
+
+    assert requested == [3]

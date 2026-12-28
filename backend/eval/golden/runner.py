@@ -54,7 +54,7 @@ from eval.generation.runner import (
 )
 from eval.golden.dataset import GoldenItem
 from eval.retrieval import metrics as retrieval_metrics
-from eval.retrieval.configs import METRIC_K, SERVED_TOP_K
+from eval.retrieval.configs import METRIC_K
 from eval.retrieval.corpus import IndexedCorpus
 from eval.retrieval.generate_questions import DailyQuotaExhausted
 from eval.retrieval.runner import RESULTS_DIR, page_key
@@ -162,7 +162,7 @@ def evaluate_item(ctx: GoldenContext, item: GoldenItem) -> GoldenResult:
     scored = item.scores_retrieval
     with tracer.span("served_retrieval", as_type="retriever", input=tracer.content(item.question)) as span:
         served = service.hybrid_retrieve(
-            item.question, user_id=ctx.eval.user_id, doc_version=0, scope=scope, top_k=SERVED_TOP_K, rerank_top_k=RERANK_TOP_K,
+            item.question, user_id=ctx.eval.user_id, doc_version=0, scope=scope, top_k=ctx.eval.top_k, rerank_top_k=RERANK_TOP_K,
         )
         served_pages = [page_key(r) for r in served["results"]]
         span.update(
@@ -173,7 +173,7 @@ def evaluate_item(ctx: GoldenContext, item: GoldenItem) -> GoldenResult:
     with tracer.span("answer", as_type="chain", input=tracer.content(item.question)) as answer_span:
         prepared = prepare_answer(
             service, QueryDecomposer(), SimpleContextCompressor(), ctx.eval.llm_client,
-            query=item.question, user_id=ctx.eval.user_id, doc_version=0, top_k=SERVED_TOP_K,
+            query=item.question, user_id=ctx.eval.user_id, doc_version=0, top_k=ctx.eval.top_k,
             mode=item.mode, recent_messages=item.recent_messages(), scope=scope, project_instructions=None,
             tracer=tracer,
         )
@@ -194,6 +194,8 @@ def evaluate_item(ctx: GoldenContext, item: GoldenItem) -> GoldenResult:
             **({"level": "ERROR", "status_message": "no answer"} if generation_error else {}),
         )
     chunks = prepared.context.chunks
+    if prepared.context.ranking is not None:  # the reranked five; the pass above is the fusion order
+        served_pages = [page_key(r) for r in prepared.context.ranking.served]
     context_keys = {page_key(c) for c in chunks} | {
         (c["metadata"].get("file_name", ""), c["metadata"].get("parent_page")) for c in chunks
     }
@@ -410,6 +412,7 @@ def finish_run(ctx: GoldenContext, results: List[GoldenResult], complete: bool, 
         "date": datetime.date.today().isoformat(),
         "git": _git_state(),
         "config": ctx.config_name,
+        "top_k": ctx.eval.top_k,
         "generator": {
             "model": ctx.eval.llm_client.model_name, "prompt": _prompt_record(ctx.eval.llm_client.chat_prompt()),
         },
@@ -466,7 +469,7 @@ def render_markdown(run_result: GoldenRun) -> str:
         f"{m['judge']['prompts']['relevance']}, {m['judge']['prompts']['coverage']}), **{replicas} pass"
         f"{'es' if replicas > 1 else ''}** "
         f"({'decision-grade' if gate['decision_grade'] else 'screening only'}). Retrieval config `{m['config']}`, "
-        f"top_k {SERVED_TOP_K}, web off. {len(run_result.results)} of {m['dataset']['items']} items"
+        f"top_k {m.get('top_k', METRIC_K)}, web off. {len(run_result.results)} of {m['dataset']['items']} items"
         f"{'' if m['complete'] else ' — INCOMPLETE (daily quota)'}. Judge API calls this run: {m['judge']['api_calls']}.",
         "",
         "**How to read this.** Hit@5 / Recall@5 / MRR@5 from a served retrieval pass in the item's scope, for items "

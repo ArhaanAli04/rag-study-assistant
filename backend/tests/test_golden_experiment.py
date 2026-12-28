@@ -325,5 +325,5 @@ def test_the_plan_counts_uncached_answers_and_verdicts_without_calling(tmp_path:
     assert (after.answers, after.judge_calls) == (0, 0) and ctx.eval.judge.api_calls == calls
     three = experiment.plan(GoldenContext(replace(ctx.eval, replicas=3), ctx.corpus, "baseline"), [item])
     assert three.judge_calls == 6  # passes 1 and 2 are not cached yet
-    # 15 fixed + 8 for the one sub-query + 3 judge spans; 2 + 3 + 2 + 1 scores; 1 trace.
-    assert (after.observations, after.scores, after.langfuse_units) == (26, 8, 35)
+    # 14 fixed + 7 for the one sub-query + 3 judge spans; 2 + 3 + 2 + 1 scores; 1 trace.
+    assert (after.observations, after.scores, after.langfuse_units) == (24, 8, 33)

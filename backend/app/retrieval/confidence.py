@@ -10,7 +10,7 @@ AUC of 0.267 on the golden set, i.e. it ranked misses above hits; the fit has 0.
 """
 import math
 from dataclasses import asdict, dataclass
-from typing import Dict, Literal, Sequence, Union
+from typing import Any, Dict, Literal, Mapping, Sequence, Tuple, Union
 
 CONFIDENCE_MIN = 0.0
 CONFIDENCE_MAX = 100.0
@@ -104,3 +104,11 @@ def grounding_level(confidence: float) -> GroundingLevel:
     if confidence >= GROUNDING_LOOSE_MIN:
         return "loose"
     return "none"
+
+
+def with_web_pages(document_confidence: float, served: Sequence[Mapping[str, Any]]) -> Tuple[float, bool]:
+    """Decision 9 applied to the chunks that are served: (the turn's confidence, whether web pages set it)."""
+    web_only = document_confidence < GROUNDING_LOOSE_MIN and any(
+        c["metadata"].get("source_type") == "web" for c in served
+    )
+    return (WEB_ONLY_CONFIDENCE if web_only else document_confidence), web_only

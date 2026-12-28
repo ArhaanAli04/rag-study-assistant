@@ -210,6 +210,8 @@ def test_a_dropped_connection_is_retried(tmp_path: Path) -> None:
 # ---------- the runner ----------
 
 class _StubRetrieval:
+    reranker = None
+
     def hybrid_retrieve(self, query: str, **kwargs: Any) -> Dict[str, Any]:
         chunk = _chunk()
         return {"results": [chunk], "all_candidates": [chunk], "confidence": 85.0, "fallback_used": False,

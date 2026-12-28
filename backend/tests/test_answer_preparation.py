@@ -38,6 +38,8 @@ def _chunk() -> Dict[str, Any]:
 class StubRetrieval:
     """Returns one chunk at a fixed confidence; records the sub-queries and scopes it was asked."""
 
+    reranker = None
+
     def __init__(self, confidence: float) -> None:
         self.confidence = confidence
         self.queries: List[str] = []

@@ -190,7 +190,7 @@ New dependencies: **none.**
 
 **Checkpoint 3 — Adopt in the chat (~10 files), only if the rule holds**
 - `context_assembly.py`: `CHAT_TOP_K = 20`, `RERANK_TOP_K` stays 5; `container.py` injects the reranker
-- `concept_map_retriever.py`: `rerank=False` (a map with web results would otherwise trigger it)
+- `concept_map_retriever.py`: nothing to do; since the change below only a chat turn is reranked
 - spans: `rerank` (candidates, kept, order changed, fallback reason) with a child generation holding usage
 - `eval/`: `baseline` = production again; `legacy_confidence.py` deleted (its job ended on Day 26); the gate uses the
   fallback path and gets a new baseline, still refusing one that misses a known break
@@ -233,14 +233,34 @@ New dependencies: **none.**
 - **Order on the next quota day:** `retrieval_v1` and golden re-measure → rule check → stop and report. Judge passes 2–3 and the web
   runs only after adoption.
 
-**How the deadline works.** `assemble_context` gives each turn one `RerankBudget` of 2.5 s and every sub-query's call takes its time
-from it. The HTTP client gives up 0.1 s early, because it overshot by up to 0.13 s; a reply that still comes late is not used. With
-less than 0.8 s left no request is sent (the fastest of 126 replies took 0.81 s). No retry and no threads.
+**Design change before the re-measure (owner, 2026-12-27; the rules stay as written): one rerank call per turn, not per sub-query.**
+12 of 61 `retrieval_v1` questions and 12 of 40 golden ones are split into 2–3 sub-queries. Reranked one after another they would
+have missed rule 7 at the first run's speed even with no failed call (about 67% and 61%).
+- `merge_pools`: the sub-queries' pools become one of at most 20. Each sub-query gives its best remaining chunk in turn; a chunk found
+  twice counts once, with its best score. An unsplit question keeps its whole pool, as before.
+- `rerank_turn`: one call with the student's full question picks the turn's five. Deadline 2.5 s (the HTTP client gives up 0.1 s early,
+  because it overshot by up to 0.13 s; a reply that still comes late is not used), no retry. Past it, or on a 503 or an unreadable
+  reply, the merged pool's fusion order is served.
+- `hybrid_retrieve` never reranks now, so maps, quizzes and `/search` can't trigger it and the L1 cache never holds a model's order.
+- Without a reranker (today's chat, and option C) nothing is merged: the context is assembled exactly as before.
+- **Rule 7 is judged on all 101 turns together;** each set is shown too.
 
-**Known before the re-measure: rule 7 depends mostly on split questions.** 12 of 61 `retrieval_v1` questions and 12 of 40 golden ones
-become 2–3 sub-queries, reranked one after another inside the same 2.5 s. Drawing from the first run's reply times, *even with no
-failed call* about 67% and 61% of turns would be fully reranked; with that run's failure rate, about 46% and 41%. 80% needs
-replies near 1.2 s, which the 3-question smoke run had.
+**Does the cap lose right pages? No** (offline, 0 API calls): 0 of 55 `retrieval_v1` and 0 of 31 golden questions.
+
+| | Recall of the capped pool | Without the cap | No right page in the pool | Fallback order Hit@5 / MRR@5 / Recall@5 |
+|---|---|---|---|---|
+| `retrieval_v1` | 0.964 | 0.964 | g-017, g-038 (as before) | 0.909 / 0.784 / 0.903 |
+| golden | 0.957 | 0.957 | gs-29 (as before) | 0.968 / 0.935 / 0.872 |
+
+**Rule 7 re-estimated** from the first run's 126 successful reply times, of which 79% came within the limit:
+
+| If the re-measure has | Turns reranked in time (90% range) | Chance of ≥ 80% |
+|---|---|---|
+| the first run's failures (36 timeouts, 20 × 503 in 179) | 55% (47–62%) | ~0% |
+| the same timeouts, no 503 | 61% (53–69%) | ~0% |
+| no failed call at all | 79% (72–86%) | about even |
+
+Passing needs Gemini to be clearly faster than on 2026-12-27, not only free of errors.
 
 ## UI integration
 

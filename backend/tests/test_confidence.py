@@ -193,7 +193,7 @@ def test_grounding_thresholds(score: float, level: str) -> None:
 
 def test_l1_cache_is_per_instance() -> None:
     first, second = _service(chunks([0.9])), _service(chunks([0.9]))
-    asked: Any = {"top_k": 5, "rerank_top_k": 5, "reranked": False}
+    asked: Any = {"top_k": 5, "rerank_top_k": 5}
     first.l1_cache_store("1", QUERY, 0, DocumentScope.all(), {"results": []}, **asked)
 
     assert first.l1_cache_lookup("1", QUERY, 0, DocumentScope.all(), **asked) is not None

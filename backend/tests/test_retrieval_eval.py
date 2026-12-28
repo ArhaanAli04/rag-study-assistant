@@ -580,7 +580,7 @@ def test_a_rerank_run_reports_its_cost_and_the_comparison(tmp_path: Path) -> Non
     [before_json, _] = write_results(before, tmp_path / "results")
     after = run(CONFIGS["rerank_20"], corpus, questions, dataset, reranker, json.loads(before_json.read_text(encoding="utf-8")))
 
-    # The served, deep and chat passes ask the same thing, so each question costs one call.
+    # Only the chat turn is reranked, once.
     assert client.calls == len(questions)
     assert before.summary["rerank"] is None and before.questions[0].legacy_confidence is None
     assert after.summary["rerank"]["turns"] == 2
@@ -589,7 +589,7 @@ def test_a_rerank_run_reports_its_cost_and_the_comparison(tmp_path: Path) -> Non
     assert after.summary["comparison"]["against"] == "fusion_20"
     assert after.summary["comparison"]["questions"] == 1
     report = render_markdown(after)
-    assert "2 of 2 chat turns (100%)" in report and "Against `fusion_20`" in report
+    assert "2 of 2 turns (100%)" in report and "Against `fusion_20`" in report
 
     items = [GoldenItem(
         id="gs-1", question=lines[2], type="single", history=(), mode="quick", scope="all", source="written",
@@ -600,8 +600,8 @@ def test_a_rerank_run_reports_its_cost_and_the_comparison(tmp_path: Path) -> Non
         {"meta": {"config": "baseline", "date": "2026-12-24"}, "results": [{"id": "gs-1", **dict.fromkeys(METRICS, 0.0)}]},
     )
     assert client.calls == len(questions)  # the same passages and question: the stored ranking
-    assert golden["summary"]["metrics"]["hit_at_5"] == 1.0
+    assert golden["summary"]["metrics"]["hit_at_5"] == golden["summary"]["metrics"]["pool_recall"] == 1.0
     assert golden["summary"]["comparison"]["metrics"]["hit_at_5"]["wins"] == ["gs-1"]
     golden_report = write_retrieval(golden, tmp_path / "results")[1].read_text(encoding="utf-8")
-    assert "1 of 1 chat turns" in golden_report and lines[2] not in golden_report
+    assert "1 of 1 turns" in golden_report and lines[2] not in golden_report
     embeddings.close()

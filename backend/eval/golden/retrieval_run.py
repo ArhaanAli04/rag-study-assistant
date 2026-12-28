@@ -23,7 +23,7 @@ from eval.retrieval.runner import RESULTS_DIR, _git_state, build_retrieval_servi
 
 logger = logging.getLogger("eval.golden")
 
-METRICS = ("hit_at_5", "mrr_at_5", "recall_at_5")
+METRICS = ("hit_at_5", "mrr_at_5", "recall_at_5", "pool_recall")
 
 
 @dataclass
@@ -34,6 +34,8 @@ class GoldenRetrieval:
     hit_at_5: Optional[float]
     mrr_at_5: Optional[float]
     recall_at_5: Optional[float]
+    pool_recall: Optional[float]  # of the candidates the five were picked from
+    sub_queries: int
     rerank_failure: Optional[str] = None
     rerank_calls: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -47,16 +49,18 @@ def run_retrieval(
     rows: List[GoldenRetrieval] = []
     for number, item in enumerate(items, start=1):
         scope = corpus.scope(item.scope)
-        served = service.hybrid_retrieve(
-            item.question, corpus.user_id, doc_version=0, scope=scope, top_k=config.top_k, rerank_top_k=RERANK_TOP_K,
-        )
-        if reranker is not None:
-            reranker.take_calls()  # not part of the chat turn, which is the assemble_context below
-        assemble_context(
+        context = assemble_context(
             service, QueryDecomposer(), SimpleContextCompressor(),
             query=item.question, user_id=corpus.user_id, doc_version=0, top_k=config.top_k, scope=scope,
         )
-        pages = [page_key(r) for r in served["results"]]
+        if context.ranking is not None:
+            results, pool = context.ranking.served, context.ranking.pool
+        else:
+            served = service.hybrid_retrieve(
+                item.question, corpus.user_id, doc_version=0, scope=scope, top_k=config.top_k, rerank_top_k=RERANK_TOP_K,
+            )
+            results, pool = served["results"], served["all_candidates"]
+        pages, pool_pages = [page_key(r) for r in results], [page_key(c) for c in pool]
         relevant = item.relevant_keys
         scored = item.scores_retrieval
         rows.append(GoldenRetrieval(
@@ -64,7 +68,9 @@ def run_retrieval(
             hit_at_5=metrics.hit_at_k(pages, relevant, METRIC_K) if scored else None,
             mrr_at_5=metrics.reciprocal_rank(pages, relevant, METRIC_K) if scored else None,
             recall_at_5=metrics.recall_at_k(pages, relevant, METRIC_K) if scored else None,
-            rerank_failure=served["rerank"]["failure"],
+            pool_recall=metrics.recall_at_k(pool_pages, relevant, len(pool_pages)) if scored else None,
+            sub_queries=len(context.sub_queries),
+            rerank_failure=context.ranking.failure if context.ranking is not None else None,
             rerank_calls=[asdict(c) for c in reranker.take_calls()] if reranker is not None else [],
         ))
         logger.info("[%d/%d] %s  hit@5=%s", number, len(items), item.id, rows[-1].hit_at_5)
@@ -73,7 +79,7 @@ def run_retrieval(
     summary: Dict[str, Any] = {
         "scored": len(scored_rows),
         "metrics": {m: fmean(getattr(r, m) for r in scored_rows) for m in METRICS} if scored_rows else {},
-        "rerank": rerank_summary(rows, reranker.attempts if reranker is not None else ()),
+        "rerank": rerank_summary(rows),
     }
     if against is not None:
         meta = against["meta"]
@@ -98,7 +104,7 @@ def render(payload: Dict[str, Any]) -> str:
         f"Dataset `{m['dataset']['path']}` ({m['dataset']['items']} items, sha256 `{m['dataset']['sha256'][:12]}`), commit "
         f"`{m['git']['commit']}`{' (app/ or eval/ had uncommitted changes)' if m['git']['dirty'] else ''}, pool of {m['top_k']}, "
         "web off. No answers, no judge.", "",
-        f"| Scored items | Hit@5 | MRR@5 | Recall@5 |\n|---|---|---|---|\n| {s['scored']} | "
+        f"| Scored items | Hit@5 | MRR@5 | Recall@5 | Recall of the pool |\n|---|---|---|---|---|\n| {s['scored']} | "
         + " | ".join(f"{s['metrics'][name]:.3f}" if s["metrics"] else "–" for name in METRICS) + " |", "",
     ]
     if s.get("comparison"):

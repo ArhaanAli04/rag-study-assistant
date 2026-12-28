@@ -12,7 +12,7 @@ from google.genai import errors as genai_errors
 from app.core.tracing import UsageSink
 from app.generation import passage_reranker as pr
 from app.generation.passage_reranker import GeminiPassageReranker, parse_ranking, passages_block
-from app.retrieval.reranker import RerankBudget, RerankError
+from app.retrieval.reranker import RerankError
 from eval.generation.answer_cache import ResultCache
 from eval.retrieval import metrics
 from eval.retrieval.configs import CONFIGS
@@ -98,7 +98,7 @@ def test_one_call_with_a_deadline_and_its_usage() -> None:
     reranker = _reranker('{"ranking": [2]}')
     usage = UsageSink()
 
-    assert reranker.rank("q", PASSAGES, RerankBudget(), usage) == [1]
+    assert reranker.rank("q", PASSAGES, usage) == [1]
     [request] = reranker.client.requests  # type: ignore[attr-defined]
     options = request["config"].http_options
     assert options.timeout == 2400  # the turn's 2.5 s, less the margin the client overshoots by
@@ -116,7 +116,7 @@ def test_a_failed_call_is_one_rerank_error_and_no_retry(error: Exception, messag
     reranker = _reranker(error)
 
     with pytest.raises(RerankError, match=message):
-        reranker.rank("q", PASSAGES, RerankBudget())
+        reranker.rank("q", PASSAGES)
     assert len(reranker.client.requests) == 1  # type: ignore[attr-defined]
 
 
@@ -135,40 +135,12 @@ class Clock:
         return self.now
 
 
-def test_the_turns_calls_share_the_time_and_a_late_one_is_not_sent() -> None:
-    client = ScriptedClient('{"ranking": [2]}', '{"ranking": [3]}')
-    reranker = GeminiPassageReranker(client, "fake-model", clock=Clock(1.0, 0.9))  # type: ignore[arg-type]
-    turn = RerankBudget(2.5)
-
-    assert reranker.rank("part 1", PASSAGES, turn) == [1]
-    assert reranker.rank("part 2", PASSAGES, turn) == [2]
-    with pytest.raises(RerankError, match=pr.NO_TIME_LEFT):
-        reranker.rank("part 3", PASSAGES, turn)
-
-    assert [r["config"].http_options.timeout for r in client.requests] == [2400, 1400]
-    assert turn.remaining == pytest.approx(0.6)
-
-
-def test_a_reply_after_the_deadline_is_a_timeout_and_ends_the_turns_reranking() -> None:
+def test_a_reply_after_the_deadline_is_a_timeout() -> None:
     reranker = GeminiPassageReranker(
         ScriptedClient('{"ranking": [2]}'), "fake-model", clock=Clock(2.6),  # type: ignore[arg-type]
     )
-    turn = RerankBudget(2.5)
-
     with pytest.raises(RerankError, match=pr.TIMEOUT):
-        reranker.rank("q", PASSAGES, turn)
-    assert turn.remaining == 0.0
-
-
-def test_a_failed_call_uses_up_the_time_it_took() -> None:
-    reranker = GeminiPassageReranker(
-        ScriptedClient(httpx.ReadTimeout("slow")), "fake-model", clock=Clock(2.45),  # type: ignore[arg-type]
-    )
-    turn = RerankBudget(2.5)
-
-    with pytest.raises(RerankError):
-        reranker.rank("q", PASSAGES, turn)
-    assert turn.remaining == pytest.approx(0.05)
+        reranker.rank("q", PASSAGES)
 
 
 # --- the evals' version ----------------------------------------------------------------------------
@@ -179,87 +151,68 @@ def _cached(path: Path, *replies: Any, seconds: Sequence[float] = (0.9, 0.9, 0.9
     )
 
 
-def _requests(reranker: CachedReranker) -> int:
-    return len(reranker.inner.client.requests)  # type: ignore[attr-defined]
-
-
 def test_a_stored_reply_keeps_its_first_latency_and_tokens(tmp_path: Path) -> None:
-    assert _cached(tmp_path, '{"ranking": [3, 1]}').rank("q", PASSAGES, RerankBudget()) == [2, 0]
+    assert _cached(tmp_path, '{"ranking": [3, 1]}').rank("q", PASSAGES) == [2, 0]
 
     later = _cached(tmp_path)
-    turn = RerankBudget(2.5)
-    assert later.rank("q", PASSAGES, turn) == [2, 0]
+    assert later.rank("q", PASSAGES) == [2, 0]
 
     [replay] = later.take_calls()
     assert (replay.seconds, replay.prompt_tokens, replay.output_tokens, replay.cached) == (0.9, 1900, 25, True)
-    assert turn.remaining == pytest.approx(1.6)  # as if it had been called
-    assert later.attempts == [] and later.take_calls() == []
+    assert later.take_calls() == []
 
 
-def test_a_stored_reply_slower_than_the_time_left_is_a_timeout(tmp_path: Path) -> None:
-    _cached(tmp_path, '{"ranking": [3]}', seconds=(2.0,)).rank("q", PASSAGES, RerankBudget())
+def test_a_reply_slower_than_the_deadline_is_a_timeout_now_and_on_replay(tmp_path: Path) -> None:
+    first = _cached(tmp_path, '{"ranking": [3]}', seconds=(3.1,))
+    replayed = _cached(tmp_path)
 
-    later = _cached(tmp_path)
-    with pytest.raises(RerankError, match=pr.TIMEOUT):
-        later.rank("q", PASSAGES, RerankBudget(1.5))
-    [call] = later.take_calls()
-    assert (call.seconds, call.failure) == (1.5, pr.TIMEOUT)
+    for reranker in (first, replayed):
+        with pytest.raises(RerankError, match=pr.TIMEOUT):
+            reranker.rank("q", PASSAGES)
+    assert [c.seconds for c in first.take_calls()] == [pytest.approx(3.1)]
+    assert [c.seconds for c in replayed.take_calls()] == [pr.DEADLINE_SECONDS]  # when the app would have given up
 
 
 def test_fresh_ignores_the_stored_reply_and_replaces_it(tmp_path: Path) -> None:
-    _cached(tmp_path, '{"ranking": [3]}').rank("q", PASSAGES, RerankBudget())
+    _cached(tmp_path, '{"ranking": [3]}').rank("q", PASSAGES)
 
     fresh = _cached(tmp_path, '{"ranking": [1]}', seconds=(1.7,), fresh=True)
-    assert fresh.rank("q", PASSAGES, RerankBudget()) == [0]
-    assert [a.seconds for a in fresh.attempts] == [pytest.approx(1.7)]
-    assert _cached(tmp_path).rank("q", PASSAGES, RerankBudget()) == [0]
+    assert fresh.rank("q", PASSAGES) == [0]
+    assert [(c.seconds, c.cached) for c in fresh.take_calls()] == [(pytest.approx(1.7), False)]
+    assert _cached(tmp_path).rank("q", PASSAGES) == [0]
 
 
 @pytest.mark.parametrize("fresh", [True, False])
 def test_a_prompt_is_asked_once_per_run_even_when_it_failed(tmp_path: Path, fresh: bool) -> None:
-    # A second try in the run's next pass would hide the first failure from the per-turn numbers.
     reranker = _cached(tmp_path, httpx.ReadTimeout("slow"), '{"ranking": [1]}', seconds=(2.4,), fresh=fresh)
 
     for _ in range(2):
         with pytest.raises(RerankError):
-            reranker.rank("q", PASSAGES, RerankBudget())
-    assert _requests(reranker) == 1
+            reranker.rank("q", PASSAGES)
+    assert len(reranker.inner.client.requests) == 1  # type: ignore[attr-defined]
     assert [c.failure for c in reranker.take_calls()] == ["timeout", "timeout"]
     # The failure isn't stored: the next run asks again.
-    assert _cached(tmp_path, '{"ranking": [1]}').rank("q", PASSAGES, RerankBudget()) == [0]
-
-
-def test_no_request_without_enough_time_left(tmp_path: Path) -> None:
-    reranker = _cached(tmp_path)
-
-    with pytest.raises(RerankError, match=pr.NO_TIME_LEFT):
-        reranker.rank("q", PASSAGES, RerankBudget(0.5))
-    assert _requests(reranker) == 0 and reranker.attempts == []
-    assert [c.failure for c in reranker.take_calls()] == [pr.NO_TIME_LEFT]
+    assert _cached(tmp_path, '{"ranking": [1]}').rank("q", PASSAGES) == [0]
 
 
 def test_the_daily_quota_stops_the_run_instead_of_measuring_the_fallback(tmp_path: Path) -> None:
     with pytest.raises(DailyQuotaExhausted):
-        _cached(tmp_path, _quota_error("GenerateRequestsPerDayPerProjectPerModel-FreeTier")).rank(
-            "q", PASSAGES, RerankBudget(),
-        )
+        _cached(tmp_path, _quota_error("GenerateRequestsPerDayPerProjectPerModel-FreeTier")).rank("q", PASSAGES)
 
 
-def test_a_turn_counts_as_reranked_only_when_every_part_was() -> None:
-    def turn(id: str, *failures: Any) -> Any:
-        calls = [asdict(RerankCall(0.0 if f == pr.NO_TIME_LEFT else 1.0, 20, 9000, 2000, 40, f)) for f in failures]
-        return SimpleNamespace(id=id, rerank_failure=None, rerank_calls=calls)
+def test_the_summary_counts_turns_reranked_in_time() -> None:
+    def turn(id: str, sub_queries: int, *failures: Any) -> Any:
+        calls = [asdict(RerankCall(1.0 + i, 20, 9000, 2000, 40, f, cached=i > 0)) for i, f in enumerate(failures)]
+        return SimpleNamespace(id=id, sub_queries=sub_queries, rerank_calls=calls)
 
-    rows = [turn("a", None), turn("b", None, None), turn("c", None, "Gemini 503"), turn("d", pr.TIMEOUT, pr.NO_TIME_LEFT), turn("e")]
-    attempts = [RerankCall(1.0, 20, 9000, failure=f) for f in (None, None, "timeout", "Gemini 503", "Gemini 503")]
-    summary = rerank_summary(rows, attempts)
+    summary = rerank_summary([turn("a", 1, None), turn("b", 2, None), turn("c", 3, "Gemini 503"), turn("d", 1, pr.TIMEOUT), turn("e", 1)])
 
     assert summary is not None
-    assert (summary["turns"], summary["fully_reranked"], summary["fully_reranked_share"]) == (4, 2, 0.5)
-    assert (summary["single_query_turns"], summary["single_query_fully_reranked"]) == (1, 1)
-    assert summary["turn_max"] == 2.0
-    assert summary["turn_failures"] == {"Gemini 503": 1, "timeout": 1, pr.NO_TIME_LEFT: 1}
-    assert summary["attempt_failures"] == {"timeout": 1, "Gemini 503": 2}
+    assert (summary["questions"], summary["turns"], summary["requests_sent"]) == (5, 4, 4)
+    assert (summary["reranked"], summary["reranked_share"]) == (2, 0.5)
+    assert (summary["split_turns"], summary["split_reranked"]) == (2, 1)
+    assert summary["failures"] == {"Gemini 503": 1, "timeout": 1}
+    assert summary["fusion_order"] == ["c", "d"]
 
 
 def test_a_rerank_config_without_a_reranker_is_refused() -> None:

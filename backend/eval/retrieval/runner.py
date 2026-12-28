@@ -5,8 +5,11 @@ Each question gets three calls on the same RetrievalService:
   confidence and web share come from here, because this is what the chat sends the model.
 - deep: 10 results, from a pool of 10 or the config's own if that is larger, for Recall@10, MRR@10 and
   nDCG@10. A different pool changes min-max normalization, so the deep pass's own top 5 is not reported.
-- context: assemble_context(), the chat's own decompose → retrieve → expand → compress, to check
+- context: assemble_context(), the chat's own decompose → retrieve → rerank → expand → compress, to check
   whether the evidence quote survives into what the model reads.
+
+With a reranker (Day 28) the ranking is the chat turn's: one call over the merged pool of its sub-queries. The
+top 5, top 10 and pool are then read from the context call, and only the confidence from the served pass.
 """
 import datetime
 import json
@@ -151,8 +154,8 @@ class QuestionResult:
     web_only: bool = False
     web_search: Dict[str, Any] = field(default_factory=dict)  # the served pass's web step: ran, chunks, error
     pool_recall: Optional[float] = None  # labelled pages anywhere in the candidate pool: the reranker's ceiling
-    rerank_failure: Optional[str] = None  # the served pass fell back to the fusion order
-    rerank_calls: List[Dict[str, Any]] = field(default_factory=list)  # one chat turn's: every sub-query's call
+    rerank_failure: Optional[str] = None  # why the turn fell back to the fusion order
+    rerank_calls: List[Dict[str, Any]] = field(default_factory=list)  # the chat turn's one call
 
 
 def _first_relevant_rank(ranked: Sequence[PageKey], relevant: Set[PageKey]) -> Optional[int]:
@@ -171,17 +174,21 @@ def evaluate_question(
     deep = service.hybrid_retrieve(
         question.question, user_id, doc_version=0, scope=scope, top_k=max(DEEP_TOP_K, top_k), rerank_top_k=DEEP_TOP_K
     )
-    if reranker is not None:
-        reranker.take_calls()  # the two passes above; a chat turn is the assemble_context below
     context = assemble_context(
         service, QueryDecomposer(), SimpleContextCompressor(),
         query=question.question, user_id=user_id, doc_version=0, top_k=top_k, scope=scope,
     )
     turn_calls: List[RerankCall] = reranker.take_calls() if reranker is not None else []
 
-    served_pages = [page_key(r) for r in served["results"]]
-    deep_pages = [page_key(r) for r in deep["results"]]
-    pool_pages = [page_key(c) for c in served["all_candidates"]]
+    results, deep_results, pool = served["results"], deep["results"], served["all_candidates"]
+    if context.ranking is not None:
+        pool = context.ranking.pool
+        results, deep_results = context.ranking.served, pool[:DEEP_TOP_K]
+    confidence, web_only = conf.with_web_pages(float(served["document_confidence"]), results)
+
+    served_pages = [page_key(r) for r in results]
+    deep_pages = [page_key(r) for r in deep_results]
+    pool_pages = [page_key(c) for c in pool]
     relevant = question.relevant_keys
     answerable = question.answerable
 
@@ -202,21 +209,21 @@ def evaluate_question(
         recall_at_10=metrics.recall_at_k(deep_pages, relevant, DEEP_TOP_K) if answerable else None,
         mrr_at_10=metrics.reciprocal_rank(deep_pages, relevant, DEEP_TOP_K) if answerable else None,
         ndcg_at_10=metrics.ndcg_at_k(deep_pages, relevant, DEEP_TOP_K) if answerable else None,
-        confidence=float(served["confidence"]),
-        grounding=conf.grounding_level(float(served["confidence"])),
+        confidence=confidence,
+        grounding=conf.grounding_level(confidence),
         sub_queries=len(context.sub_queries),
-        evidence=evidence_status(question, served["results"], context),
-        web_in_top5=sum(1 for r in served["results"] if r["metadata"].get("source_type") == "web"),
+        evidence=evidence_status(question, results, context),
+        web_in_top5=sum(1 for r in results if r["metadata"].get("source_type") == "web"),
         local_candidate_scores=[
             float(c["score"]) for c in served["all_candidates"] if c["metadata"].get("source_type") != "web"
         ],
         signals=dict(served["signals"]),
         # The old heuristic read a pool of 5; on any other pool it would not be the old heuristic.
         legacy_confidence=legacy_confidence(question.question, served, top_k) if top_k == METRIC_K else None,
-        web_only=bool(served.get("web_only")),
+        web_only=web_only,
         web_search=dict(served.get("web_search") or {}),
         pool_recall=metrics.recall_at_k(pool_pages, relevant, len(pool_pages)) if answerable else None,
-        rerank_failure=served["rerank"]["failure"],
+        rerank_failure=context.ranking.failure if context.ranking is not None else None,
         rerank_calls=[asdict(c) for c in turn_calls],
     )
 
@@ -337,7 +344,7 @@ def compare(rows: Sequence[QuestionResult], other: Dict[str, Any]) -> Dict[str, 
 
 
 def aggregate(
-    rows: Sequence[QuestionResult], by_document: Dict[str, List[QuestionResult]], attempts: Sequence[RerankCall] = (),
+    rows: Sequence[QuestionResult], by_document: Dict[str, List[QuestionResult]],
 ) -> Dict[str, Any]:
     types = sorted({r.type for r in rows})
     evidence_counts: Dict[str, int] = {}
@@ -355,7 +362,7 @@ def aggregate(
         "web": _web_block(rows),
         "decomposed_questions": sum(1 for r in rows if r.sub_queries > 1),
         "pool_recall": fmean(pools) if (pools := [r.pool_recall for r in rows if r.pool_recall is not None]) else None,
-        "rerank": rerank_summary(rows, attempts),
+        "rerank": rerank_summary(rows),
     }
 
 
@@ -412,7 +419,7 @@ def run(
         "deep_top_k": max(DEEP_TOP_K, config.top_k),
         "fresh_rerank": reranker.fresh if reranker is not None else None,
     }
-    summary = aggregate(rows, by_document, reranker.attempts if reranker is not None else ())
+    summary = aggregate(rows, by_document)
     if against is not None:
         summary["comparison"] = compare(rows, against)
     return RunResult(config, meta, summary, rows)

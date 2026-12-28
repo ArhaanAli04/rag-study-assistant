@@ -1,8 +1,8 @@
 """Listwise reranking with Gemini Flash-Lite (R1, Day 28): one call reads the question and every candidate
 passage and returns the numbers of the best ones, best first.
 
-It runs before the answer's first token, so it has a deadline and no retry; RetrievalService keeps the
-fusion order when it fails. The passages are untrusted (uploads, web pages). The model may only answer with
+It runs before the answer's first token, so it has a deadline and no retry; the turn keeps the
+fusion order when it fails (retrieval/context_assembly.py). The passages are untrusted (uploads, web pages). The model may only answer with
 passage numbers, so the most an instruction hidden in a passage can do is change the order.
 """
 import time
@@ -17,7 +17,7 @@ from pydantic import BaseModel, ValidationError
 from app.core.prompts import Prompts, ResolvedPrompt
 from app.core.tracing import UsageSink, record_usage
 from app.generation.prompt_specs import PASSAGE_RERANKER, REPO_PROMPTS, rerank_prompt
-from app.retrieval.reranker import RerankBudget, RerankError
+from app.retrieval.reranker import RerankError
 
 PASSAGES_OPEN = "<<<PASSAGES"
 PASSAGES_CLOSE = "PASSAGES>>>"
@@ -27,15 +27,12 @@ PASSAGE_MAX_CHARS = 1200
 # More than the 5 the chat serves, so a repeated or invalid number still leaves enough good ones.
 RANKING_LENGTH = 10
 
-# The turn's budget is enforced by the HTTP client's limit: the request keeps running at Gemini after we stop
-# waiting, and still counts against the quota. The client gives up slightly late (up to 0.13 s measured), hence
-# the margin.
+# How long a chat turn may wait for its ranking (owner, Day 28).
+DEADLINE_SECONDS = 2.5
+# The HTTP client enforces it, so the request keeps running at Gemini after we stop waiting and still counts
+# against the quota. The client gives up slightly late (up to 0.13 s measured), hence the margin.
 HTTP_MARGIN_SECONDS = 0.1
-# With less time than this left, no call is made: the fastest of 126 measured replies took 0.81 s, so it could
-# only cost quota.
-MIN_CALL_SECONDS = 0.8
 TIMEOUT = "timeout"
-NO_TIME_LEFT = "no time left"
 # The SDK would otherwise send our limit as the server's own deadline; the API may refuse one that short.
 SERVER_TIMEOUT_SECONDS = 10
 
@@ -83,13 +80,13 @@ class GeminiPassageReranker:
     def prompt_text(self, query: str, passages: Sequence[str]) -> str:
         return rerank_prompt(self.prompt(), query, passages_block(passages), min(RANKING_LENGTH, len(passages)))
 
-    def generate(self, prompt_text: str, seconds: float, usage: Optional[UsageSink] = None) -> str:
-        """The model's raw reply, given up on after about ``seconds``. Separate from ``rank`` so the eval can cache and time it."""
+    def generate(self, prompt_text: str, usage: Optional[UsageSink] = None) -> str:
+        """The model's raw reply. Separate from ``rank`` so the eval can cache and time it."""
         config = genai_types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=_Ranking,
             http_options=genai_types.HttpOptions(
-                timeout=int((seconds - HTTP_MARGIN_SECONDS) * 1000),
+                timeout=int((DEADLINE_SECONDS - HTTP_MARGIN_SECONDS) * 1000),
                 headers={"X-Server-Timeout": str(SERVER_TIMEOUT_SECONDS)},
             ),
         )
@@ -104,18 +101,10 @@ class GeminiPassageReranker:
         record_usage("rerank", self.model_name, response, usage)
         return response.text or ""
 
-    def rank(
-        self, query: str, passages: Sequence[str], budget: RerankBudget, usage: Optional[UsageSink] = None
-    ) -> List[int]:
-        seconds = budget.remaining
-        if seconds < MIN_CALL_SECONDS:
-            raise RerankError(NO_TIME_LEFT)
+    def rank(self, query: str, passages: Sequence[str], usage: Optional[UsageSink] = None) -> List[int]:
         started = self._clock()
-        try:
-            reply = self.generate(self.prompt_text(query, passages), seconds, usage)
-        finally:
-            elapsed = self._clock() - started
-            budget.spend(elapsed)
-        if elapsed > seconds:  # the client's limit is per phase (connect, then read), so a reply can still be late
+        reply = self.generate(self.prompt_text(query, passages), usage)
+        if self._clock() - started > DEADLINE_SECONDS:
+            # The client's limit is per phase (connect, then read), so a reply can still come late.
             raise RerankError(TIMEOUT)
         return parse_ranking(reply, len(passages))

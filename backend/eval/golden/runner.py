@@ -194,6 +194,8 @@ def evaluate_item(ctx: GoldenContext, item: GoldenItem) -> GoldenResult:
             **({"level": "ERROR", "status_message": "no answer"} if generation_error else {}),
         )
     chunks = prepared.context.chunks
+    if prepared.context.ranking is not None:  # the reranked five; the pass above is the fusion order
+        served_pages = [page_key(r) for r in prepared.context.ranking.served]
     context_keys = {page_key(c) for c in chunks} | {
         (c["metadata"].get("file_name", ""), c["metadata"].get("parent_page")) for c in chunks
     }

@@ -34,7 +34,7 @@ ROOT_CHILDREN = {
     "parent_expansion", "compression", "generation", "store", "semantic_cache.store",
 }
 # web_search: the suite runs with WEB_SEARCH_ENABLED on and no Tavily key, so the span is there and empty.
-RETRIEVE_CHILDREN = {"l1_cache", "embed_query", "vector_search", "keyword_search", "fusion", "web_search", "rerank"}
+RETRIEVE_CHILDREN = {"l1_cache", "embed_query", "vector_search", "keyword_search", "fusion", "web_search"}
 
 
 def install(client: Any, monkeypatch: pytest.MonkeyPatch, tracer: Tracer) -> None:

@@ -15,3 +15,19 @@
 {"id": "q-15", "question": "why do my legs burn and i get out of breath when i sprint", "type": "hard", "relevant": [{"file_name": "bio_lactate.pdf", "page": 1}], "multi_part": false}
 {"id": "q-16", "question": "two people booked the last seat at the same moment, how do i stop that", "type": "hard", "relevant": [{"file_name": "db_lost_update.pdf", "page": 1}], "multi_part": false}
 {"id": "q-17", "question": "the page shows old prices for a few seconds after i change them", "type": "hard", "relevant": [{"file_name": "db_replication_lag.pdf", "page": 1}], "multi_part": false}
+{"id": "q-18", "question": "how is a mutex different from a semaphore and what memory do threads share", "type": "hard", "relevant": [{"file_name": "os_semaphores.pdf", "page": 1}, {"file_name": "os_processes_threads.pdf", "page": 1}], "multi_part": true}
+{"id": "q-19", "question": "why does udp not resend a lost packet and how does tcp notice a loss", "type": "hard", "relevant": [{"file_name": "net_udp.pdf", "page": 1}, {"file_name": "net_tcp_handshake.pdf", "page": 1}, {"file_name": "net_congestion_control.pdf", "page": 1}], "multi_part": true}
+{"id": "q-20", "question": "what does an enzyme do and which one grabs carbon dioxide in plants", "type": "hard", "relevant": [{"file_name": "bio_enzymes.pdf", "page": 1}, {"file_name": "bio_calvin_cycle.pdf", "page": 1}], "multi_part": true}
+{"id": "q-21", "question": "my query suddenly got very slow after a big import, the database guesses the row counts wrong", "type": "hard", "relevant": [{"file_name": "db_joins.pdf", "page": 1}], "multi_part": false}
+{"id": "q-22", "question": "a long job never gets its turn on the cpu, what can be done", "type": "hard", "relevant": [{"file_name": "os_shortest_job_first.pdf", "page": 1}], "multi_part": false}
+{"id": "q-23", "question": "we moved our site to a new address and some people still land on the old server", "type": "hard", "relevant": [{"file_name": "net_dns.pdf", "page": 1}], "multi_part": false}
+{"id": "x-01", "question": "what does SELECT FOR UPDATE do", "type": "hard", "relevant": [{"file_name": "db_lost_update.pdf", "page": 1}], "multi_part": false}
+{"id": "x-02", "question": "what is QUIC built on", "type": "hard", "relevant": [{"file_name": "net_udp.pdf", "page": 1}], "multi_part": false}
+{"id": "x-03", "question": "where does FADH2 come from", "type": "hard", "relevant": [{"file_name": "bio_respiration.pdf", "page": 1}], "multi_part": false}
+{"id": "x-04", "question": "what happens to 3-PGA", "type": "hard", "relevant": [{"file_name": "bio_calvin_cycle.pdf", "page": 1}], "multi_part": false}
+{"id": "x-05", "question": "SYN vs SYN-ACK", "type": "hard", "relevant": [{"file_name": "net_tcp_handshake.pdf", "page": 1}], "multi_part": false}
+{"id": "x-06", "question": "what is port 53 for", "type": "hard", "relevant": [{"file_name": "net_dns.pdf", "page": 1}], "multi_part": false}
+{"id": "x-07", "question": "can BETWEEN use an index", "type": "hard", "relevant": [{"file_name": "db_btree_index.pdf", "page": 1}], "multi_part": false}
+{"id": "x-08", "question": "why does a muscle need NAD+", "type": "hard", "relevant": [{"file_name": "bio_lactate.pdf", "page": 1}], "multi_part": false}
+{"id": "x-09", "question": "banker's algorithm", "type": "hard", "relevant": [{"file_name": "os_deadlock_handling.pdf", "page": 1}], "multi_part": false}
+{"id": "x-10", "question": "what is the reference bit", "type": "hard", "relevant": [{"file_name": "os_page_replacement.pdf", "page": 1}], "multi_part": false}

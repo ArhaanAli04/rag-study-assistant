@@ -15,10 +15,11 @@ import datetime
 import json
 import logging
 import subprocess
+import threading
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from statistics import fmean, quantiles
+from statistics import fmean
 from typing import Any, Dict, List, Literal, Optional, Sequence, Set
 
 from app.core.tracing import NOOP_TRACER, Tracer
@@ -42,7 +43,7 @@ logger = logging.getLogger("eval.retrieval")
 RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
 # The same folder as a path from backend/ (the evals' working directory), for git pathspecs.
 RESULTS_SUBDIR = "eval/results"
-WEB_FLAT_SCORE = 0.5  # what hybrid_retrieve assigns every web chunk
+WEB_RESULTS_PATH = Path(__file__).resolve().parent.parent / ".cache" / "web_results.json"
 
 EvidenceStatus = Literal["no_evidence", "not_retrieved", "survived", "truncated", "dropped"]
 
@@ -57,17 +58,23 @@ class NoQueryCache:
         return None
 
 
-class MemoryWebCache:
-    """In-process only, so the `web` config spends one Tavily search per question, not three."""
+class StoredWebResults:
+    """Web results on disk: a question is searched once, and two scorings are compared on the same pages (Day 29).
+    Delete the file to search again."""
 
-    def __init__(self) -> None:
-        self._store: Dict[str, List[Dict[str, Any]]] = {}
+    def __init__(self, path: Path = WEB_RESULTS_PATH) -> None:
+        self._path = path
+        self._lock = threading.Lock()  # a question's parts are searched in parallel
+        self._store: Dict[str, List[Dict[str, Any]]] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
     def get(self, query: str) -> Optional[List[Dict[str, Any]]]:
         return self._store.get(query)
 
     def set(self, query: str, results: List[Dict[str, Any]]) -> None:
-        self._store[query] = results
+        with self._lock:
+            self._store[query] = results
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._path.write_text(json.dumps(self._store, ensure_ascii=False), encoding="utf-8")
 
 
 def build_retrieval_service(
@@ -81,7 +88,7 @@ def build_retrieval_service(
         chunk_search=PgChunkSearch(corpus.session_factory, tracer),
         tracer=tracer,
         query_cache=NoQueryCache(),
-        web_cache=MemoryWebCache(),
+        web_cache=StoredWebResults(),
         web_search_enabled=config.web_search_enabled,
         l1_cache_enabled=False,
         vector_weight=config.vector_weight,
@@ -147,7 +154,6 @@ class QuestionResult:
     sub_queries: int
     evidence: str
     web_in_top5: int
-    local_candidate_scores: List[float] = field(default_factory=list)
     signals: Dict[str, float] = field(default_factory=dict)  # the served pass's raw signals (Day 26)
     web_only: bool = False
     web_search: Dict[str, Any] = field(default_factory=dict)  # the served pass's web step: ran, chunks, error
@@ -212,9 +218,6 @@ def evaluate_question(
         sub_queries=len(context.sub_queries),
         evidence=evidence_status(question, results, context),
         web_in_top5=sum(1 for r in results if r["metadata"].get("source_type") == "web"),
-        local_candidate_scores=[
-            float(c["score"]) for c in served["all_candidates"] if c["metadata"].get("source_type") != "web"
-        ],
         signals=dict(served["signals"]),
         web_only=web_only,
         web_search=dict(served.get("web_search") or {}),
@@ -284,17 +287,7 @@ def _confidence_block(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
 
 
 def _web_block(rows: Sequence[QuestionResult]) -> Dict[str, Any]:
-    scores = sorted(s for r in rows for s in r.local_candidate_scores)
-    if len(scores) >= 2:
-        p25, p50, p75 = quantiles(scores, n=4)
-        p90 = quantiles(scores, n=10)[-1]
-    else:
-        p25 = p50 = p75 = p90 = scores[0] if scores else 0.0
     return {
-        "local_candidate_score_percentiles": {"p25": p25, "p50": p50, "p75": p75, "p90": p90},
-        "local_candidates_below_web_score": (
-            sum(1 for s in scores if s < WEB_FLAT_SCORE) / len(scores) if scores else None
-        ),
         "web_share_of_top5": sum(r.web_in_top5 for r in rows) / (RERANK_TOP_K * len(rows)) if rows else None,
         "questions_with_web_in_top5": sum(1 for r in rows if r.web_in_top5),
         # Day 26: why a question got no web chunk. An error is Tavily / embedding failing; ran with 0 chunks and
@@ -533,15 +526,10 @@ def render_markdown(result: RunResult) -> str:
         "800-character cut removed it; `dropped` = its chunk lost to the 6-chunk limit; `not_retrieved` = no served "
         "chunk on a relevant page holds the quote.",
         "",
-        "## Where does the flat 0.5 web score land?",
+        "## How many places do web pages take?",
         "",
     ]
     web = s["web"]
-    pct = web["local_candidate_score_percentiles"]
-    lines += [
-        f"Local candidates' hybrid scores: p25 {pct['p25']:.3f}, median {pct['p50']:.3f}, p75 {pct['p75']:.3f}, "
-        f"p90 {pct['p90']:.3f}; {_fmt(web['local_candidates_below_web_score'])} of them score below 0.5.",
-    ]
     if result.config.web_search_enabled:
         lines.append(
             f"Web chunks take {_fmt(web['web_share_of_top5'])} of the top-5 slots, in "

@@ -39,7 +39,7 @@ from eval.retrieval.rate_limit import EMBEDDING_RPM, EMBEDDING_TPM, RateLimiter,
 from app.ingestion.models import DocumentChunk
 from google.genai import errors as genai_errors
 from eval.retrieval.reranking import CachedReranker
-from eval.retrieval.runner import evidence_status, render_markdown, run, write_results
+from eval.retrieval.runner import StoredWebResults, evidence_status, render_markdown, run, write_results
 from app.db.session import SessionLocal
 from app.retrieval.context_assembly import AssembledContext
 from tests.fakes import FakeGenaiClient, FakeUsageMetadata
@@ -491,6 +491,17 @@ def test_manifest_detects_a_changed_file(tmp_path: Path) -> None:
 
     with pytest.raises(CorpusError, match="changed"):
         verify_corpus([CorpusFile(**f) for f in files], corpus_dir)
+
+
+def test_a_web_search_is_paid_for_once_across_runs(tmp_path: Path) -> None:
+    path = tmp_path / "cache" / "web.json"
+    nothing_usable: List[Dict[str, Any]] = []
+    StoredWebResults(path).set("no allowlisted page", nothing_usable)
+
+    later_run = StoredWebResults(path)
+
+    assert later_run.get("no allowlisted page") == []  # stored too: None would search again
+    assert later_run.get("never searched") is None
 
 
 def test_end_to_end_run_is_deterministic(tmp_path: Path) -> None:

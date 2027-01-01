@@ -5,12 +5,16 @@ Uses the same Google GenAI SDK as llm_client.py
 import logging
 from typing import Dict, Optional
 from google import genai
+from google.genai import types as genai_types
 
 from app.core.prompts import Prompts, ResolvedPrompt
 from app.core.tracing import UsageSink, record_usage
 from app.generation.prompt_specs import REPO_PROMPTS, TOPIC_CLASSIFIER, topic_prompt
 
 logger = logging.getLogger("rag_assistant")
+
+# The call had no limit until Day 29; a slow Gemini once held a chat for 46 s (Day 25).
+TOPIC_TIMEOUT_SECONDS = 10
 
 class TopicClassifier:
     def __init__(self, client: genai.Client, model_name: str, prompts: Prompts = REPO_PROMPTS) -> None:
@@ -42,6 +46,9 @@ class TopicClassifier:
             response = self.client.models.generate_content(
                 model=self.model_name,
                 contents=prompt_text,
+                config=genai_types.GenerateContentConfig(
+                    http_options=genai_types.HttpOptions(timeout=TOPIC_TIMEOUT_SECONDS * 1000),
+                ),
             )
             record_usage("topic_tagging", self.model_name, response, usage)
 

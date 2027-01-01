@@ -1,10 +1,12 @@
-"""Turn a question into the context the model sees: decompose → hybrid retrieve per sub-query → rerank the
+"""Turn a question into the context the model sees: decompose → hybrid retrieve per sub-query, in parallel → rerank the
 turn once (when the service has a reranker) → parent-page expansion → compression.
 
 The chat (services/chat_pipeline.py) and the retrieval eval (eval/retrieval/) both call this, so
 the eval measures exactly what the chat sends to the model.
 """
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -23,6 +25,9 @@ from app.retrieval.trace_views import chunk_views
 CHAT_TOP_K = 20
 RERANK_TOP_K = 5
 MAX_PARENT_BLOCKS = 3
+# CO2 (Day 29): how many parts of one question are searched at the same time. Each holds a database connection for
+# its two queries, from a pool of 10 that all users share.
+MAX_PARALLEL_SEARCHES = 3
 
 logger = logging.getLogger("rag_assistant.retrieval")
 
@@ -95,7 +100,7 @@ def assemble_context(
         sub_queries = query_decomposer.decompose(query)
         span.update(output=tracer.content(list(sub_queries)), metadata={"sub_queries": len(sub_queries)})
 
-    for subq in sub_queries:
+    def retrieve(subq: str) -> Dict[str, Any]:
         with tracer.span("retrieve", as_type="retriever", input=tracer.content(subq)) as span:
             retrieval_result = retrieval_service.hybrid_retrieve(
                 query=subq, user_id=user_id, doc_version=doc_version, scope=scope,
@@ -114,8 +119,20 @@ def assemble_context(
                     "results": len(child_chunks),
                 },
             )
-        pools.append(retrieval_result.get("all_candidates", child_chunks))
-        served.append(child_chunks)
+        return retrieval_result
+
+    if len(sub_queries) > 1:
+        with ThreadPoolExecutor(max_workers=MAX_PARALLEL_SEARCHES, thread_name_prefix="retrieve") as executor:
+            # A thread starts with an empty context: a copy keeps the current trace and the request id. One copy
+            # each, because a context can't be entered twice at once.
+            searches = [executor.submit(copy_context().run, retrieve, subq) for subq in sub_queries]
+            retrieval_results = [search.result() for search in searches]  # in the question's order
+    else:
+        retrieval_results = [retrieve(subq) for subq in sub_queries]
+
+    for retrieval_result in retrieval_results:
+        pools.append(retrieval_result.get("all_candidates", retrieval_result["results"]))
+        served.append(retrieval_result["results"])
         confidence = max(confidence, retrieval_result["confidence"])
         signals.append(retrieval_result["signals"])
         fallback_used = fallback_used or retrieval_result["fallback_used"]

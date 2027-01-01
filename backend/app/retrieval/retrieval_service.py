@@ -1,5 +1,6 @@
 
 import logging
+import threading
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 
 import numpy as np
@@ -23,6 +24,39 @@ from app.retrieval.trace_views import chunk_views
 logger = logging.getLogger("rag_assistant.retrieval")
 
 L1_CACHE_MAX_ENTRIES = 256
+
+# How much each half counts in the fused score (R4, Day 29). Measured against 0.6 / 0.4, vector search alone and
+# Reciprocal Rank Fusion: ts_rank_cd has no IDF, so its first place is wrong far more often than the vector half's,
+# and rank fusion gives both the same say (docs/briefs/day29.md).
+FUSION_VECTOR_WEIGHT = 0.8
+FUSION_KEYWORD_WEIGHT = 0.2
+
+
+def on_document_scale(cosine: float, document_cosines: List[float]) -> float:
+    """A web chunk's cosine, min-max normalized like the documents' own, so it can equal the best of them but not
+    beat it. Without documents to compare with, the cosine itself."""
+    if not document_cosines:
+        return max(cosine, 0.0)
+    low, high = min(document_cosines), max(document_cosines)
+    if high == low:
+        return 1.0 if cosine >= high else 0.0
+    return min(max((cosine - low) / (high - low), 0.0), 1.0)
+
+
+def with_web_share(candidates: List[Dict[str, Any]], places: int) -> List[Dict[str, Any]]:
+    """The best ``places`` candidates with at most two web chunks in every five: several chunks of one web page can
+    all be closer to the question than a document that answers it."""
+    web_left = places * 2 // 5
+    served: List[Dict[str, Any]] = []
+    for candidate in candidates:
+        if candidate["metadata"].get("source_type") == "web":
+            if web_left == 0:
+                continue
+            web_left -= 1
+        served.append(candidate)
+        if len(served) == places:
+            break
+    return served
 
 
 # Shapes of the Redis caches the app injects (services/caches/); declared here so retrieval never
@@ -65,8 +99,8 @@ class RetrievalService:
         web_cache: WebResultCache,
         web_search_enabled: bool = True,
         l1_cache_enabled: bool = True,
-        vector_weight: float = 0.6,
-        keyword_weight: float = 0.4,
+        vector_weight: float = FUSION_VECTOR_WEIGHT,
+        keyword_weight: float = FUSION_KEYWORD_WEIGHT,
         tracer: Tracer = NOOP_TRACER,
         reranker: Optional[Reranker] = None,
     ) -> None:
@@ -94,6 +128,9 @@ class RetrievalService:
         # and how many results were asked for (Day 28), or a project map's 15 results could be replayed to a
         # chat that asked for 5 with the same words. Rankings by the model are never in here.
         self._l1_cache: Dict[Tuple[str, str, int, bool, str, int, int], Dict[str, Any]] = {}
+        # Requests and a question's parts run in threads. A lookup is one dict read; storing and purging also
+        # iterate, which fails if another thread adds an entry meanwhile.
+        self._l1_lock = threading.Lock()
 
     def _embed_texts(self, texts: List[str]) -> np.ndarray:
         """The same embedding model as the stored chunks, so local and web scores are comparable."""
@@ -126,16 +163,18 @@ class RetrievalService:
         include_web: bool = True,
     ) -> None:
         key = (user_id, query, doc_version, include_web, scope.cache_key, top_k, rerank_top_k)
-        self._l1_cache[key] = value
-        if len(self._l1_cache) > L1_CACHE_MAX_ENTRIES:
-            # naive eviction: pop oldest
-            self._l1_cache.pop(next(iter(self._l1_cache)))
+        with self._l1_lock:
+            self._l1_cache[key] = value
+            if len(self._l1_cache) > L1_CACHE_MAX_ENTRIES:
+                # naive eviction: pop oldest
+                self._l1_cache.pop(next(iter(self._l1_cache)))
 
     def l1_cache_purge_user(self, user_id: str) -> int:
         """Drop the user's L1 entries (account deletion); returns how many were removed."""
-        stale = [key for key in self._l1_cache if key[0] == user_id]
-        for key in stale:
-            del self._l1_cache[key]
+        with self._l1_lock:
+            stale = [key for key in self._l1_cache if key[0] == user_id]
+            for key in stale:
+                del self._l1_cache[key]
         return len(stale)
 
     # -------- semantic_search: the vector half alone (POST /search) --------
@@ -365,6 +404,13 @@ class RetrievalService:
                     logger.warning("Web search failed (%s); continuing without web results", type(exc).__name__)
                     web_span.update(level="WARNING", status_message=f"web search failed: {type(exc).__name__}")
                 web_search["chunks"] = len(web_chunks)
+                document_cosines = [r["score"] for r in vector_results]
+                for wc in web_chunks:
+                    # Both embeddings are L2-normalized. Without the question's (its call failed), nothing says how
+                    # good a web page is, so it comes after the documents.
+                    wc["score"] = 0.0 if query_embedding is None else self.vector_weight * on_document_scale(
+                        float(np.dot(query_embedding, wc["embedding"])), document_cosines,
+                    )
                 web_span.update(
                     output=chunk_views(web_chunks, self.tracer),
                     metadata={"requested_results": requested, "chunks": len(web_chunks)},
@@ -377,14 +423,15 @@ class RetrievalService:
                 {
                     "text": wc["text"],
                     "metadata": meta,
-                    "score": 0.5,  # neutral: only the reranker compares web text with the documents
+                    "score": wc["score"],
                 }
             )
 
-        # 10. Documents and web chunks by score. A chat turn is reranked once, after all its sub-queries
+        # 10. Documents and web chunks by score; on a tie the document, which was added first. A chat turn is reranked once, after all its sub-queries
         # (context_assembly.py); nothing else that retrieves is.
         candidates = in_score_order(candidates)
-        results = candidates[:rerank_top_k]
+        documents_answer = confidence >= conf.GROUNDING_LOOSE_MIN
+        results = with_web_share(candidates, rerank_top_k) if documents_answer else candidates[:rerank_top_k]
 
         # 10.5 Decision 9: web chunks in the served top 5 and documents below loose → exactly loose, so a turn
         # answered from web pages never drops to "none" and never becomes "strict". Without web chunks in the
@@ -425,7 +472,7 @@ class RetrievalService:
         top_k: int,
         served_k: int,
     ) -> Tuple[List[Dict[str, Any]], bool]:
-        """Min-max normalize both lists, fuse them with the fixed weights, and run the keyword / example
+        """Min-max normalize both lists, fuse them with the weights, and run the keyword / example
         heuristic. Returns (fused top-k, force_web). Since Day 26 the heuristic only asks for more web
         results; it no longer touches the confidence score (it halved and capped it at the loose threshold,
         which put five golden items exactly on 30.0)."""

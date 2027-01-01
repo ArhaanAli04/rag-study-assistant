@@ -497,6 +497,8 @@ Focus: Reranker (R1), RRF (R4), parallelism (CO2), rewriting (C2, R2, R3), token
 - Look up and store by the standalone rewritten query; cache only strictly grounded answers; compute the query embedding once and pass it through
 - Track thumbs-down on cached answers as the production false-hit signal
 - Update the Redis key schema in CLAUDE.md (the semantic_cache_entries key is gone)
+- From Day 29: in the web-on check on staging or production, confirm the web scoring on real results (a page near the question is served, an
+  unrelated one isn't, at most 2 of 5 places are web when the documents answer). Day 29's evidence is mostly simulated
 - Release: develop → master, tag v0.5.0
 
 ---

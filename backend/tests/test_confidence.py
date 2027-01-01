@@ -121,7 +121,8 @@ def test_with_web_off_no_path_lands_on_a_threshold(cosines: List[float]) -> None
 # ---------- web chunks (Decision 9) ----------
 
 def _web_chunks() -> List[Dict[str, Any]]:
-    return [{"text": f"web passage {i}", "metadata": {"url": f"https://en.wikipedia.org/wiki/P{i}"}} for i in range(3)]
+    return [{"text": f"web passage {i}", "metadata": {"url": f"https://en.wikipedia.org/wiki/P{i}"},
+             "embedding": FakeEmbedder().embed_texts(["q"])[0]} for i in range(3)]
 
 
 def _with_web(search: FakeChunkSearch, monkeypatch: pytest.MonkeyPatch, web_chunks: List[Dict[str, Any]]) -> Dict[str, Any]:

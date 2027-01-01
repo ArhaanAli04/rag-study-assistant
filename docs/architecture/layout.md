@@ -111,7 +111,7 @@ The Day 8 lazy-loading of OCR and table libraries happens in these files, as its
 |---|---|---|
 | `embedding_service.py` | `retrieval/embeddings.py`; Day 15: raises `EmbeddingError` instead of returning zero vectors | 8 / 15 |
 | `index_builder.py`, `vector_store.py` (FAISS), `keyword_index.py` (BM25) | `retrieval/…` (Day 8), **deleted Day 15** after the E4 parity run; replaced by `retrieval/pg_chunk_search.py` (`PgChunkSearch`: both candidate lists from Postgres in one session) | 8 / 15 ✓ |
-| `retrieval_service.py` | `retrieval/retrieval_service.py` (fusion stays inside it until R4, Day 29) | 8 |
+| `retrieval_service.py` | `retrieval/retrieval_service.py` (fusion stays inside it: Day 29 kept min-max and changed the weights) | 8 |
 | `reranker.py` | `retrieval/reranker.py` (the contract, the turn's merged pool, applying an order; Day 28) | 8 |
 | – | `generation/passage_reranker.py` (the Gemini reranker, injected by the container only when `RERANK_ENABLED` is on; retrieval never imports generation) | 28 |
 | `query_decomposer.py` | `retrieval/query_decomposer.py` | 8 |

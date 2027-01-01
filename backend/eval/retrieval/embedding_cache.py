@@ -7,6 +7,7 @@ reuses every vector cached since Day 11.
 """
 import hashlib
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -35,7 +36,10 @@ class CachedEmbeddingService(EmbeddingService):
         super().__init__(client)
         self.limiter = limiter
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(str(cache_path))
+        # A question's parts are retrieved in threads (Day 29). One text list at a time: the connection, the counters
+        # and the rate limiter are shared, and nothing here is timed.
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(str(cache_path), check_same_thread=False)
         self._db.execute("CREATE TABLE IF NOT EXISTS embeddings (key TEXT PRIMARY KEY, vector BLOB NOT NULL)")
         self.hits = 0
         self.api_calls = 0
@@ -49,6 +53,10 @@ class CachedEmbeddingService(EmbeddingService):
         if any(not t.strip() for t in texts):
             raise EmbeddingFailure("blank text: the API rejects it, and indexing skips blank chunks")
 
+        with self._lock:
+            return self._embed_through_cache(texts)
+
+    def _embed_through_cache(self, texts: List[str]) -> np.ndarray:
         keys = [self._key(t) for t in texts]
         found: Dict[str, np.ndarray] = {}
         for key in set(keys):

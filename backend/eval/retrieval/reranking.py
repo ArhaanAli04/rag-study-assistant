@@ -45,6 +45,12 @@ class RerankCall:
     cached: bool = False
 
 
+def _as_the_app_waits(call: RerankCall) -> RerankCall:
+    """The app gives up at the deadline, whatever the call would have brought later (Day 29). The stored record keeps
+    the real latency, so another deadline can be judged without new requests."""
+    return call if call.seconds <= DEADLINE_SECONDS else replace(call, seconds=DEADLINE_SECONDS, failure=TIMEOUT)
+
+
 class CachedReranker:
     """A Reranker (app/retrieval/reranker.py) for eval runs."""
 
@@ -86,9 +92,7 @@ class CachedReranker:
             return None
         record = json.loads(stored)
         call = RerankCall(**record["call"], cached=True)
-        if call.seconds > DEADLINE_SECONDS:
-            call = replace(call, seconds=DEADLINE_SECONDS, failure=TIMEOUT)
-        return record["reply"], call
+        return record["reply"], _as_the_app_waits(call)
 
     def _ask(self, key: str, prompt: str, passages: int) -> Tuple[str, RerankCall]:
         if self.limiter is not None:
@@ -115,8 +119,7 @@ class CachedReranker:
         if failure is None:
             stored_call = {k: v for k, v in asdict(call).items() if k not in ("failure", "cached")}
             self.cache.put(key, CACHE_KIND, json.dumps({"reply": reply, "call": stored_call}))
-            if call.seconds > DEADLINE_SECONDS:
-                call = replace(call, failure=TIMEOUT)
+        call = _as_the_app_waits(call)
         self._outcomes[key] = (reply, call)
         return reply, call
 

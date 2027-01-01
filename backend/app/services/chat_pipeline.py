@@ -1,8 +1,8 @@
 """The chat pipeline behind GET /chat/stream — the only chat endpoint since Day 9 (POST /chat, a
 drifted copy of these steps, was deleted).
 
-guards → session + project + history → semantic cache (scoped to the project, Day 18) → topic tag →
-decompose → hybrid retrieve per sub-query (in the project's scope) → parent expansion → compress →
+guards → session + project + history → semantic cache (scoped to the project, Day 18) → topic tag (started
+here, runs beside the rest, Day 29) → decompose → hybrid retrieve per sub-query (in the project's scope) → parent expansion → compress →
 grounding → prompt (+ the project's fenced instructions) → stream → store.
 
 Day 23 (O1): each turn is one Langfuse trace ("chat"), with a span per step above.
@@ -16,6 +16,8 @@ import datetime
 import hashlib
 import json
 import logging
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextvars import copy_context
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -29,7 +31,7 @@ from app.core.errors import UserFriendlyError
 from app.core.prompts import ResolvedPrompt
 from app.core.tracing import USAGE_UNKNOWN, Span, Tracer, UsageSink, child_span, omit_content, usage_span_fields
 from app.generation.llm_client import LLMClient
-from app.generation.topic_classifier import TopicClassifier
+from app.generation.topic_classifier import TOPIC_TIMEOUT_SECONDS, TopicClassifier
 from app.retrieval.confidence import LOW_CONFIDENCE_BELOW
 from app.retrieval.context_assembly import CHAT_TOP_K
 from app.retrieval.context_compressor import SimpleContextCompressor
@@ -192,7 +194,7 @@ class ChatPipeline:
                 root.update(metadata={"semantic_cache": "hit"})
                 return self._replay_cached(db, root, user_id_int, mode, cached, turn, query)
 
-            topic = self._classify_topic(turn, query)
+            topic_tag = self._start_topic_tag(turn, query)
 
             prepared = prepare_answer(
                 self.retrieval_service, self.query_decomposer, self.compressor, self.llm_client,
@@ -210,7 +212,7 @@ class ChatPipeline:
         events = self._generate(
             db, root, user_id_int, query, turn, doc_version, mode,
             prepared.prompt, prepared.context.chunks, prepared.context.confidence,
-            prepared.context.fallback_used, prepared.grounding_level, topic, prepared.chat_prompt,
+            prepared.context.fallback_used, prepared.grounding_level, topic_tag, prepared.chat_prompt,
         )
         return ChatStream(events, {})
 
@@ -274,11 +276,53 @@ class ChatPipeline:
         db.commit()
         return turn
 
-    def _classify_topic(self, turn: "_Turn", query: str, cached: bool = False) -> Optional[str]:
-        """The session's topic tag, or None. An LLM call, made with no transaction open; the tag is
-        written with the turn's last commit."""
+    def _start_topic_tag(self, turn: "_Turn", query: str, cached: bool = False) -> "Optional[Future[Optional[str]]]":
+        """Tag the session's topic in a thread beside the answer, which must never wait for it (Day 29). None when
+        the session has its topic."""
         if not turn.needs_topic:
             return None
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="topic-tag")
+        try:
+            # In a copy of the context, so the span lands in this turn's trace.
+            return executor.submit(copy_context().run, self._classify_topic, turn, query, cached)
+        finally:
+            executor.shutdown(wait=False)  # takes no more work; the thread ends with the call
+
+    @staticmethod
+    def _finished_topic(topic_tag: "Optional[Future[Optional[str]]]") -> Optional[str]:
+        """The tag of a finished call. A crash in it costs the tag, never the answer."""
+        if topic_tag is None:
+            return None
+        error = topic_tag.exception()
+        if error is not None:
+            logger.error("Topic tagging failed: %s", type(error).__name__)
+            return None
+        return topic_tag.result()
+
+    def _store_late_topic(
+        self, db: Session, root: Span, turn: "_Turn", user_id: int, topic_tag: "Future[Optional[str]]",
+    ) -> None:
+        """After [DONE]: a tag that wasn't ready when the answer was stored, in a transaction of its own (3 round
+        trips nobody waits for). Without one the session keeps the default topic and its next message tries again.
+
+        Runs even if the browser closes the stream on [DONE]: Starlette doesn't interrupt a step it has started."""
+        wait([topic_tag], timeout=TOPIC_TIMEOUT_SECONDS)
+        if not topic_tag.done():
+            logger.warning("No topic tag for session %s: the call is still running", turn.session_id)
+            return
+        topic = self._finished_topic(topic_tag)
+        if topic is None:
+            return
+        with child_span(root, "store_topic"):
+            try:
+                sessions_repo.set_topic(db, turn.session_id, user_id, topic)
+                db.commit()
+            except SQLAlchemyError:
+                db.rollback()
+                logger.exception("Could not store the late topic tag of session %s", turn.session_id)
+
+    def _classify_topic(self, turn: "_Turn", query: str, cached: bool) -> Optional[str]:
+        """The session's topic tag, or None. Runs in its own thread: no database access here."""
         label = "tagged (cached)" if cached else "tagged"
         topic_prompt = self.topic_classifier.prompt()
         with self.tracer.span(
@@ -316,7 +360,7 @@ class ChatPipeline:
         turn: "_Turn",
         query: str,
     ) -> ChatStream:
-        topic = self._classify_topic(turn, query, cached=True)
+        topic_tag = self._start_topic_tag(turn, query, cached=True)
 
         def cached_stream() -> Iterator[str]:
             try:
@@ -334,15 +378,19 @@ class ChatPipeline:
                 for char in cached_answer:
                     yield _sse({"type": "token", "data": char})
 
+                topic_in_time = topic_tag is None or topic_tag.done()
                 with child_span(root, "store"):
                     assistant_msg_id, _ = self._close_turn(
-                        db, turn.session_id, user_id_int, topic, cached_answer,
+                        db, turn.session_id, user_id_int,
+                        self._finished_topic(topic_tag) if topic_in_time else None, cached_answer,
                         ",".join([str(s.get("file_name", s.get("url", ""))) for s in cached.get("sources", [])]),
                         trace_id=root.trace_id,
                     )
                 yield _sse({"type": "message_id", "data": assistant_msg_id})
                 yield "data: [DONE]\n\n"
                 root.update(output=self.tracer.content(cached_answer))
+                if topic_tag is not None and not topic_in_time:
+                    self._store_late_topic(db, root, turn, user_id_int, topic_tag)
             except BaseException as exc:
                 root.record_exception(exc)
                 raise
@@ -406,7 +454,7 @@ class ChatPipeline:
         final_confidence: float,
         any_fallback: bool,
         grounding_level: str,
-        topic: Optional[str],
+        topic_tag: "Optional[Future[Optional[str]]]",
         chat_prompt: ResolvedPrompt,
     ) -> Iterator[str]:
         """The stream. Its spans are explicit children of ``root`` (child_span): each frame runs in a
@@ -466,9 +514,11 @@ class ChatPipeline:
                 generation.update(output=self.tracer.content(full_answer), metadata={"answer_chars": len(full_answer)})
                 generation.update(**usage_span_fields(usage))
 
+            topic_in_time = topic_tag is None or topic_tag.done()
             with child_span(root, "store"):
                 assistant_msg_id, failed_query_id = self._close_turn(
-                    db, chat_session_id, user_id_int, topic, full_answer,
+                    db, chat_session_id, user_id_int,
+                    self._finished_topic(topic_tag) if topic_in_time else None, full_answer,
                     ",".join([c["metadata"].get("file_name", c["metadata"].get("url", "")) for c in compressed_context]),
                     trace_id=root.trace_id, failed_query=failed_query,
                 )
@@ -493,6 +543,8 @@ class ChatPipeline:
                         scope_key=turn.answer_scope_key,
                     )
             root.update(output=self.tracer.content(full_answer))
+            if topic_tag is not None and not topic_in_time:
+                self._store_late_topic(db, root, turn, user_id_int, topic_tag)
 
         except RuntimeError as e:
             error_type = UserFriendlyError.classify_error(e)

@@ -59,6 +59,8 @@ and a single fixed weight doesn't adapt to queries where one modality is clearly
 stronger.
 **Direction:** Reciprocal Rank Fusion (RRF) is simpler, more standard, and doesn't
 need score calibration between the two systems.
+**Day 29:** RRF was measured and not adopted. The weights became 0.8 / 0.2, and web chunks are scored by their own similarity
+(`docs/briefs/day29.md`). Open: whether keyword search helps at all. It needs harder exact-term gate questions.
 
 ### R5 — Concept maps search a separate, empty index, so "use documents" finds nothing (P0)
 `src/concept_map_service.py:30` constructs `ConceptMapRetriever()` with no argument, and
@@ -534,6 +536,7 @@ calls `retrieval_service.hybrid_retrieve` one at a time, even though `/chat` is 
 pay the full retrieval latency multiple times in series instead of once, in parallel.
 **Direction:** use `asyncio.gather` (or run the sync retrieval calls in a thread pool)
 to parallelize sub-query retrieval.
+**Day 29:** done with a thread pool (at most 3 at once), and topic tagging runs beside the answer (`docs/briefs/day29.md`).
 
 **Day 17 measurement (2026-11-15, not fixed today): live web search dominates the pre-stream time.**
 Today the loop is in `retrieval/context_assembly.py` (`assemble_context`), and every sub-query's
@@ -697,6 +700,14 @@ Co-locating Render and Supabase in one region would cut the cost per round trip.
 in place (a new Render service changes the API URL, OAuth redirect and CORS; the Supabase project
 is shared), so fewer round trips is the lever. Request tracing (O1, Day 23) will show this per
 span once it exists.
+
+**Follow-up (Day 29, not a fix): how many connections a deploy may need.** One instance opens at most 10 (pool 5 + 5), so the
+old and the new one together may want 20 for a moment. The limits around that, unchanged since before Day 29:
+- production's role `rag_app` allows 20, staging's `rag_staging_app` only 10 (above it Postgres refuses at once);
+- Supabase's session pooler allows 15 per role and database by default on the free plan. This project's own setting wasn't checked.
+
+Day 29's parallel sub-queries use up to 3 connections per turn, so a busy instance reaches its 10 sooner. Nothing has failed because of it.
+**Direction:** if traffic grows, check the pooler's setting, then raise it (and staging's role) or make the app's pool smaller.
 
 ---
 
@@ -1094,6 +1105,17 @@ Found 2026-11-17 in the v0.3.0 live check on production. Pre-existing: the same 
     object shape and a legacy row, plus a frontend test that a reloaded message shows its file name.
   - Natural to fix together with B11 (feedback missing from the same endpoint) and B12 (chip
     duplicates).
+
+### B17 — Web search filters after searching, so it rarely returns anything (P1)
+Found 2026-12-31 (Day 29). `WebSearchClient.search` asks Tavily for the best 2 or 3 pages of the whole web and
+drops those outside `ALLOWED_DOMAINS`. In 26 live searches, 2 returned an allowed page.
+**Direction:** pass the allowlist as Tavily's `include_domains`, so every result is usable; keep the filter as the check.
+
+### B18 — The page scraper probably gets nothing from Wikipedia (P1)
+Found 2026-12-31 (Day 29). Wikipedia's API refused the default `python-requests` client name with a 403 and accepted a
+descriptive one. `fetch_and_extract_text` sends that default name and turns every failure into "no text", unlogged.
+Not confirmed for the scraper itself.
+**Direction:** test the scraper on a Wikipedia page first; then send a descriptive client name and log failures by type.
 
 ---
 

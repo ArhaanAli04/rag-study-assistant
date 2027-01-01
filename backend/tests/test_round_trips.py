@@ -11,6 +11,8 @@ SQLAlchemy call, because several of them never reach a cursor event:
 Checked once against the compose Postgres's own log (log_statement=all) on Day 16; see the brief.
 """
 import logging
+import threading
+from concurrent.futures import wait
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List
 
@@ -125,6 +127,17 @@ def test_chat_turn_round_trips(
     # The budgets are for an answered turn. Since Day 26 the confidence comes from raw cosines, and the fake
     # embedder's put this turn below the failed-query line (one more INSERT); pin it above, as a real hit is.
     monkeypatch.setattr(confidence, "score_from_signals", lambda signals: 80.0)
+    # The tag is ready when the answer ends, as it is unless Gemini is slow: with fakes, that has to be arranged.
+    pipeline = client.app.state.services.chat_pipeline
+    start_tag = pipeline._start_topic_tag
+
+    def finished_tag(*args: Any, **kwargs: Any) -> Any:
+        tag = start_tag(*args, **kwargs)
+        if tag is not None:
+            wait([tag])
+        return tag
+
+    monkeypatch.setattr(pipeline, "_start_topic_tag", finished_tag)
     upload(client, account)
     client.get("/me", headers=account.headers)
 
@@ -141,6 +154,36 @@ def test_chat_turn_round_trips(
     assert first["ping"] == follow_up["ping"] == 0
 
 
+def test_a_late_topic_tag_costs_its_own_transaction_after_done(
+    client: Any, account: Account, round_trips: RoundTrips, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(confidence, "score_from_signals", lambda signals: 80.0)
+    pipeline = client.app.state.services.chat_pipeline
+    done_sent = threading.Event()
+    store = pipeline.semantic_cache.store
+
+    def tag_after_done(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        assert done_sent.wait(10)
+        return {"topic": "Deep Learning", "confidence": 0.85}
+
+    def store_answer(*args: Any, **kwargs: Any) -> None:  # the first step after [DONE]
+        before_done.append(round_trips.total)
+        done_sent.set()
+        store(*args, **kwargs)
+
+    before_done: List[int] = []
+    monkeypatch.setattr(pipeline.topic_classifier, "classify_topic", tag_after_done)
+    monkeypatch.setattr(pipeline.semantic_cache, "store", store_answer)
+    upload(client, account)
+    client.get("/me", headers=account.headers)
+
+    late = _measure(round_trips, "chat, late topic tag", lambda: assert_contract(chat(client, account)))
+
+    assert before_done == [CHAT_FIRST_TURN_BUDGET - 1]  # the user waits for one less: no topic UPDATE
+    assert late["total"] == CHAT_LATE_TAG_BUDGET, late
+    assert client.get("/sessions", headers=account.headers).json()[0]["topic"] == "Deep Learning"
+
+
 def _last_session_id(client: Any, account: Account) -> int:
     return client.get("/sessions", headers=account.headers).json()[0]["id"]
 
@@ -152,5 +195,7 @@ ME_BUDGET = 3
 # BEGIN, user, INSERT session, INSERT message, COMMIT | vector + keyword search (autocommit) |
 # BEGIN, UPDATE topic, INSERT message, COMMIT.
 CHAT_FIRST_TURN_BUDGET = 11
+# The topic UPDATE moves out of the last transaction into one of its own after [DONE]: BEGIN, UPDATE, COMMIT.
+CHAT_LATE_TAG_BUDGET = 13
 # The same with the session lookup + history instead of the INSERT session, and no topic UPDATE.
 CHAT_FOLLOW_UP_BUDGET = 11

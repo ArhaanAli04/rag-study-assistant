@@ -140,6 +140,23 @@ def test_an_answered_turn_is_one_trace_with_the_full_span_tree(
     assert QUESTION in root.attributes["langfuse.observation.input"]  # content on in this test
 
 
+def test_a_two_part_question_keeps_every_span_in_one_trace(
+    client: Any, account: Account, traced: Tuple[LangfuseTracer, InMemorySpanExporter]
+) -> None:
+    # Day 29: each part is searched in its own thread, which starts without the current span.
+    tracer, exporter = traced
+    assert upload(client, account).status_code == 200
+    forget_so_far(tracer, exporter)
+
+    assert_contract(chat(client, account, "What is chunking and how does retrieval work?"))
+    (spans,) = traces(tracer, exporter)
+    root = root_of(spans)
+
+    assert names_under(spans, root).count("retrieve") == 2
+    for retrieve in (s for s in spans if s.name == "retrieve"):
+        assert sorted(names_under(spans, retrieve)) == sorted(RETRIEVE_CHILDREN)
+
+
 def test_a_cache_replay_is_its_own_trace_without_retrieval_or_generation(
     client: Any, account: Account, traced: Tuple[LangfuseTracer, InMemorySpanExporter]
 ) -> None:

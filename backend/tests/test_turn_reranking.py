@@ -1,5 +1,6 @@
 """R1 (Day 28): a chat turn is reranked once, over its sub-queries' merged candidates."""
 import logging
+import time
 from typing import Any, Dict, List, Optional, Sequence
 
 import httpx
@@ -7,6 +8,7 @@ import pytest
 from google.genai import errors as genai_errors
 
 from app.db.scope import DocumentScope
+from app.generation import passage_reranker
 from app.generation.passage_reranker import GeminiPassageReranker
 from app.retrieval import confidence as conf
 from app.retrieval.context_assembly import CHAT_TOP_K, RERANK_TOP_K, AssembledContext, assemble_context
@@ -18,7 +20,7 @@ from app.retrieval.retrieval_service import RetrievalService
 from app.services.caches.query_cache import QueryCache
 from app.services.caches.web_cache import WebCache
 from tests.fakes import FakeEmbedder, FakeRedis
-from tests.test_passage_reranker import Clock, ScriptedClient
+from tests.test_passage_reranker import ScriptedClient
 
 WHOLE = "What is photosynthesis?"
 SPLIT = "What is photosynthesis and what is chlorophyll?"
@@ -163,22 +165,26 @@ def test_without_a_reranker_each_sub_query_serves_the_five_of_its_own_pool(
     assert served == [([*range(RERANK_TOP_K)], 20), ([*range(100, 100 + RERANK_TOP_K)], 20)][: len(context.sub_queries)]
 
 
-@pytest.mark.parametrize("reply,seconds,failure", [
-    ('{"ranking": [9]}', 2.6, "timeout"),
-    (httpx.ReadTimeout("slow"), 2.4, "timeout"),
-    (genai_errors.ServerError(503, {"error": {"message": "overloaded"}}), 0.3, "Gemini 503"),
-    ("not json", 1.0, "unreadable ranking"),
+@pytest.mark.parametrize("reply,late,failure", [
+    ('{"ranking": [9]}', True, "timeout"),
+    (httpx.ReadTimeout("slow"), False, "timeout"),
+    (genai_errors.ServerError(503, {"error": {"message": "overloaded"}}), False, "Gemini 503"),
+    ("not json", False, "unreadable ranking"),
 ])
 def test_a_failed_call_serves_the_merged_pool_in_fusion_order(
-    reply: Any, seconds: float, failure: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+    reply: Any, late: bool, failure: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(logging.getLogger("rag_assistant"), "propagate", True)
     client = ScriptedClient(reply)
-    reranker = GeminiPassageReranker(client, "fake-model", clock=Clock(seconds))  # type: ignore[arg-type]
+    reranker = GeminiPassageReranker(client, "fake-model")  # type: ignore[arg-type]
+    if late:
+        monkeypatch.setattr(passage_reranker, "DEADLINE_SECONDS", 0.1)
+        answer = client.generate_content
+        monkeypatch.setattr(client, "generate_content", lambda **request: time.sleep(0.4) or answer(**request))
 
     context = _turn(_service(range(0, 20), range(100, 120), reranker=reranker), SPLIT)
 
-    assert len(client.requests) == 1  # no retry
+    assert len(client.requests) == (0 if late else 1)  # no retry; a late call hasn't answered yet
     assert context.ranking is not None
     assert (context.ranking.model_ranked, context.ranking.failure) == (False, failure)
     scores = [c["score"] for c in context.ranking.pool]
@@ -224,7 +230,8 @@ def test_a_web_page_lifts_a_weak_turn_to_loose_only_when_the_model_picks_it(
     monkeypatch.setattr(conf, "score_from_signals", lambda signals: 12.0)
     reranker = ScriptedReranker([])
     service = _service(range(20), reranker=reranker, web=True)
-    page = {"text": "a web page", "metadata": {"url": "https://example.org", "offset_start": 0}}
+    page = {"text": "a web page", "metadata": {"url": "https://example.org", "offset_start": 0},
+            "embedding": FakeEmbedder().embed_texts(["q"])[0]}
     monkeypatch.setattr(service, "get_web_chunks", lambda *args, **kwargs: [page])
     pool = [c["text"] for c in merge_pools([service.hybrid_retrieve(
         WHOLE, user_id="1", doc_version=0, scope=DocumentScope.all(), top_k=20)["all_candidates"]], cap=20)]

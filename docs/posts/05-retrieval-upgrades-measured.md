@@ -72,3 +72,15 @@ a fixed golden set. Some helped a lot; one barely mattered.
   - [ ] Diagram: sub-queries → merged pool of 20 → one call → five passages, with the fallback arrow
 - Lesson / quote: dropped because free-tier Gemini timeouts made the 2.5 s limit unreachable, not because reranking doesn't work. And the first latency figure was too kind: second tries later in the same run hid 9 of 17 failed first tries. The cheap half has a price too: asked live, one test question (public wifi and websites) is now refused, because its page slipped from 5th to 6th place.
 - Concept source: docs/briefs/day28.md#the-concept
+
+### Day 29 — 2026-12-31 — Fusion weights instead of RRF, and answers that start sooner (R4, CO2)
+- Takeaway: the textbook method for merging two search results (rank fusion) lost to simply trusting the better search more, and answers now start sooner because the assistant stopped doing things one after another that could run side by side.
+- Numbers: 55 answerable questions, MRR@5 0.796 → 0.832 with the weights 0.6 / 0.4 → 0.8 / 0.2 (6 better, 0 worse; Hit@5 0.927 and Recall@5 0.921 unchanged). Ten exact-term questions: 1.000 for all three fusions, so no evidence that keyword search helps. Wait before the answer starts, mean of four two-part questions, one run each way on a development machine: 8.3 → 3.7 s with web search, 3.2 → 0.5 s without; one question got slower (4.3 → 4.9 s). Web search: 2 of 26 live searches returned an allowed page.
+- Capture now (only what depends on today's app state and can't be recreated later):
+  - [ ] nothing today
+- Make when writing the post (recreatable any time from git, the brief or this log):
+  - [ ] Table card: 0.6 / 0.4, 0.8 / 0.2, RRF and vector only, side by side (docs/briefs/day29.md)
+  - [ ] Diagram: a turn before and after, as two timelines (tag → search → search → answer; everything side by side)
+  - [ ] Code card: `rank` with the strict deadline
+- Lesson / quote: I wrote ten questions to prove that keyword search earns its place, and all ten were too easy to prove anything. The choice was settled by a tie rule written down before the test, and I say so.
+- Concept source: docs/briefs/day29.md#the-concept

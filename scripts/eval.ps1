@@ -16,7 +16,7 @@
 #>
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('retrieval', 'generation', 'golden', 'gate', 'cache_threshold', 'confidence_fit')]
+    [ValidateSet('retrieval', 'generation', 'golden', 'gate', 'cache_threshold', 'confidence_fit', 'turn_timing')]
     [string] $Module,
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]

@@ -29,13 +29,18 @@ Day 22 from the tags and the day briefs (`docs/briefs/`).
 - `GET /chat/stream` no longer accepts `top_k`.
 - The chat looks at 20 candidates per search instead of 5 and still serves 5. More of the right pages reach the
   answer (Recall@5 0.897 → 0.921 and 0.842 → 0.872 on the two eval sets), while the first right page sits slightly
-  lower on one of them (MRR@5 0.808 → 0.796). Known trade: the CI retrieval gate got a new, lower baseline (Recall@5
-  0.882 → 0.824, MRR@5 0.744 → 0.732), because one of its 17 questions (q-14) lost its page.
-- Web pages take fewer of the five places (about 43% → 34%, estimated) until rank-based fusion (Day 29); a few
-  off-topic questions are answered from general knowledge instead of a web page.
+  lower on one of them (MRR@5 0.808 → 0.796; the next entry wins that back).
+- Search by meaning now counts for 80% of a passage's score and exact words for 20% (was 60 / 40), so the right page
+  ranks higher (MRR@5 0.796 → 0.832 on the larger eval set).
+- Web pages are ranked by how close they are to the question, no longer by a fixed score, and take at most two of the
+  five places when your documents cover the question.
+- Chat answers start sooner: the parts of a question are searched at the same time, and the chat's topic label is worked
+  out beside the answer instead of before it. Roughly, on four two-part questions: 8.3 → 3.7 s with web search, 3.2 → 0.5 s
+  without (one run each way on a development machine).
+- The CI retrieval gate has 33 questions instead of 17 and a new baseline (Recall@5 0.939, MRR@5 0.868).
 ### Added
 - A Gemini reranker for the chat, **switched off** (`RERANK_ENABLED=false`): with time it ranks clearly better, but on the
-  free tier only 40 of 101 test turns finished within its 2.5 s. No action needed; leave the variable unset.
+  free tier only 40 of 101 test turns finished within its 2.5 s, now a strict limit for the whole call. No action needed; leave the variable unset.
 ### Fixed
 - A project's concept map and a chat with the same words shared a cached search result, so the chat could be given
   the map's longer list.

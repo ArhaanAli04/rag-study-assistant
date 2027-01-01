@@ -45,6 +45,15 @@ def test_a_baseline_for_other_questions_is_refused() -> None:
         gate.verdict(result(1.0), gate.baseline_of(result(1.0, 0.8)))
 
 
+def test_the_question_set_is_large_enough_for_the_tolerance() -> None:
+    # With 17 questions, one lost page moved Recall@5 by more than the tolerance (q-14, Day 28).
+    questions = gate.load_questions(gate.QUESTIONS_PATH)
+
+    assert 1 / len(questions) < gate.RECALL_TOLERANCE < 2 / len(questions)
+    # Exact terms (x-NN) are what keyword search is for; without them a set always favours the vector half.
+    assert sum(q.id.startswith("x-") for q in questions) >= 6
+
+
 def test_a_missing_vector_stops_the_gate_instead_of_degrading_to_keyword_search() -> None:
     with pytest.raises(GateError, match="eval.gate record") as caught:
         ReplayEmbeddings({}).embed_texts(["a new chunk"])

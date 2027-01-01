@@ -2,14 +2,16 @@
 defaults must stay what production has always run."""
 from typing import Any, List
 
+import numpy as np
 import pytest
 
 from app.db.scope import DocumentScope
+from app.retrieval.concept_map_retriever import ConceptMapRetriever
 from app.retrieval.context_assembly import assemble_context
 from app.retrieval.context_compressor import SimpleContextCompressor
 from app.retrieval.embeddings import EmbeddingError
 from app.retrieval.query_decomposer import QueryDecomposer
-from app.retrieval.retrieval_service import RetrievalService
+from app.retrieval.retrieval_service import RetrievalService, on_document_scale
 from app.services.caches.query_cache import QueryCache
 from app.services.caches.web_cache import WebCache
 from tests.fakes import FakeChunkSearch, FakeEmbedder, FakeRedis
@@ -44,7 +46,7 @@ def test_defaults_are_production_behaviour() -> None:
 
     assert service.web_search_enabled is True
     assert service.l1_cache_enabled is True
-    assert (service.vector_weight, service.keyword_weight) == (0.6, 0.4)
+    assert (service.vector_weight, service.keyword_weight) == (0.8, 0.2)
 
 
 def test_web_search_off_never_calls_the_web(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -149,6 +151,97 @@ def test_a_failed_query_embedding_degrades_to_keyword_only_and_is_not_cached() -
     assert chunk_search.embeddings == [None]  # the vector half is skipped, not searched with zeros
     assert [r["metadata"]["chunk_index"] for r in result["results"]] == [7]
     assert service.l1_cache_lookup("1", QUERY, 0, ALL, **ASKED) is None
+
+
+class AngleEmbedder:
+    """The question points along the x axis, so a text's cosine to it is the number the text says."""
+
+    def embed_texts(self, texts: List[str]) -> np.ndarray:
+        cosines = [float(t) if t.startswith("0.") else 1.0 for t in texts]
+        return np.array([[c, np.sqrt(1 - c * c)] for c in cosines])
+
+
+def _with_web(cosines: List[float], documents: List[float], monkeypatch: pytest.MonkeyPatch, places: int = 5) -> List[Any]:
+    """The served results as (source, score), for web chunks and documents with these cosines."""
+    redis_stub = FakeRedis()
+    search = FakeChunkSearch(vector=[
+        {"score": c, "text": TEXT, "metadata": {"file_name": "notes.pdf", "chunk_index": i}} for i, c in enumerate(documents)
+    ])
+    service = RetrievalService(
+        AngleEmbedder(), search, QueryCache(redis_stub), WebCache(redis_stub),  # type: ignore[arg-type]
+    )
+    texts = [str(c) for c in cosines]
+    monkeypatch.setattr(service, "get_web_chunks", lambda *args, **kwargs: [
+        {"text": t, "metadata": {"url": f"https://example.org/{t}"}, "embedding": e}
+        for t, e in zip(texts, AngleEmbedder().embed_texts(texts))
+    ])
+    result = service.hybrid_retrieve(QUERY, user_id="1", doc_version=0, scope=ALL, top_k=20, rerank_top_k=places)
+    return [(r["metadata"]["source_type"], round(r["score"], 3)) for r in result["results"]]
+
+
+@pytest.mark.parametrize(("cosine", "documents", "expected"), [
+    (0.7, [0.8, 0.6], 0.5),  # halfway between the documents' worst and best
+    (0.9, [0.8, 0.6], 1.0),  # better than every document: equal to the best, not above it
+    (0.5, [0.8, 0.6], 0.0),
+    (0.7, [], 0.7),
+    (-0.1, [], 0.0),
+    (0.7, [0.7], 1.0),  # one document, or several with one cosine: no range to scale with
+    (0.6, [0.7], 0.0),
+])
+def test_a_web_cosine_on_the_documents_scale(cosine: float, documents: List[float], expected: float) -> None:
+    assert on_document_scale(cosine, documents) == pytest.approx(expected)
+
+
+def test_a_web_chunk_is_ranked_among_the_documents_by_its_own_cosine(monkeypatch: pytest.MonkeyPatch) -> None:
+    served = _with_web([0.65, 0.95], [0.8, 0.7, 0.6], monkeypatch)
+
+    # Documents: 0.8 x (1, 0.5, 0). The web page with 0.95 ties with the best document and comes after it.
+    assert served == [("local", 0.8), ("web", 0.8), ("local", 0.4), ("web", 0.2), ("local", 0.0)]
+
+
+def test_web_pages_take_two_of_five_places_when_the_documents_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    documents = [0.85, 0.75, 0.74, 0.73, 0.72, 0.71]
+
+    served = _with_web([0.9] * 4, documents, monkeypatch)
+    assert [source for source, _ in served] == ["local", "web", "web", "local", "local"]
+    map_sized = _with_web([0.9] * 10, documents, monkeypatch, places=15)  # a concept map asks for 15
+    assert sum(source == "web" for source, _ in map_sized) == 6
+
+
+def test_a_chat_without_documents_may_be_all_web(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert [source for source, _ in _with_web([0.9] * 6, [], monkeypatch)] == ["web"] * 5
+
+
+def test_a_web_only_concept_map_keeps_every_web_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = _service(counting_search())
+    pages = [{"text": f"p{i}", "metadata": {"url": f"https://example.org/{i}", "title": "t"}, "embedding": None} for i in range(9)]
+    monkeypatch.setattr(service, "get_web_chunks", lambda *args, **kwargs: pages)
+
+    result = ConceptMapRetriever(service).retrieve_for_concept_map(
+        topic="photosynthesis", user_id="1", doc_version=0, scope=ALL, use_documents=False, use_web=True, max_results=5,
+    )
+
+    assert len(result["web_results"]) == 9
+
+
+def test_weak_documents_leave_every_place_open_to_the_web(monkeypatch: pytest.MonkeyPatch) -> None:
+    served = _with_web([0.9] * 4, [0.55, 0.50, 0.45, 0.40, 0.35], monkeypatch)
+
+    assert [source for source, _ in served] == ["local", "web", "web", "web", "web"]
+
+
+def test_web_pages_come_last_when_the_question_could_not_be_embedded(monkeypatch: pytest.MonkeyPatch) -> None:
+    redis_stub = FakeRedis()
+    hits = [{"score": s, "text": TEXT, "metadata": {"file_name": "n.pdf", "chunk_index": i}} for i, s in enumerate((2.0, 1.0))]
+    service = RetrievalService(
+        FailingEmbedder(), FakeChunkSearch(keyword=hits), QueryCache(redis_stub), WebCache(redis_stub),  # type: ignore[arg-type]
+    )
+    page = {"text": "web", "metadata": {"url": "https://example.org"}, "embedding": np.array([1.0, 0.0])}
+    monkeypatch.setattr(service, "get_web_chunks", lambda *args, **kwargs: [page])
+
+    result = service.hybrid_retrieve(QUERY, user_id="1", doc_version=0, scope=ALL, top_k=5)
+
+    assert [r["metadata"]["source_type"] for r in result["results"]] == ["local", "local", "web"]
 
 
 def test_fusion_weights_are_applied() -> None:

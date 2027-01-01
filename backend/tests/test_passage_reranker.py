@@ -1,5 +1,7 @@
 """R1 (Day 28): the Gemini reranker's prompt, reply parsing and failures, and the evals' cached version."""
 import json
+import threading
+import time
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -101,7 +103,7 @@ def test_one_call_with_a_deadline_and_its_usage() -> None:
     assert reranker.rank("q", PASSAGES, usage) == [1]
     [request] = reranker.client.requests  # type: ignore[attr-defined]
     options = request["config"].http_options
-    assert options.timeout == 2400  # the turn's 2.5 s, less the margin the client overshoots by
+    assert options.timeout == 2500
     assert options.headers == {"X-Server-Timeout": "10"}
     assert usage.usage is not None and usage.usage.prompt == 1900
 
@@ -135,10 +137,37 @@ class Clock:
         return self.now
 
 
-def test_a_reply_after_the_deadline_is_a_timeout() -> None:
-    reranker = GeminiPassageReranker(
-        ScriptedClient('{"ranking": [2]}'), "fake-model", clock=Clock(2.6),  # type: ignore[arg-type]
-    )
+def test_the_turn_stops_waiting_at_the_deadline_while_the_call_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The HTTP limit restarts with every phase, so a call can outlive it. 8 of Day 28's turns waited past 2.5 s.
+    monkeypatch.setattr(pr, "DEADLINE_SECONDS", 0.2)
+    reply_arrives, call_ended = threading.Event(), threading.Event()
+    reranker = _reranker('{"ranking": [2]}')
+    generate = reranker.client.generate_content  # type: ignore[attr-defined]
+
+    def slow(**request: Any) -> Any:
+        reply_arrives.wait(10)
+        call_ended.set()
+        return generate(**request)
+
+    monkeypatch.setattr(reranker.client, "generate_content", slow)
+
+    started = time.perf_counter()
+    with pytest.raises(RerankError, match=pr.TIMEOUT):
+        reranker.rank("q", PASSAGES)
+    waited = time.perf_counter() - started
+
+    assert not call_ended.is_set()
+    assert 0.2 <= waited < 1.0
+    reply_arrives.set()
+    assert call_ended.wait(5)  # the abandoned call ends by itself
+
+
+def test_time_spent_on_the_prompt_counts_against_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pr, "DEADLINE_SECONDS", 0.1)
+    reranker = _reranker('{"ranking": [2]}')
+    monkeypatch.setattr(reranker, "prompt_text", lambda *args: time.sleep(0.15) or "prompt")
+    monkeypatch.setattr(reranker, "generate", lambda *args: time.sleep(0.05) or '{"ranking": [2]}')
+
     with pytest.raises(RerankError, match=pr.TIMEOUT):
         reranker.rank("q", PASSAGES)
 
@@ -169,8 +198,18 @@ def test_a_reply_slower_than_the_deadline_is_a_timeout_now_and_on_replay(tmp_pat
     for reranker in (first, replayed):
         with pytest.raises(RerankError, match=pr.TIMEOUT):
             reranker.rank("q", PASSAGES)
-    assert [c.seconds for c in first.take_calls()] == [pytest.approx(3.1)]
-    assert [c.seconds for c in replayed.take_calls()] == [pr.DEADLINE_SECONDS]  # when the app would have given up
+    for reranker in (first, replayed):
+        assert [c.seconds for c in reranker.take_calls()] == [pr.DEADLINE_SECONDS]  # when the app gives up
+    [stored] = first.cache._db.execute("SELECT value FROM results").fetchall()
+    assert json.loads(stored[0])["call"]["seconds"] == pytest.approx(3.1)  # what the call really took
+
+
+def test_a_slow_error_is_a_timeout_like_in_the_app(tmp_path: Path) -> None:
+    reranker = _cached(tmp_path, httpx.ConnectError("down"), seconds=(3.0,))
+
+    with pytest.raises(RerankError, match=pr.TIMEOUT):
+        reranker.rank("q", PASSAGES)
+    assert [(c.seconds, c.failure) for c in reranker.take_calls()] == [(pr.DEADLINE_SECONDS, pr.TIMEOUT)]
 
 
 def test_fresh_ignores_the_stored_reply_and_replaces_it(tmp_path: Path) -> None:

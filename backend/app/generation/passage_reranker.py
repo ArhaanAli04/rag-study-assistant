@@ -6,7 +6,10 @@ fusion order when it fails (retrieval/context_assembly.py). The passages are unt
 passage numbers, so the most an instruction hidden in a passage can do is change the order.
 """
 import time
-from typing import Callable, List, Optional, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextvars import copy_context
+from typing import List, Optional, Sequence
 
 import httpx
 from google import genai
@@ -27,11 +30,9 @@ PASSAGE_MAX_CHARS = 1200
 # More than the 5 the chat serves, so a repeated or invalid number still leaves enough good ones.
 RANKING_LENGTH = 10
 
-# How long a chat turn may wait for its ranking (owner, Day 28).
+# How long a chat turn may wait for its ranking, in total (owner, Day 28). A request given up on still counts against
+# the quota.
 DEADLINE_SECONDS = 2.5
-# The HTTP client enforces it, so the request keeps running at Gemini after we stop waiting and still counts
-# against the quota. The client gives up slightly late (up to 0.13 s measured), hence the margin.
-HTTP_MARGIN_SECONDS = 0.1
 TIMEOUT = "timeout"
 # The SDK would otherwise send our limit as the server's own deadline; the API may refuse one that short.
 SERVER_TIMEOUT_SECONDS = 10
@@ -65,14 +66,10 @@ def parse_ranking(reply: str, passage_count: int) -> List[int]:
 
 
 class GeminiPassageReranker:
-    def __init__(
-        self, client: genai.Client, model_name: str, prompts: Prompts = REPO_PROMPTS,
-        clock: Callable[[], float] = time.perf_counter,
-    ) -> None:
+    def __init__(self, client: genai.Client, model_name: str, prompts: Prompts = REPO_PROMPTS) -> None:
         self.client = client
         self.model_name = model_name
         self.prompts = prompts
-        self._clock = clock
 
     def prompt(self) -> ResolvedPrompt:
         return self.prompts.get(PASSAGE_RERANKER)
@@ -81,12 +78,15 @@ class GeminiPassageReranker:
         return rerank_prompt(self.prompt(), query, passages_block(passages), min(RANKING_LENGTH, len(passages)))
 
     def generate(self, prompt_text: str, usage: Optional[UsageSink] = None) -> str:
-        """The model's raw reply. Separate from ``rank`` so the eval can cache and time it."""
+        """The model's raw reply. Separate from ``rank`` so the eval can cache and time it.
+
+        The HTTP limit only makes an abandoned call end: it applies to each phase (connect, then every read), so a
+        whole call can take longer (8 of Day 28's turns did). ``rank`` enforces the total."""
         config = genai_types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=_Ranking,
             http_options=genai_types.HttpOptions(
-                timeout=int((DEADLINE_SECONDS - HTTP_MARGIN_SECONDS) * 1000),
+                timeout=int(DEADLINE_SECONDS * 1000),
                 headers={"X-Server-Timeout": str(SERVER_TIMEOUT_SECONDS)},
             ),
         )
@@ -102,9 +102,15 @@ class GeminiPassageReranker:
         return response.text or ""
 
     def rank(self, query: str, passages: Sequence[str], usage: Optional[UsageSink] = None) -> List[int]:
-        started = self._clock()
-        reply = self.generate(self.prompt_text(query, passages), usage)
-        if self._clock() - started > DEADLINE_SECONDS:
-            # The client's limit is per phase (connect, then read), so a reply can still come late.
-            raise RerankError(TIMEOUT)
+        started = time.perf_counter()
+        prompt_text = self.prompt_text(query, passages)
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rerank")
+        try:
+            # In a copy of the context, so the call's log lines keep the request id.
+            call = executor.submit(copy_context().run, self.generate, prompt_text, usage)
+            reply = call.result(timeout=max(DEADLINE_SECONDS - (time.perf_counter() - started), 0.0))
+        except FutureTimeoutError as exc:
+            raise RerankError(TIMEOUT) from exc
+        finally:
+            executor.shutdown(wait=False)  # never waits for a call that was given up on
         return parse_ranking(reply, len(passages))

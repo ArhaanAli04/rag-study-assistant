@@ -432,7 +432,7 @@ works.
 | | Retrieval gate | Weekly golden run |
 |---|---|---|
 | Where | `ci.yml`, a step of the required `backend` job, on every PR | `weekly-golden.yml`, Sundays 06:00 UTC and by hand |
-| Measures | Recall@5 and MRR@5 of 17 questions on 48 pages written for it (`backend/eval/gate/`) | the 40 golden questions on the real course files: retrieval, answers, judge |
+| Measures | Recall@5 and MRR@5 of 33 questions on 48 pages written for it (`backend/eval/gate/`) | the 40 golden questions on the real course files: retrieval, answers, judge |
 | Needs | nothing: vectors are recorded, no key, no network | the private corpus, the eval Gemini key, `rag-dev`'s Langfuse keys |
 | When red | the merge is blocked | nothing is blocked: repeat it locally first |
 | Can't see | the model, the prompt, query decomposition, web search | small changes: one judge pass is a screening |
